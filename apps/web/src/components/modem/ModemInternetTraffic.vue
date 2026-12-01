@@ -172,13 +172,9 @@ onUnmounted(() => animation?.cancel())
       </div>
     </dl>
     <dl
-      v-if="publicIP"
       class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-primary/15 pt-2 text-xs"
     >
-      <div
-        v-if="publicRegion || publicISP"
-        class="flex min-w-0 items-center gap-1.5"
-      >
+      <div class="flex min-w-0 items-center gap-1.5">
         <dt class="sr-only">{{ t('modemDetail.settings.internetEgressProvider') }}</dt>
         <dd class="flex min-w-0 items-center gap-1.5 font-medium">
           <RegionFlag
@@ -192,11 +188,33 @@ onUnmounted(() => animation?.cancel())
             class="wrap-anywhere"
             >{{ publicISP }}</span
           >
+          <template v-else-if="!publicRegion">
+            <span
+              aria-hidden="true"
+              class="text-muted-foreground"
+              >—</span
+            >
+            <span class="sr-only">{{ t('modemDetail.settings.internetNone') }}</span>
+          </template>
         </dd>
       </div>
       <div class="ms-auto min-w-0">
         <dt class="sr-only">{{ t('modemDetail.settings.internetEgressIP') }}</dt>
-        <dd class="font-mono wrap-anywhere select-text">{{ publicIP }}</dd>
+        <dd class="font-mono wrap-anywhere">
+          <span
+            v-if="publicIP"
+            class="select-text"
+            >{{ publicIP }}</span
+          >
+          <template v-else>
+            <span
+              aria-hidden="true"
+              class="text-muted-foreground"
+              >—</span
+            >
+            <span class="sr-only">{{ t('modemDetail.settings.internetNone') }}</span>
+          </template>
+        </dd>
       </div>
     </dl>
   </section>

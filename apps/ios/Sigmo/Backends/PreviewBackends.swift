@@ -46,7 +46,7 @@ enum PreviewBackends {
                 switch scenario {
                 case "detail-loading": fixture = .delayedProfiles
                 case "detail-refresh": fixture = .profileRefresh
-                case "detail-roaming", "detail-traffic", "detail-traffic-ipv6": fixture = .networkCardBranding
+                case "detail-roaming", "detail-traffic", "detail-traffic-ipv6", "detail-traffic-delayed-ip": fixture = .networkCardBranding
                 case "detail-unavailable": fixture = .unavailableProfiles
                 case "detail-single": fixture = .singleHardware
                 case "detail-notifications": fixture = .notifications
@@ -80,7 +80,7 @@ enum PreviewBackends {
                 default: fixture = .standard
                 }
                 var connection = ConnectionFixture()
-                connection.internet.trafficEnabled = scenario == "detail-traffic" || scenario == "detail-traffic-ipv6"
+                connection.internet.trafficEnabled = scenario.hasPrefix("detail-traffic")
                 if scenario == "detail-traffic-ipv6" {
                     connection.publicIPAddress = "2001:0db8:1234:5678:90ab:cdef:1234:5678"
                 }
@@ -91,7 +91,13 @@ enum PreviewBackends {
                 let detail = DetailFixtureServer(physical: scenario.hasPrefix("detail-physical"), locked: scenario == "detail-locked", scenario: fixture,
                                                  initialConnection: connection,
                                                  includesHistory: ["detail-reminder", "detail-deletion-history"].contains(scenario))
-                return BackendAPI(configuration: configuration, transport: { try await detail.respond($0) }, socketFactory: { try await detail.socket($0) })
+                return BackendAPI(configuration: configuration, transport: { request in
+                    if scenario == "detail-traffic-delayed-ip", request.httpMethod == "GET",
+                       request.url?.path.hasSuffix("/internet-connections/public") == true {
+                        try await Task.sleep(for: .seconds(6))
+                    }
+                    return try await detail.respond(request)
+                }, socketFactory: { try await detail.socket($0) })
             }
             return BackendAPI(configuration: configuration, transport: { try await server.respond($0) }, socketFactory: { _ in
                 let buffer = DetailFixtureBuffer()

@@ -342,7 +342,8 @@ private struct ModemDetailScreen: View {
                                 .modifier(ModemOverviewCardRow())
                         }
                         if showsTraffic {
-                            InternetTrafficCard(traffic: internetTraffic, target: target, accent: .accentColor, publicInfo: publicInfo)
+                            InternetTrafficCard(traffic: internetTraffic, target: target, accent: .accentColor,
+                                                showsEgress: true, publicInfo: publicInfo)
                                 .modifier(ModemOverviewCardSurface())
                                 .modifier(ModemOverviewCardRow())
                         }

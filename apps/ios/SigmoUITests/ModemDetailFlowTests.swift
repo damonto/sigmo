@@ -415,8 +415,8 @@ final class ModemDetailFlowTests: XCTestCase {
         let heading = card.descendants(matching: .any)["internetTrafficHeading"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         let egress = card.descendants(matching: .any)["internetEgressIP"].firstMatch
-        XCTAssertTrue(egress.waitForExistence(timeout: 5))
-        XCTAssertEqual(egress.value as? String, "203.0.113.1")
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "203.0.113.1"), object: egress)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
         XCTAssertTrue(card.staticTexts["Fixture ISP"].exists)
         let sampled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '200 kb/s'"), object: upload)
         XCTAssertEqual(XCTWaiter.wait(for: [sampled], timeout: 5), .completed)
@@ -433,6 +433,20 @@ final class ModemDetailFlowTests: XCTestCase {
         screenshot(app, name: "Live Internet traffic")
     }
 
+    func testInternetTrafficCardShowsEgressBeforeLookupCompletes() {
+        let app = launch("detail-traffic-delayed-ip")
+        let card = app.descendants(matching: .any)["internetTrafficCard"].firstMatch
+        let egress = card.descendants(matching: .any)["internetEgressIP"].firstMatch
+
+        XCTAssertTrue(egress.waitForExistence(timeout: 5))
+        XCTAssertEqual(egress.label, "Egress IP")
+        XCTAssertEqual(egress.value as? String, "Unknown")
+
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "203.0.113.1"), object: egress)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        XCTAssertTrue(card.staticTexts["Fixture ISP"].exists)
+    }
+
     func testInternetEgressIPv6FitsWithChineseAndAccessibilityText() {
         let app = launch("detail-traffic-ipv6", chinese: true, large: true)
         let card = app.descendants(matching: .any)["internetTrafficCard"].firstMatch
@@ -443,7 +457,10 @@ final class ModemDetailFlowTests: XCTestCase {
         }
         XCTAssertTrue(egress.exists, app.debugDescription)
         XCTAssertEqual(egress.label, "出口 IP")
-        XCTAssertEqual(egress.value as? String, "2001:0db8:1234:5678:90ab:cdef:1234:5678")
+        let loaded = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "2001:0db8:1234:5678:90ab:cdef:1234:5678"), object: egress
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
         XCTAssertGreaterThanOrEqual(egress.frame.minX, card.frame.minX)
         XCTAssertLessThanOrEqual(egress.frame.maxX, card.frame.maxX)
     }

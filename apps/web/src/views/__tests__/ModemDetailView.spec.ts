@@ -3,7 +3,7 @@ import type { ComputedRef, Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ModemNetworkSummary from '@/components/modem/ModemNetworkSummary.vue'
-import type { InternetTrafficResponse } from '@/types/internet'
+import type { InternetPublicResponse, InternetTrafficResponse } from '@/types/internet'
 import type { Modem } from '@/types/modem'
 import type { SEsResponse } from '@/types/se'
 import ModemDetailView from '@/views/ModemDetailView.vue'
@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   unlockSim: vi.fn(),
   switchSimSlot: vi.fn(),
   getTraffic: vi.fn<(id: string, signal: AbortSignal) => Promise<InternetTrafficResponse>>(),
+  getPublic: vi.fn<(id: string, signal: AbortSignal) => Promise<InternetPublicResponse>>(),
 }))
 
 const reminderApi = vi.hoisted(() => ({
@@ -69,7 +70,9 @@ vi.mock('@/apis/modem', () => ({
   useModemApi: () => api,
 }))
 
-vi.mock('@/apis/internet', () => ({ useInternetApi: () => ({ getTraffic: api.getTraffic }) }))
+vi.mock('@/apis/internet', () => ({
+  useInternetApi: () => ({ getTraffic: api.getTraffic, getPublic: api.getPublic }),
+}))
 
 vi.mock('@/composables/useModems', () => ({
   refreshModemList: detailHarness.refreshModemList,
@@ -400,6 +403,7 @@ describe('ModemDetailView', () => {
     api.unlockSim.mockResolvedValue(undefined)
     api.switchSimSlot.mockResolvedValue(undefined)
     api.getTraffic.mockReset().mockResolvedValue({ connected: false, sessionId: '', sample: null })
+    api.getPublic.mockReset().mockResolvedValue({})
     detailHarness.refreshModemList.mockResolvedValue(undefined)
     detailHarness.handleMsisdnUpdate.mockResolvedValue(true)
     detailHarness.handleInternetConnect.mockResolvedValue(undefined)
@@ -483,13 +487,38 @@ describe('ModemDetailView', () => {
       .mockResolvedValueOnce(response(4000, 1_002_000, 501_000))
       .mockResolvedValueOnce({ connected: false, sessionId: '', sample: null })
       .mockResolvedValueOnce(response(1500, 32, 8, 'session-2'))
+      .mockResolvedValueOnce(response(1500, 32, 8, 'session-3'))
+
+    let resolvePublic: ((info: InternetPublicResponse) => void) | undefined
+    api.getPublic
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePublic = resolve
+        }),
+      )
+      .mockRejectedValueOnce(new Error('Public IP lookup failed'))
+      .mockResolvedValueOnce({ organization: 'Fixture Network' })
 
     vi.useFakeTimers()
     try {
       const summary = mountView().getComponent(ModemNetworkSummary)
       const traffic = '[aria-label="modemDetail.overview.traffic.title"]'
+      const egress = () => summary.get(traffic).get('dl:last-of-type')
+      const egressValues = () =>
+        egress()
+          .findAll('dd')
+          .map((value) => value.text())
+      const noValue = '—modemDetail.settings.internetNone'
       await vi.advanceTimersByTimeAsync(0)
       expect(summary.get(traffic).text()).toContain('3 kB')
+      expect(egressValues()).toEqual([noValue, noValue])
+
+      const egressRow = egress().element
+      resolvePublic?.({ ip: '2001:db8::42', country: 'GB', isp: 'Fixture ISP' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(egress().element).toBe(egressRow)
+      expect(egress().find('[aria-label="GB"]').exists()).toBe(true)
+      expect(egressValues()).toEqual(['Fixture ISP', '2001:db8::42'])
 
       await vi.advanceTimersByTimeAsync(1000)
       expect(summary.get(traffic).text()).toContain('4 Mb/s')
@@ -506,7 +535,10 @@ describe('ModemDetailView', () => {
 
       await vi.advanceTimersByTimeAsync(5000)
       expect(summary.get(traffic).text()).toContain('40 B')
-      expect(summary.get(traffic).text()).toContain('—')
+      expect(egressValues()).toEqual([noValue, noValue])
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(egressValues()).toEqual(['Fixture Network', noValue])
     } finally {
       vi.useRealTimers()
     }
