@@ -132,11 +132,6 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 	dynamicOpus.PayloadType = 109
 	opusFirst := []webrtc.RTPCodecParameters{opusCodec, pcmuCodec}
 	pcmuFirst := []webrtc.RTPCodecParameters{pcmuCodec, opusCodec}
-	engine, err := voicecodec.NewEngine(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close(context.Background())
 	for _, tc := range []struct {
 		name        string
 		codecs      []webrtc.RTPCodecParameters
@@ -152,9 +147,7 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 		{name: "dynamic opus", codecs: []webrtc.RTPCodecParameters{dynamicOpus, pcmuCodec}, wantCodec: dynamicOpus},
 		{name: "AMR to opus", codecs: opusFirst, wantCodec: opusCodec, carrier: imsvoice.CodecAMR},
 		{name: "AMR-WB to opus", codecs: opusFirst, wantCodec: opusCodec, carrier: imsvoice.CodecAMRWB},
-		{name: "EVS to opus", codecs: opusFirst, wantCodec: opusCodec, carrier: imsvoice.CodecEVS},
 		{name: "AMR-WB to PCMU", codecs: pcmuFirst, wantCodec: pcmuCodec, carrier: imsvoice.CodecAMRWB},
-		{name: "EVS to PCMU", codecs: pcmuFirst, wantCodec: pcmuCodec, carrier: imsvoice.CodecEVS},
 		{name: "receive only prefers opus", codecs: opusFirst, wantCodec: opusCodec, receiveOnly: true},
 		{name: "receive only prefers PCMU", codecs: pcmuFirst, wantCodec: pcmuCodec, receiveOnly: true},
 		{name: "receive only opus", codecs: []webrtc.RTPCodecParameters{opusCodec}, wantCodec: opusCodec, receiveOnly: true},
@@ -170,7 +163,7 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 			if tc.carrier == "" {
 				tc.carrier = imsvoice.CodecPCMU
 			}
-			if tc.carrier == imsvoice.CodecAMRWB || tc.carrier == imsvoice.CodecEVS {
+			if tc.carrier == imsvoice.CodecAMRWB {
 				rate = 16000
 			}
 			media.format = negotiatedMedia(tc.carrier, rate)
@@ -178,11 +171,11 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			bridge, err := newWebRTCBridge(ctx, media, carrierCodec, engine, nil)
+			bridge, err := newWebRTCBridge(ctx, media, carrierCodec, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer bridge.close(ctx)
+			defer bridge.close()
 			peer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 			if err != nil {
 				t.Fatal(err)
@@ -249,28 +242,15 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 				t.Fatal(err)
 			}
 			var amr *voicecodec.AMRTranscoder
-			var evs *voicecodec.EVSTranscoder
 			if carrierCodec.amr != "" {
 				mode, err := amrEncoderMode(carrierCodec.amr, "")
 				if err != nil {
 					t.Fatal(err)
 				}
-				amr, err = voicecodec.NewAMRTranscoder(ctx, carrierCodec.amr, mode)
+				amr, err = voicecodec.NewAMRTranscoder(carrierCodec.amr, mode)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer amr.Close(ctx)
-			}
-			if carrierCodec.evs {
-				cfg, err := evsEncoderConfig(media.format.AudioFormat)
-				if err != nil {
-					t.Fatal(err)
-				}
-				evs, err = engine.NewEVSTranscoder(ctx, cfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer evs.Close(ctx)
 			}
 			for frame := range 10 {
 				pcm := make([]int16, rate/50)
@@ -279,21 +259,11 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 				}
 				payload := pcmu.AppendEncode(nil, pcm)
 				if amr != nil {
-					frames, err := amr.Encode(ctx, pcm)
+					frames, err := amr.Encode(pcm)
 					if err != nil {
 						t.Fatal(err)
 					}
 					payload, err = (voicecodec.AMRPayload{Codec: carrierCodec.amr, Frames: frames}).MarshalBinary()
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				if evs != nil {
-					encoded, err := evs.Encode(ctx, pcm)
-					if err != nil {
-						t.Fatal(err)
-					}
-					payload, err = encodeEVSPayload(encoded, false)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -360,18 +330,9 @@ func TestWebRTCAudioNegotiationAndBidirectionalMedia(t *testing.T) {
 					if err := payload.UnmarshalBinary(packet.Payload); err != nil {
 						t.Fatal(err)
 					}
-					pcm, err := amr.Decode(ctx, payload.Frames[0])
+					pcm, err := amr.Decode(payload.Frames[0])
 					if err != nil || len(pcm) != rate/50 {
 						t.Fatalf("AMR uplink samples=%d error=%v", len(pcm), err)
-					}
-				case evs != nil:
-					frames, err := decodeEVSPayload(packet.Payload, false)
-					if err != nil {
-						t.Fatal(err)
-					}
-					pcm, err := evs.Decode(ctx, frames[0])
-					if err != nil || len(pcm) != rate/50 {
-						t.Fatalf("EVS uplink samples=%d error=%v", len(pcm), err)
 					}
 				default:
 					if len(packet.Payload) != 160 {

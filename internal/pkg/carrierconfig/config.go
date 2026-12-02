@@ -103,6 +103,7 @@ func Revision(data []byte) string {
 }
 
 // Unpack checks the content hash and bounds expansion before parsing the files.
+// It limits the loaded IMS catalog to codecs Sigmo can use for call media.
 func Unpack(data []byte, revision string) (*Config, error) {
 	if len(data) > MaxCompressedSize || Revision(data) != revision {
 		return nil, errors.New("invalid carrier configuration revision")
@@ -123,5 +124,13 @@ func Unpack(data []byte, revision string) (*Config, error) {
 	if err := json.Unmarshal(expanded, &files); err != nil {
 		return nil, fmt.Errorf("decode carrier files: %w", err)
 	}
-	return Parse(files)
+	config, err := Parse(files)
+	if err != nil {
+		return nil, err
+	}
+	config.IMS, err = callIMSProfiles(files.IMS, config.IMS)
+	if err != nil {
+		return nil, fmt.Errorf("select call media codecs: %w", err)
+	}
+	return config, nil
 }

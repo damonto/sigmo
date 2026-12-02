@@ -1,9 +1,8 @@
 # Database queries and migrations
 
 `Store` owns validation, transactions, error context, and conversion between
-database rows and application types. `Open` creates the connection using the
-existing `github.com/ncruces/go-sqlite3` driver and applies pending migrations
-before returning the store.
+database rows and application types. `Open` creates the connection using
+`modernc.org/sqlite` and applies pending migrations before returning the store.
 
 - `migrations/` contains goose SQL migrations and supplies the schema to sqlc.
 - `queries/` contains SQL inputs for contacts, communication history, SIM metadata,

@@ -62,7 +62,7 @@ func (h *MediaHandler) serveWebRTCSession(ctx context.Context, conn *websocket.C
 	)
 	defer func() {
 		if session != nil {
-			session.CloseIfNotConnected(ctx)
+			session.CloseIfNotConnected()
 		}
 	}()
 

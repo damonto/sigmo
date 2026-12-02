@@ -20,7 +20,6 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	imsvoice "github.com/damonto/ims-go/ims/voice"
-	"github.com/damonto/ims-go/ims/voice/codec/evs"
 	"github.com/damonto/ims-go/ims/voice/codec/pcmu"
 	pims "github.com/damonto/sigmo/internal/app/ims"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
@@ -37,10 +36,9 @@ const (
 	mediaCleanupTimeout         = 5 * time.Second
 )
 
-// Media owns the codec engine and the single audio bridge for each active call.
+// Media owns the audio bridge for each active call.
 type Media struct {
 	calls *Calls
-	codec *voicecodec.Engine
 
 	ice webRTCICEProvider
 
@@ -54,32 +52,14 @@ type WebRTCSession struct {
 	bridge *webRTCBridge
 }
 
-// NewMedia allocates the codec engine; callers must close it with Shutdown.
-func NewMedia(ctx context.Context, calls *Calls) (*Media, error) {
-	codec, err := voicecodec.NewEngine(ctx)
-	if err != nil {
-		return nil, err
-	}
+// NewMedia creates the call media service. Call Shutdown to close its bridges.
+func NewMedia(calls *Calls) *Media {
 	return &Media{
 		calls:   calls,
-		codec:   codec,
 		ice:     newWebRTCICEProvider(),
 		bridges: make(map[*webRTCBridge]struct{}),
 		clients: make(map[string]*webRTCBridge),
-	}, nil
-}
-
-func (m *Media) Run(ctx context.Context) error {
-	<-ctx.Done()
-	return m.Shutdown(ctx)
-}
-
-// Shutdown closes media resources with the bounded grace period used during
-// process shutdown.
-func (m *Media) Shutdown(ctx context.Context) error {
-	cleanupCtx, cancel := mediaCleanupContext(ctx)
-	defer cancel()
-	return m.Close(cleanupCtx)
+	}
 }
 
 // OpenWebRTCSession opens media for clients that do not send an endpoint identity.
@@ -138,9 +118,9 @@ func (m *Media) OpenClientSession(ctx context.Context, modem *mmodem.Modem, req 
 		if owner == "legacy" {
 			return nil, ErrCallInUse
 		}
-		previous.close(ctx)
+		previous.close()
 	}
-	bridge, err := newWebRTCBridge(ctx, media, codec, m.codec, iceServers)
+	bridge, err := newWebRTCBridge(ctx, media, codec, iceServers)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +128,7 @@ func (m *Media) OpenClientSession(ctx context.Context, modem *mmodem.Modem, req 
 		m.unregisterBridge(call.ID, bridge)
 	}
 	if !m.registerBridge(call.ID, bridge) {
-		bridge.close(ctx)
+		bridge.close()
 		return nil, ErrMediaUnavailable
 	}
 	return &WebRTCSession{bridge: bridge}, nil
@@ -179,18 +159,20 @@ func (s *WebRTCSession) ICECandidates() <-chan WebRTCICECandidate {
 	return s.bridge.localICE
 }
 
-func (s *WebRTCSession) Close(ctx context.Context) {
+// Close stops the media bridge and waits for its workers.
+func (s *WebRTCSession) Close() {
 	if s == nil || s.bridge == nil {
 		return
 	}
-	s.bridge.close(ctx)
+	s.bridge.close()
 }
 
-func (s *WebRTCSession) CloseIfNotConnected(ctx context.Context) bool {
+// CloseIfNotConnected closes a session whose signaling ended before media connected.
+func (s *WebRTCSession) CloseIfNotConnected() bool {
 	if s == nil || s.bridge == nil || s.Connected() {
 		return false
 	}
-	s.Close(ctx)
+	s.Close()
 	return true
 }
 
@@ -228,7 +210,8 @@ func (m *Media) unregisterBridge(callID string, bridge *webRTCBridge) {
 	}
 }
 
-func (m *Media) Close(ctx context.Context) error {
+// Shutdown closes the active media bridges and prevents new bridges from opening.
+func (m *Media) Shutdown(context.Context) error {
 	if m == nil {
 		return nil
 	}
@@ -238,9 +221,9 @@ func (m *Media) Close(ctx context.Context) error {
 	m.bridgeMu.Unlock()
 
 	for _, bridge := range bridges {
-		bridge.close(ctx)
+		bridge.close()
 	}
-	return m.codec.Close(ctx)
+	return nil
 }
 
 type webRTCBridge struct {
@@ -248,7 +231,6 @@ type webRTCBridge struct {
 	pc    *webrtc.PeerConnection
 	track *webrtc.TrackLocalStaticRTP
 	codec bridgeCodec
-	evs   *voicecodec.EVSTranscoder
 	opus  *voicecodec.OpusEncoder
 
 	cancel       context.CancelFunc
@@ -273,7 +255,6 @@ type webRTCBridge struct {
 
 type bridgeCodec struct {
 	amr  voicecodec.AMRCodec
-	evs  bool
 	pcmu bool
 }
 
@@ -286,7 +267,7 @@ const (
 	webRTCBridgeActionCloseNow
 )
 
-func newWebRTCBridge(ctx context.Context, media MediaSession, codec bridgeCodec, engine *voicecodec.Engine, iceServers []webrtc.ICEServer) (*webRTCBridge, error) {
+func newWebRTCBridge(ctx context.Context, media MediaSession, codec bridgeCodec, iceServers []webrtc.ICEServer) (*webRTCBridge, error) {
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -328,27 +309,11 @@ func newWebRTCBridge(ctx context.Context, media MediaSession, codec bridgeCodec,
 	if err != nil {
 		return nil, fmt.Errorf("create WebRTC peer connection: %w", err)
 	}
-	var evsTranscoder *voicecodec.EVSTranscoder
-	if codec.evs {
-		local, _ := mediaAudioFormats(media.Media())
-		cfg, err := evsEncoderConfig(local)
-		if err != nil {
-			_ = pc.Close()
-			return nil, err
-		}
-		evsTranscoder, err = engine.NewEVSTranscoder(ctx, cfg)
-		if err != nil {
-			_ = pc.Close()
-			return nil, err
-		}
-	}
-
 	bridgeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	bridge := &webRTCBridge{
 		media:    media,
 		pc:       pc,
 		codec:    codec,
-		evs:      evsTranscoder,
 		cancel:   cancel,
 		localICE: make(chan WebRTCICECandidate, 32),
 	}
@@ -365,9 +330,9 @@ func newWebRTCBridge(ctx context.Context, media MediaSession, codec bridgeCodec,
 			bridge.cancelDisconnectTimer()
 			bridge.startDownlink(bridgeCtx)
 		case webRTCBridgeActionGraceClose:
-			bridge.closeAfterDisconnectGrace(bridgeCtx)
+			bridge.closeAfterDisconnectGrace()
 		case webRTCBridgeActionCloseNow:
-			go bridge.close(bridgeCtx)
+			go bridge.close()
 		}
 	})
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
@@ -408,16 +373,9 @@ func (b *webRTCBridge) answer(ctx context.Context, offer WebRTCSessionDescriptio
 	return WebRTCSessionDescription{Type: "answer", SDP: local.SDP}, nil
 }
 
-func (b *webRTCBridge) close(ctx context.Context) {
+func (b *webRTCBridge) close() {
 	b.stop()
 	b.wg.Wait()
-	if b.evs != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mediaCleanupTimeout)
-		if err := b.evs.Close(ctx); err != nil {
-			slog.Warn("close EVS transcoder", "error", err)
-		}
-		cancel()
-	}
 	b.doneOnce.Do(func() {
 		if b.onClose != nil {
 			b.onClose()
@@ -494,7 +452,7 @@ func (b *webRTCBridge) closeLocalICECandidates() {
 	}
 }
 
-func (b *webRTCBridge) closeAfterDisconnectGrace(ctx context.Context) {
+func (b *webRTCBridge) closeAfterDisconnectGrace() {
 	b.disconnectMu.Lock()
 	defer b.disconnectMu.Unlock()
 	if b.disconnectTimer != nil {
@@ -505,7 +463,7 @@ func (b *webRTCBridge) closeAfterDisconnectGrace(ctx context.Context) {
 			b.cancelDisconnectTimer()
 			return
 		}
-		b.close(ctx)
+		b.close()
 	})
 }
 
@@ -560,10 +518,6 @@ func (b *webRTCBridge) runDownlink(ctx context.Context, codec bridgeCodec) {
 		b.runPCMUPassthroughDownlink(ctx)
 		return
 	}
-	if codec.evs {
-		b.runEVSDownlink(ctx)
-		return
-	}
 	local, _, ok := b.formats(codec)
 	if !ok {
 		b.stop()
@@ -574,16 +528,11 @@ func (b *webRTCBridge) runDownlink(ctx context.Context, codec bridgeCodec) {
 		b.stop()
 		return
 	}
-	amr, err := voicecodec.NewAMRTranscoder(ctx, codec.amr, mode)
+	amr, err := voicecodec.NewAMRTranscoder(codec.amr, mode)
 	if err != nil {
 		b.stop()
 		return
 	}
-	defer func() {
-		if err := amr.Close(context.WithoutCancel(ctx)); err != nil {
-			slog.Warn("close AMR transcoder", "error", err)
-		}
-	}()
 
 	sequenceNumber := random16()
 	timestamp := random32()
@@ -612,7 +561,7 @@ func (b *webRTCBridge) runDownlink(ctx context.Context, codec bridgeCodec) {
 			if frame.FrameType == 15 || !frame.Quality {
 				continue
 			}
-			pcm, err := amr.Decode(ctx, frame)
+			pcm, err := amr.Decode(frame)
 			if err != nil {
 				b.stop()
 				return
@@ -626,69 +575,6 @@ func (b *webRTCBridge) runDownlink(ctx context.Context, codec bridgeCodec) {
 				continue
 			}
 			pcm8, err := voicecodec.ResampleLinear(pcm, voicecodec.AMRSampleRate(codec.amr), pcmu.SampleRate)
-			if err != nil {
-				b.stop()
-				return
-			}
-			out := &rtp.Packet{
-				Header: rtp.Header{
-					Version:        2,
-					PayloadType:    pcmuPayloadType,
-					SequenceNumber: sequenceNumber,
-					Timestamp:      timestamp,
-					SSRC:           ssrc,
-				},
-				Payload: pcmu.AppendEncode(nil, pcm8),
-			}
-			if err := b.track.WriteRTP(out); err != nil {
-				b.stop()
-				return
-			}
-			sequenceNumber++
-			timestamp += uint32(len(pcm8))
-		}
-	}
-}
-
-func (b *webRTCBridge) runEVSDownlink(ctx context.Context) {
-	sequenceNumber := random16()
-	timestamp := random32()
-	ssrc := random32()
-	opusWriter := newOpusDownlinkWriter(b.track, b.opus)
-	for {
-		packet, err := b.media.ReadPacket(ctx)
-		if err != nil {
-			b.stop()
-			return
-		}
-		_, remote, ok := b.formats(bridgeCodec{evs: true})
-		if !ok {
-			b.stop()
-			return
-		}
-		var inbound rtp.Packet
-		if err := inbound.Unmarshal(packet); err != nil || int(inbound.PayloadType) != remote.PayloadType {
-			continue
-		}
-		frames, err := decodeEVSPayload(inbound.Payload, remote.HFOnly)
-		if err != nil {
-			continue
-		}
-		for frameIndex, frame := range frames {
-			pcm, err := b.evs.Decode(ctx, frame)
-			if err != nil {
-				b.stop()
-				return
-			}
-			if b.opus != nil {
-				timestamp := inbound.Timestamp + uint32(frameIndex*remote.ClockRate/50)
-				if err := opusWriter.write(pcm, voicecodec.EVSSampleRate, timestamp, remote.ClockRate); err != nil {
-					b.stop()
-					return
-				}
-				continue
-			}
-			pcm8, err := voicecodec.ResampleLinear(pcm, voicecodec.EVSSampleRate, pcmu.SampleRate)
 			if err != nil {
 				b.stop()
 				return
@@ -748,10 +634,6 @@ func (b *webRTCBridge) runUplink(ctx context.Context, track *webrtc.TrackRemote,
 		b.runPCMUPassthroughUplink(ctx, track)
 		return
 	}
-	if codec.evs {
-		b.runEVSUplink(ctx, track)
-		return
-	}
 	local, _, ok := b.formats(codec)
 	if !ok {
 		b.stop()
@@ -762,16 +644,11 @@ func (b *webRTCBridge) runUplink(ctx context.Context, track *webrtc.TrackRemote,
 		b.stop()
 		return
 	}
-	amr, err := voicecodec.NewAMRTranscoder(ctx, codec.amr, mode)
+	amr, err := voicecodec.NewAMRTranscoder(codec.amr, mode)
 	if err != nil {
 		b.stop()
 		return
 	}
-	defer func() {
-		if err := amr.Close(context.WithoutCancel(ctx)); err != nil {
-			slog.Warn("close AMR transcoder", "error", err)
-		}
-	}()
 
 	sequenceNumber := random16()
 	timestamp := random32()
@@ -815,7 +692,7 @@ func (b *webRTCBridge) runUplink(ctx context.Context, track *webrtc.TrackRemote,
 			chunk := make([]int16, frameSamples)
 			copy(chunk, buffer[:frameSamples])
 			buffer = buffer[frameSamples:]
-			frames, err := amr.Encode(ctx, chunk)
+			frames, err := amr.Encode(chunk)
 			if err != nil {
 				b.stop()
 				return
@@ -854,146 +731,6 @@ func (b *webRTCBridge) runUplink(ctx context.Context, track *webrtc.TrackRemote,
 			timestamp += uint32(frameSamples)
 		}
 	}
-}
-
-func (b *webRTCBridge) runEVSUplink(ctx context.Context, track *webrtc.TrackRemote) {
-	writer := newEVSRTPWriter(0, false, random16(), random32(), random32())
-	var buffer []int16
-	input, err := newWebRTCAudioReader(track)
-	if err != nil {
-		b.stop()
-		return
-	}
-	for {
-		inputPCM, inputRate, err := input.read()
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				b.stop()
-			}
-			return
-		}
-		if input.skipped != 0 {
-			writer.timestamp += uint32(len(buffer)) + uint32(uint64(input.skipped)*voicecodec.EVSSampleRate/voicecodec.OpusClockRate)
-			buffer = buffer[:0]
-		}
-		pcm, err := voicecodec.ResampleLinear(inputPCM, inputRate, voicecodec.EVSSampleRate)
-		if err != nil {
-			b.stop()
-			return
-		}
-		buffer = append(buffer, pcm...)
-		for len(buffer) >= voicecodec.EVSSamplesPerFrame {
-			local, _, ok := b.formats(bridgeCodec{evs: true})
-			if !ok {
-				b.stop()
-				return
-			}
-			writer.payloadType = uint8(local.PayloadType)
-			writer.headerFullOnly = local.HFOnly
-			cfg, err := evsEncoderConfig(local)
-			if err != nil {
-				b.stop()
-				return
-			}
-			if err := b.evs.Configure(ctx, cfg); err != nil {
-				b.stop()
-				return
-			}
-			chunk := append([]int16(nil), buffer[:voicecodec.EVSSamplesPerFrame]...)
-			buffer = buffer[voicecodec.EVSSamplesPerFrame:]
-			frame, err := b.evs.Encode(ctx, chunk)
-			if err != nil {
-				b.stop()
-				return
-			}
-			data, err := writer.packet(frame)
-			if err != nil {
-				b.stop()
-				return
-			}
-			if err := b.media.WritePacket(ctx, data); errors.Is(err, pims.ErrCallOnHold) {
-				continue
-			} else if err != nil {
-				b.stop()
-				return
-			}
-			writer.commit()
-		}
-	}
-}
-
-type evsRTPWriter struct {
-	payloadType    uint8
-	headerFullOnly bool
-	sequenceNumber uint16
-	timestamp      uint32
-	ssrc           uint32
-}
-
-func newEVSRTPWriter(payloadType uint8, headerFullOnly bool, sequenceNumber uint16, timestamp uint32, ssrc uint32) evsRTPWriter {
-	return evsRTPWriter{
-		payloadType:    payloadType,
-		headerFullOnly: headerFullOnly,
-		sequenceNumber: sequenceNumber,
-		timestamp:      timestamp,
-		ssrc:           ssrc,
-	}
-}
-
-func (w *evsRTPWriter) packet(frame voicecodec.EVSFrame) ([]byte, error) {
-	payload, err := encodeEVSPayload(frame, w.headerFullOnly)
-	if err != nil {
-		return nil, err
-	}
-	out := rtp.Packet{
-		Header: rtp.Header{
-			Version:        2,
-			PayloadType:    w.payloadType,
-			SequenceNumber: w.sequenceNumber,
-			Timestamp:      w.timestamp,
-			SSRC:           w.ssrc,
-		},
-		Payload: payload,
-	}
-	data, err := out.Marshal()
-	if err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func (w *evsRTPWriter) commit() {
-	w.sequenceNumber++
-	w.timestamp += voicecodec.EVSSamplesPerFrame
-}
-
-func decodeEVSPayload(data []byte, headerFullOnly bool) ([]voicecodec.EVSFrame, error) {
-	payload, err := (imsvoice.EVSPayloadCodec{HeaderFullOnly: headerFullOnly}).Unmarshal(data)
-	if err != nil {
-		return nil, err
-	}
-	frames := make([]voicecodec.EVSFrame, 0, len(payload.Frames))
-	for _, frame := range payload.Frames {
-		frames = append(frames, voicecodec.EVSFrame{
-			FrameType: frame.FrameType,
-			Quality:   frame.Quality,
-			AMRWBIO:   frame.AMRWBIO,
-			Data:      frame.Data,
-		})
-	}
-	return frames, nil
-}
-
-func encodeEVSPayload(frame voicecodec.EVSFrame, headerFullOnly bool) ([]byte, error) {
-	return (imsvoice.EVSPayloadCodec{HeaderFullOnly: headerFullOnly}).Marshal(imsvoice.EVSPayload{
-		HeaderFull: headerFullOnly,
-		Frames: []imsvoice.EVSFrame{{
-			FrameType: frame.FrameType,
-			Quality:   frame.Quality,
-			AMRWBIO:   frame.AMRWBIO,
-			Data:      frame.Data,
-		}},
-	})
 }
 
 func (b *webRTCBridge) runPCMUPassthroughUplink(ctx context.Context, track *webrtc.TrackRemote) {
@@ -1166,8 +903,6 @@ func mediaBridgeCodec(media imsvoice.NegotiatedMedia) (bridgeCodec, error) {
 		return bridgeCodec{amr: voicecodec.CodecAMR}, nil
 	case string(voicecodec.CodecAMRWB):
 		return bridgeCodec{amr: voicecodec.CodecAMRWB}, nil
-	case "EVS":
-		return bridgeCodec{evs: true}, nil
 	case "PCMU":
 		return bridgeCodec{pcmu: true}, nil
 	default:
@@ -1212,94 +947,6 @@ func amrEncoderMode(codec voicecodec.AMRCodec, modeSet string) (int, error) {
 		return 0, ErrUnsupportedCodec
 	}
 	return selected, nil
-}
-
-func evsEncoderConfig(format imsvoice.AudioFormat) (evs.EncoderConfig, error) {
-	bitrate, ok := negotiatedEVSBitrate(format.Bitrate)
-	if !ok {
-		return evs.EncoderConfig{}, ErrUnsupportedCodec
-	}
-	bandwidth, ok := negotiatedEVSBandwidth(format.Bandwidth)
-	if !ok {
-		return evs.EncoderConfig{}, ErrUnsupportedCodec
-	}
-	cfg := evs.EncoderConfig{Bitrate: bitrate, Bandwidth: bandwidth}
-	if format.ChAwRecv != nil && *format.ChAwRecv > 0 && bitrate == 13200 && bandwidth != evs.BandwidthNB {
-		cfg.RF = evs.RFConfig{Offset: *format.ChAwRecv, Indicator: 1}
-	}
-	return cfg, nil
-}
-
-func negotiatedEVSBitrate(value string) (int, bool) {
-	const defaultBitrate = 13200
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return defaultBitrate, true
-	}
-	for _, bitrate := range []int{13200, 9600, 8000, 7200, 5900} {
-		if evsRangeContains(value, float64(bitrate)/1000) {
-			return bitrate, true
-		}
-	}
-	return 0, false
-}
-
-func negotiatedEVSBandwidth(value string) (evs.Bandwidth, bool) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return evs.BandwidthWB, true
-	}
-	if evsBandwidthRangeContains(value, "wb") {
-		return evs.BandwidthWB, true
-	}
-	if evsBandwidthRangeContains(value, "nb") {
-		return evs.BandwidthNB, true
-	}
-	return 0, false
-}
-
-func evsRangeContains(value string, want float64) bool {
-	for part := range strings.SplitSeq(value, ",") {
-		left, right, ranged := strings.Cut(strings.TrimSpace(part), "-")
-		minimum, err := strconv.ParseFloat(strings.TrimSpace(left), 64)
-		if err != nil {
-			continue
-		}
-		maximum := minimum
-		if ranged {
-			maximum, err = strconv.ParseFloat(strings.TrimSpace(right), 64)
-			if err != nil {
-				continue
-			}
-		}
-		if minimum <= want && want <= maximum {
-			return true
-		}
-	}
-	return false
-}
-
-func evsBandwidthRangeContains(value string, want string) bool {
-	order := map[string]int{"nb": 0, "wb": 1, "swb": 2, "fb": 3}
-	wanted := order[want]
-	for part := range strings.SplitSeq(value, ",") {
-		left, right, ranged := strings.Cut(strings.TrimSpace(part), "-")
-		minimum, ok := order[strings.TrimSpace(left)]
-		if !ok {
-			continue
-		}
-		maximum := minimum
-		if ranged {
-			maximum, ok = order[strings.TrimSpace(right)]
-			if !ok {
-				continue
-			}
-		}
-		if minimum <= wanted && wanted <= maximum {
-			return true
-		}
-	}
-	return false
 }
 
 func drainRTCP(sender *webrtc.RTPSender) {

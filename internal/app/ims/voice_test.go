@@ -661,20 +661,11 @@ func TestFinishFailedPendingVoiceDialConsumesPendingWithoutEvent(t *testing.T) {
 	}
 }
 
-func TestVoiceBridgeMediaOfferUsesFullDuplexCodec(t *testing.T) {
-	tests := []struct {
-		name string
-		want []imsvoice.AudioCodec
-	}{
-		{name: "bridge codecs", want: []imsvoice.AudioCodec{imsvoice.CodecEVS, imsvoice.CodecAMRWB, imsvoice.CodecAMR, imsvoice.CodecPCMU}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			offer := voiceBridgeMediaOffer()
-			if !slices.Equal(offer.Codecs, tt.want) {
-				t.Fatalf("Codecs = %v, want %v", offer.Codecs, tt.want)
-			}
-		})
+func TestVoiceBridgeMediaOffer(t *testing.T) {
+	offer := voiceBridgeMediaOffer()
+	want := []imsvoice.AudioCodec{imsvoice.CodecAMRWB, imsvoice.CodecAMR, imsvoice.CodecPCMU}
+	if !slices.Equal(offer.Codecs, want) || len(offer.PayloadTypes) != 0 {
+		t.Fatalf("offer = %+v, want codecs %v with profile-owned payloads", offer, want)
 	}
 }
 
@@ -697,7 +688,7 @@ func TestIsSupportedCallMediaCodec(t *testing.T) {
 		{name: "amr", codec: imsvoice.CodecAMR, want: true},
 		{name: "amr wb", codec: imsvoice.CodecAMRWB, want: true},
 		{name: "pcmu", codec: imsvoice.CodecPCMU, want: true},
-		{name: "evs", codec: imsvoice.CodecEVS, want: true},
+		{name: "removed codec", codec: "EVS"},
 		{name: "telephone event", codec: imsvoice.CodecTelephoneEvent, want: false},
 		{name: "empty", codec: "", want: false},
 	}
@@ -707,13 +698,5 @@ func TestIsSupportedCallMediaCodec(t *testing.T) {
 				t.Fatalf("isSupportedCallMediaCodec(%q) = %v, want %v", tt.codec, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestAnswerMediaOfferPreservesBridgeCapabilitiesForIMSGoNegotiation(t *testing.T) {
-	got := answerMediaOffer()
-	want := voiceBridgeCodecs()
-	if !slices.Equal(got.Codecs, want) || len(got.PayloadTypes) != 0 {
-		t.Fatalf("answerMediaOffer() = codecs %v payloads %v, want %v with profile-owned payloads", got.Codecs, got.PayloadTypes, want)
 	}
 }

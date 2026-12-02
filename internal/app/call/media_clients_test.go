@@ -26,10 +26,7 @@ func TestMediaReconnectReplacesOnlyTheOwnersRTPReader(t *testing.T) {
 	}
 	packets := &clientTestMedia{started: make(chan struct{}, 4)}
 	voice := clientMediaVoice{media: packets}
-	media, err := NewMedia(t.Context(), New(store, voice))
-	if err != nil {
-		t.Fatal(err)
-	}
+	media := NewMedia(New(store, voice))
 	t.Cleanup(func() {
 		if err := media.Shutdown(t.Context()); err != nil {
 			t.Error(err)
@@ -60,7 +57,7 @@ func TestMediaReconnectReplacesOnlyTheOwnersRTPReader(t *testing.T) {
 	}
 	connectClientMedia(t, second)
 	waitClientMedia(t, packets.started)
-	first.Close(t.Context())
+	first.Close()
 	media.bridgeMu.Lock()
 	current, count := media.clients[call.ID], len(media.bridges)
 	media.bridgeMu.Unlock()

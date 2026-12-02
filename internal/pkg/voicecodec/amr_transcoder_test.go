@@ -33,18 +33,12 @@ func TestAMRTranscoderEncodeDecode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := t.Context()
-			transcoder, err := NewAMRTranscoder(ctx, tt.codec, tt.wantType)
+			transcoder, err := NewAMRTranscoder(tt.codec, tt.wantType)
 			if err != nil {
 				t.Fatalf("NewAMRTranscoder() error = %v", err)
 			}
-			t.Cleanup(func() {
-				if err := transcoder.Close(ctx); err != nil {
-					t.Errorf("Close() error = %v", err)
-				}
-			})
 
-			frames, err := transcoder.Encode(ctx, amrTestPCM(tt.samples))
+			frames, err := transcoder.Encode(amrTestPCM(tt.samples))
 			if err != nil {
 				t.Fatalf("Encode() error = %v", err)
 			}
@@ -57,7 +51,7 @@ func TestAMRTranscoderEncodeDecode(t *testing.T) {
 					frame.FrameType, frame.Quality, len(frame.Data), tt.wantType, tt.wantBytes)
 			}
 
-			pcm, err := transcoder.Decode(ctx, frame)
+			pcm, err := transcoder.Decode(frame)
 			if err != nil {
 				t.Fatalf("Decode() error = %v", err)
 			}
@@ -80,23 +74,16 @@ func TestAMRTranscoderEncodeMultipleFrames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := t.Context()
 			mode := 7
 			if tt.codec == CodecAMRWB {
 				mode = 8
 			}
-			transcoder, err := NewAMRTranscoder(ctx, tt.codec, mode)
+			transcoder, err := NewAMRTranscoder(tt.codec, mode)
 			if err != nil {
 				t.Fatalf("NewAMRTranscoder() error = %v", err)
 			}
 
-			t.Cleanup(func() {
-				if err := transcoder.Close(ctx); err != nil {
-					t.Errorf("Close() error = %v", err)
-				}
-			})
-
-			frames, err := transcoder.Encode(ctx, amrTestPCM(tt.samples))
+			frames, err := transcoder.Encode(amrTestPCM(tt.samples))
 			if err != nil {
 				t.Fatalf("Encode() error = %v", err)
 			}
@@ -118,7 +105,7 @@ func TestAMRTranscoderErrors(t *testing.T) {
 			name: "unsupported codec",
 			run: func(t *testing.T) error {
 				t.Helper()
-				_, err := NewAMRTranscoder(t.Context(), "EVS", 0)
+				_, err := NewAMRTranscoder("EVS", 0)
 				return err
 			},
 			wantErr: ErrAMRCodecUnsupported,
@@ -127,17 +114,11 @@ func TestAMRTranscoderErrors(t *testing.T) {
 			name: "partial frame",
 			run: func(t *testing.T) error {
 				t.Helper()
-				ctx := t.Context()
-				transcoder, err := NewAMRTranscoder(ctx, CodecAMR, 7)
+				transcoder, err := NewAMRTranscoder(CodecAMR, 7)
 				if err != nil {
 					t.Fatalf("NewAMRTranscoder() error = %v", err)
 				}
-				t.Cleanup(func() {
-					if err := transcoder.Close(ctx); err != nil {
-						t.Errorf("Close() error = %v", err)
-					}
-				})
-				_, err = transcoder.Encode(ctx, make([]int16, AMRSamplesPerFrame(CodecAMR)-1))
+				_, err = transcoder.Encode(make([]int16, AMRSamplesPerFrame(CodecAMR)-1))
 				return err
 			},
 			wantAnyErr: true,

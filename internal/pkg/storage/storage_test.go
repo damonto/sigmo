@@ -28,6 +28,36 @@ func TestOpenProtectsDatabaseFile(t *testing.T) {
 	}
 }
 
+func TestOpenRelativeDatabasePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	path := filepath.Join("data", "sigmo #%.db")
+	store, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		pragma string
+		want   string
+	}{
+		{pragma: "PRAGMA journal_mode", want: "wal"},
+		{pragma: "PRAGMA foreign_keys", want: "1"},
+		{pragma: "PRAGMA busy_timeout", want: "10000"},
+	} {
+		var got string
+		if err := store.db.QueryRowContext(t.Context(), check.pragma).Scan(&got); err != nil || got != check.want {
+			t.Errorf("%s = %q, want %q, error = %v", check.pragma, got, check.want, err)
+		}
+	}
+}
+
 func TestAppState(t *testing.T) {
 	ctx := t.Context()
 	store := testStore(t)

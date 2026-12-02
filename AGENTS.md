@@ -45,7 +45,7 @@ Use the [Google Go Style Guide](https://google.github.io/styleguide/go/guide) as
 
 ## Go storage: sqlc and goose
 
-These rules apply to `internal/pkg/storage/`, not the separate `api/` persistence implementation. Use the existing `github.com/ncruces/go-sqlite3` driver with `database/sql`, sqlc for query generation, and goose for migrations. sqlc is a SQL code generator, not an ORM. See the [storage guide](internal/pkg/storage/README.md) for implementation details.
+These rules apply to `internal/pkg/storage/`, not the separate `api/` persistence implementation. Use the `modernc.org/sqlite` driver with `database/sql`, sqlc for query generation, and goose for migrations. sqlc is a SQL code generator, not an ORM. See the [storage guide](internal/pkg/storage/README.md) for implementation details.
 
 ### Queries and generated code
 

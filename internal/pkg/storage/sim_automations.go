@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ncruces/go-sqlite3"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/damonto/sigmo/internal/pkg/storage/query"
 )
@@ -70,7 +71,7 @@ func (s *Store) CreateSIMAutomation(ctx context.Context, task SIMAutomation) (SI
 		ID: task.ID, ProfileID: task.ProfileID, ModemID: task.ModemID, SEID: task.SEID, Eid: task.EID,
 		ScheduledAt: task.ScheduledAt, RepeatDays: task.RepeatDays, Action: task.Action, NextAt: task.NextAt,
 	})
-	if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
+	if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
 		return SIMAutomation{}, ErrSIMAutomationExists
 	}
 	if err != nil {
@@ -157,13 +158,13 @@ func (s *Store) DeleteSIMAutomation(ctx context.Context, profileID, id string) e
 // RecoverSIMAutomations lists interrupted claims and outstanding restorations.
 func (s *Store) RecoverSIMAutomations(ctx context.Context) ([]SIMAutomation, error) {
 	rows, err := query.New(s.db).PendingSIMAutomationRecovery(ctx)
-	return automationRecords(rows, sqliteContextError(ctx, err))
+	return automationRecords(rows, err)
 }
 
 // DueSIMAutomations lists due tasks in schedule order.
 func (s *Store) DueSIMAutomations(ctx context.Context, now int64) ([]SIMAutomation, error) {
 	rows, err := query.New(s.db).DueSIMAutomations(ctx, now)
-	return automationRecords(rows, sqliteContextError(ctx, err))
+	return automationRecords(rows, err)
 }
 
 func automationRecords(rows []query.SimAutomation, err error) ([]SIMAutomation, error) {
@@ -181,7 +182,7 @@ func automationRecords(rows []query.SimAutomation, err error) ([]SIMAutomation, 
 func (s *Store) NextSIMAutomationAfter(ctx context.Context, after int64) (int64, error) {
 	at, err := query.New(s.db).NextSIMAutomationAfter(ctx, after)
 	if err != nil {
-		return 0, fmt.Errorf("read next SIM automation: %w", sqliteContextError(ctx, err))
+		return 0, fmt.Errorf("read next SIM automation: %w", err)
 	}
 	return at, nil
 }
@@ -190,13 +191,13 @@ func (s *Store) NextSIMAutomationAfter(ctx context.Context, after int64) (int64,
 func (s *Store) ClaimSIMAutomation(ctx context.Context, task SIMAutomation, scheduledAt, startedAt, nextAt int64) (SIMAutomation, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return SIMAutomation{}, false, fmt.Errorf("begin SIM automation claim: %w", sqliteContextError(ctx, err))
+		return SIMAutomation{}, false, fmt.Errorf("begin SIM automation claim: %w", err)
 	}
 	defer tx.Rollback()
 	q := query.New(tx)
 	busy, err := q.SIMAutomationModemBusy(ctx, task.ModemID)
 	if err != nil {
-		return SIMAutomation{}, false, fmt.Errorf("check SIM automation claim: %w", sqliteContextError(ctx, err))
+		return SIMAutomation{}, false, fmt.Errorf("check SIM automation claim: %w", err)
 	}
 	if busy != 0 {
 		return SIMAutomation{}, false, nil
@@ -208,20 +209,19 @@ func (s *Store) ClaimSIMAutomation(ctx context.Context, task SIMAutomation, sche
 		return SIMAutomation{}, false, nil
 	}
 	if err != nil {
-		return SIMAutomation{}, false, fmt.Errorf("claim SIM automation: %w", sqliteContextError(ctx, err))
+		return SIMAutomation{}, false, fmt.Errorf("claim SIM automation: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return SIMAutomation{}, false, fmt.Errorf("commit SIM automation claim: %w", sqliteContextError(ctx, err))
+		return SIMAutomation{}, false, fmt.Errorf("commit SIM automation claim: %w", err)
 	}
 	return automationRecord(row), true, nil
 }
 
 // SetSIMAutomationRestore records restoration intent before changing the active eSIM.
 func (s *Store) SetSIMAutomationRestore(ctx context.Context, task SIMAutomation, state string) error {
-	count, err := query.New(s.db).SetSIMAutomationRestore(ctx, query.SetSIMAutomationRestoreParams{
+	return automationWrite(query.New(s.db).SetSIMAutomationRestore(ctx, query.SetSIMAutomationRestoreParams{
 		ID: task.ID, Revision: task.Revision, RestoreState: state,
-	})
-	return automationWrite(count, sqliteContextError(ctx, err))
+	}))
 }
 
 // FinishSIMAutomation records the action outcome and releases the execution claim.
@@ -281,12 +281,4 @@ func stopDeletedSIMAutomations(ctx context.Context, q *query.Queries, profileID,
 		return fmt.Errorf("stop deleted SIM automations: %w", err)
 	}
 	return nil
-}
-
-// The SQLite driver can return SQLITE_INTERRUPT instead of ctx.Err().
-func sqliteContextError(ctx context.Context, err error) error {
-	if contextErr := ctx.Err(); contextErr != nil && errors.Is(err, sqlite3.INTERRUPT) {
-		return contextErr
-	}
-	return err
 }

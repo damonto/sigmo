@@ -37,10 +37,7 @@ func configureIMS(ctx context.Context, runtime *Runtime, websheets *websheet.Bro
 		Route: appcall.RouteVoLTE,
 		Voice: connectivity.VoLTE(),
 	})
-	media, err := appcall.NewMedia(ctx, calls)
-	if err != nil {
-		return nil, nil, fmt.Errorf("configure call media: %w", err)
-	}
+	media := appcall.NewMedia(calls)
 
 	runtime.AddFeatures(feature.WiFiCalling, feature.VoLTE)
 	runtime.AddMCPTools(registerIMSMCP(runtime.Registry, connectivity, calls))

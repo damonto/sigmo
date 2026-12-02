@@ -1,17 +1,16 @@
 package storage
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
-
-	sqlite3driver "github.com/ncruces/go-sqlite3/driver"
 )
 
 func TestInternetSpeedTestSurvivesDatabaseUpgradeAndRestart(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "sigmo.db")
-	db, err := sqlite3driver.Open(path)
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}

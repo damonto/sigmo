@@ -3,7 +3,7 @@
 The WebRTC bridge selects the first supported codec in the client's SDP offer,
 honoring its preference between Opus and PCMU. The iOS client offers Opus first
 and retains PCMU for compatibility. IMS continues using its negotiated AMR,
-AMR-WB, EVS or PCMU format. HTTP routes and WebSocket signaling messages are
+AMR-WB or PCMU format. HTTP routes and WebSocket signaling messages are
 unchanged; codec selection uses SDP.
 
 `opus.go` wraps the pure Go `github.com/pion/opus` encoder and decoder. The
@@ -23,9 +23,8 @@ and gaps up to 120 ms receive packet loss concealment. Larger gaps resynchronize
 the incoming decoder timeline. This does not provide adaptive bitrate or FEC
 recovery; these require separate feedback and buffering work.
 
-Opus preserves the current wideband PCM path. It does not add fullband EVS:
-`EVSSampleRate` remains 16 kHz. Carrier-side PCMU and AMR narrowband sources also
-remain narrowband after Opus encoding.
+Carrier-side PCMU and AMR narrowband sources remain narrowband after Opus
+encoding.
 
 Verification:
 
@@ -36,6 +35,6 @@ go test ./internal/pkg/voicecodec -run Opus -bench OpusVoiceFrame
 
 Reference decoding fixtures are documented in `testdata/README.md`. WebRTC tests
 use local peers and simulated IMS packets, including both client codec orders,
-single-codec offers, negotiated payload types, AMR/AMR-WB/EVS transcoding, and
+single-codec offers, negotiated payload types, AMR and AMR-WB transcoding, and
 receive-only offers. They require local UDP sockets but do not contact STUN/TURN,
 carrier services or hardware.

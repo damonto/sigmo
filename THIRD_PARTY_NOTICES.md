@@ -16,11 +16,11 @@ The MIT notices on Sigmo's original files remain applicable; the MIT license on
 those files does not make the combined binary an MIT-only distribution. See the
 [GNU licensing FAQ](https://www.gnu.org/licenses/gpl-faq.en.html#IfLibraryIsGPL).
 
-Third-party components retain their original license and copyright notices.
-In particular, ims-go's gVisor netstack has its own license, and the EVS reference
-implementation has separate redistribution and patent considerations described
-in its codec documentation. Adding a GPL license to the project does not replace
-those notices or grant third-party patent rights.
+The AMR codec ports in ims-go are distributed under the Apache License 2.0.
+The license and attribution notices are included in [AMR_LICENSES.txt](AMR_LICENSES.txt)
+and available from the binary with `sigmo -amr-license`. The gVisor netstack
+in ims-go also carries its own Apache 2.0 notices.
 
-Publish the exact SDK tags referenced in `go.mod` before releasing Sigmo binaries.
+Ensure the exact SDK versions referenced in `go.mod` are publicly downloadable
+before releasing Sigmo binaries.
 Include the appropriate notices and corresponding-source access with releases.

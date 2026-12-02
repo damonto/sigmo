@@ -1,19 +1,18 @@
 package storage
 
 import (
+	"database/sql"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
-
-	sqlite3driver "github.com/ncruces/go-sqlite3/driver"
 )
 
 func TestRemoveMessageDeduplicationPreservesDataAndRetries(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "messages.db")
-	db, err := sqlite3driver.Open("file:" + path + "?_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}

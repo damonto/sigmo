@@ -1,7 +1,6 @@
 package voicecodec
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -11,6 +10,8 @@ import (
 
 var ErrAMRCodecUnsupported = errors.New("amr codec is not supported")
 
+// AMRTranscoder owns the encoder and decoder state for one audio stream.
+// Its methods must be called serially.
 type AMRTranscoder struct {
 	codec     AMRCodec
 	nbEncoder *amrnb.Encoder
@@ -19,7 +20,7 @@ type AMRTranscoder struct {
 	wbDecoder *amrwb.Decoder
 }
 
-func NewAMRTranscoder(_ context.Context, codec AMRCodec, mode int) (*AMRTranscoder, error) {
+func NewAMRTranscoder(codec AMRCodec, mode int) (*AMRTranscoder, error) {
 	switch codec {
 	case CodecAMR:
 		encoder, err := amrnb.NewEncoder(amrnb.Config{Mode: amrnb.Mode(mode)})
@@ -46,7 +47,7 @@ func NewAMRTranscoder(_ context.Context, codec AMRCodec, mode int) (*AMRTranscod
 	}
 }
 
-func (t *AMRTranscoder) Decode(_ context.Context, frame AMRFrame) ([]int16, error) {
+func (t *AMRTranscoder) Decode(frame AMRFrame) ([]int16, error) {
 	var (
 		pcm []int16
 		err error
@@ -73,7 +74,7 @@ func (t *AMRTranscoder) Decode(_ context.Context, frame AMRFrame) ([]int16, erro
 	return pcm, nil
 }
 
-func (t *AMRTranscoder) Encode(_ context.Context, samples []int16) ([]AMRFrame, error) {
+func (t *AMRTranscoder) Encode(samples []int16) ([]AMRFrame, error) {
 	frameSamples := AMRSamplesPerFrame(t.codec)
 	if len(samples) == 0 || len(samples)%frameSamples != 0 {
 		return nil, errors.New("amr encoder requires whole 20 ms PCM frames")
@@ -115,5 +116,3 @@ func (t *AMRTranscoder) encodeFrame(samples []int16) (AMRFrame, error) {
 		return AMRFrame{}, fmt.Errorf("%w: %q", ErrAMRCodecUnsupported, t.codec)
 	}
 }
-
-func (*AMRTranscoder) Close(context.Context) error { return nil }

@@ -1,14 +1,12 @@
 package call
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
 	imsvoice "github.com/damonto/ims-go/ims/voice"
-	"github.com/damonto/ims-go/ims/voice/codec/evs"
 	"github.com/damonto/ims-go/ims/voice/codec/pcmu"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -35,126 +33,17 @@ func TestMediaCleanupContextSurvivesParentCancellation(t *testing.T) {
 	}
 }
 
-func TestEVSPayloadRoundTrip(t *testing.T) {
-	tests := []struct {
-		name           string
-		headerFullOnly bool
-		wantHeaderFull bool
-		frame          voicecodec.EVSFrame
-	}{
-		{name: "compact native", frame: voicecodec.EVSFrame{FrameType: 4, Quality: true, Data: make([]byte, 33)}},
-		{name: "header full native", headerFullOnly: true, wantHeaderFull: true, frame: voicecodec.EVSFrame{FrameType: 4, Quality: true, Data: make([]byte, 33)}},
-		{name: "compact amr wb io", frame: voicecodec.EVSFrame{FrameType: 2, Quality: true, AMRWBIO: true, Data: make([]byte, 32)}},
-		{name: "header full amr wb io", headerFullOnly: true, wantHeaderFull: true, frame: voicecodec.EVSFrame{FrameType: 2, Quality: true, AMRWBIO: true, Data: make([]byte, 32)}},
-		{name: "native sid", wantHeaderFull: false, frame: voicecodec.EVSFrame{FrameType: 12, Quality: true, Data: make([]byte, 6)}},
-		{name: "amr wb io sid", wantHeaderFull: true, frame: voicecodec.EVSFrame{FrameType: 9, Quality: true, AMRWBIO: true, Data: make([]byte, 5)}},
-		{name: "native no data", wantHeaderFull: true, frame: voicecodec.EVSFrame{FrameType: 15, Quality: true}},
-		{name: "native speech lost", wantHeaderFull: true, frame: voicecodec.EVSFrame{FrameType: 14}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			payload, err := encodeEVSPayload(tt.frame, tt.headerFullOnly)
-			if err != nil {
-				t.Fatalf("encodeEVSPayload() error = %v", err)
-			}
-			decodedPayload, err := (imsvoice.EVSPayloadCodec{HeaderFullOnly: tt.headerFullOnly}).Unmarshal(payload)
-			if err != nil {
-				t.Fatalf("EVSPayloadCodec.Unmarshal() error = %v", err)
-			}
-			if decodedPayload.HeaderFull != tt.wantHeaderFull {
-				t.Fatalf("HeaderFull = %v, want %v", decodedPayload.HeaderFull, tt.wantHeaderFull)
-			}
-			frames, err := decodeEVSPayload(payload, tt.headerFullOnly)
-			if err != nil {
-				t.Fatalf("decodeEVSPayload() error = %v", err)
-			}
-			if len(frames) != 1 {
-				t.Fatalf("frames = %d, want 1", len(frames))
-			}
-			got := frames[0]
-			if got.FrameType != tt.frame.FrameType || got.Quality != tt.frame.Quality || got.AMRWBIO != tt.frame.AMRWBIO || !bytes.Equal(got.Data, tt.frame.Data) {
-				t.Fatalf("frame = %+v, want %+v", got, tt.frame)
-			}
-		})
-	}
-}
-
-func TestEVSRTPWriterAdvancesFrameTiming(t *testing.T) {
-	tests := []struct {
-		name           string
-		headerFullOnly bool
-	}{
-		{name: "compact"},
-		{name: "header full", headerFullOnly: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			writer := newEVSRTPWriter(127, tt.headerFullOnly, 42, 90000, 5678)
-			frame := voicecodec.EVSFrame{FrameType: 4, Quality: true, Data: make([]byte, 33)}
-			for i := range 2 {
-				data, err := writer.packet(frame)
-				if err != nil {
-					t.Fatalf("packet() error = %v", err)
-				}
-				var packet rtp.Packet
-				if err := packet.Unmarshal(data); err != nil {
-					t.Fatalf("RTP Unmarshal() error = %v", err)
-				}
-				wantSequence := uint16(42 + i)
-				wantTimestamp := uint32(90000 + i*voicecodec.EVSSamplesPerFrame)
-				if packet.PayloadType != 127 || packet.SequenceNumber != wantSequence || packet.Timestamp != wantTimestamp || packet.SSRC != 5678 {
-					t.Fatalf("RTP header = %+v, want pt 127 seq %d timestamp %d ssrc 5678", packet.Header, wantSequence, wantTimestamp)
-				}
-				writer.commit()
-			}
-		})
-	}
-}
-
-func TestEVSRTPWriterDoesNotAdvanceBeforeWrite(t *testing.T) {
-	tests := []struct {
-		name           string
-		headerFullOnly bool
-	}{
-		{name: "compact"},
-		{name: "header full", headerFullOnly: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			writer := newEVSRTPWriter(127, tt.headerFullOnly, 42, 90000, 5678)
-			frame := voicecodec.EVSFrame{FrameType: 4, Quality: true, Data: make([]byte, 33)}
-			for range 2 {
-				data, err := writer.packet(frame)
-				if err != nil {
-					t.Fatalf("packet() error = %v", err)
-				}
-				var packet rtp.Packet
-				if err := packet.Unmarshal(data); err != nil {
-					t.Fatalf("RTP Unmarshal() error = %v", err)
-				}
-				if packet.SequenceNumber != 42 || packet.Timestamp != 90000 {
-					t.Fatalf("RTP timing = %d/%d, want unchanged 42/90000", packet.SequenceNumber, packet.Timestamp)
-				}
-			}
-		})
-	}
-}
-
 func TestMediaBridgeCodec(t *testing.T) {
 	tests := []struct {
 		name     string
 		media    imsvoice.NegotiatedMedia
 		wantAMR  voicecodec.AMRCodec
-		wantEVS  bool
 		wantPCMU bool
 		wantErr  error
 	}{
 		{name: "amr", media: negotiatedMedia(imsvoice.CodecAMR, 8000), wantAMR: voicecodec.CodecAMR},
 		{name: "amr wb", media: negotiatedMedia(imsvoice.CodecAMRWB, 16000), wantAMR: voicecodec.CodecAMRWB},
-		{name: "evs", media: negotiatedMedia(imsvoice.CodecEVS, 16000), wantEVS: true},
+		{name: "removed codec", media: negotiatedMedia("EVS", 16000), wantErr: ErrUnsupportedCodec},
 		{name: "pcmu", media: negotiatedMedia(imsvoice.CodecPCMU, 8000), wantPCMU: true},
 		{name: "unsupported", media: negotiatedMedia("OPUS", 48000), wantErr: ErrUnsupportedCodec},
 		{
@@ -175,8 +64,8 @@ func TestMediaBridgeCodec(t *testing.T) {
 			if err != tt.wantErr {
 				t.Fatalf("mediaBridgeCodec() error = %v, want %v", err, tt.wantErr)
 			}
-			if got.amr != tt.wantAMR || got.evs != tt.wantEVS || got.pcmu != tt.wantPCMU {
-				t.Fatalf("mediaBridgeCodec() = %+v, want amr %q evs %v pcmu %v", got, tt.wantAMR, tt.wantEVS, tt.wantPCMU)
+			if got.amr != tt.wantAMR || got.pcmu != tt.wantPCMU {
+				t.Fatalf("mediaBridgeCodec() = %+v, want amr %q pcmu %v", got, tt.wantAMR, tt.wantPCMU)
 			}
 		})
 	}
@@ -206,15 +95,6 @@ func TestMediaAudioFormatsPreservesAsymmetricFMTP(t *testing.T) {
 			},
 			wantLocal:  imsvoice.AudioFormat{Codec: imsvoice.CodecAMR, PayloadType: 102, OctetAlign: false},
 			wantRemote: imsvoice.AudioFormat{Codec: imsvoice.CodecAMR, PayloadType: 98, OctetAlign: true},
-		},
-		{
-			name: "evs header mode differs by direction",
-			media: imsvoice.NegotiatedMedia{
-				AudioFormat:  imsvoice.AudioFormat{Codec: imsvoice.CodecEVS, PayloadType: 127, HFOnly: true},
-				RemoteFormat: imsvoice.AudioFormat{Codec: imsvoice.CodecEVS, PayloadType: 126, HFOnly: false},
-			},
-			wantLocal:  imsvoice.AudioFormat{Codec: imsvoice.CodecEVS, PayloadType: 127, HFOnly: true},
-			wantRemote: imsvoice.AudioFormat{Codec: imsvoice.CodecEVS, PayloadType: 126, HFOnly: false},
 		},
 	}
 
@@ -252,50 +132,6 @@ func TestAMREncoderModeUsesNegotiatedModeSet(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("amrEncoderMode() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestEVSEncoderConfigUsesNegotiatedFormat(t *testing.T) {
-	channelAware := 2
-	tests := []struct {
-		name    string
-		format  imsvoice.AudioFormat
-		want    evs.EncoderConfig
-		wantErr error
-	}{
-		{
-			name:   "defaults",
-			format: imsvoice.AudioFormat{},
-			want:   evs.EncoderConfig{Bitrate: 13200, Bandwidth: evs.BandwidthWB},
-		},
-		{
-			name:   "highest supported bitrate and bandwidth",
-			format: imsvoice.AudioFormat{Bitrate: "5.9-9.6", Bandwidth: "nb-swb"},
-			want:   evs.EncoderConfig{Bitrate: 9600, Bandwidth: evs.BandwidthWB},
-		},
-		{
-			name:   "channel aware",
-			format: imsvoice.AudioFormat{Bitrate: "13.2", Bandwidth: "wb", ChAwRecv: &channelAware},
-			want: evs.EncoderConfig{
-				Bitrate:   13200,
-				Bandwidth: evs.BandwidthWB,
-				RF:        evs.RFConfig{Offset: 2, Indicator: 1},
-			},
-		},
-		{name: "unsupported bitrate", format: imsvoice.AudioFormat{Bitrate: "24.4"}, wantErr: ErrUnsupportedCodec},
-		{name: "unsupported bandwidth", format: imsvoice.AudioFormat{Bandwidth: "swb-fb"}, wantErr: ErrUnsupportedCodec},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := evsEncoderConfig(tt.format)
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("evsEncoderConfig() error = %v, want %v", err, tt.wantErr)
-			}
-			if got != tt.want {
-				t.Fatalf("evsEncoderConfig() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -566,7 +402,7 @@ func TestWebRTCSessionCloseIfNotConnected(t *testing.T) {
 			if tt.connect {
 				tt.session.bridge.markConnected()
 			}
-			got := tt.session.CloseIfNotConnected(t.Context())
+			got := tt.session.CloseIfNotConnected()
 			if got != tt.wantClosed {
 				t.Fatalf("CloseIfNotConnected() = %v, want %v", got, tt.wantClosed)
 			}

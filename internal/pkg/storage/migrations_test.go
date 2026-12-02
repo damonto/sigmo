@@ -1,19 +1,18 @@
 package storage
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	sqlite3driver "github.com/ncruces/go-sqlite3/driver"
 )
 
 func TestMigrationsAdoptLegacyDatabase(t *testing.T) {
 	ctx := t.Context()
-	db, err := sqlite3driver.Open(filepath.Join(t.TempDir(), "legacy.db"))
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

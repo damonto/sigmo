@@ -202,7 +202,6 @@ func voiceBridgeMediaOffer() imsvoice.MediaOffer {
 // carrier profile negotiated by ims-go, not to this bridge.
 func voiceBridgeCodecs() []imsvoice.AudioCodec {
 	return []imsvoice.AudioCodec{
-		imsvoice.CodecEVS,
 		imsvoice.CodecAMRWB,
 		imsvoice.CodecAMR,
 		imsvoice.CodecPCMU,
@@ -221,7 +220,7 @@ func (c *coordinator) AnswerCall(ctx context.Context, modem *mmodem.Modem, callI
 	if err != nil {
 		return VoiceCall{}, err
 	}
-	if err := call.Answer(ctx, answerMediaOffer()); err != nil {
+	if err := call.Answer(ctx, voiceBridgeMediaOffer()); err != nil {
 		return VoiceCall{}, normalizeVoiceError(c.handleClientDisconnected(modem.EquipmentIdentifier, client, err))
 	}
 	info, _ = advanceVoiceCall(info, voiceCallTransition{
@@ -575,13 +574,6 @@ func (c *coordinator) forwardIncomingCall(modem *mmodem.Modem, profileID string,
 		c.updateVoiceCallForSession(modem.EquipmentIdentifier, sessionID, info.ID, info)
 	}
 	c.publishCallUpdate(info)
-}
-
-func answerMediaOffer() imsvoice.MediaOffer {
-	// Keep every bridge-supported speech codec in the offer. ims-go owns the
-	// carrier-profile and remote-offer intersection; selecting one codec here
-	// would reject a carrier profile (for example AMR-only) before negotiation.
-	return voiceBridgeMediaOffer()
 }
 
 func (c *coordinator) forwardCallEvent(modemID string, sessionID uint64, event imsgo.CallEvent) {
