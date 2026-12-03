@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/damonto/ims-go/lte"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -97,7 +98,7 @@ func TestOpenWWANRejectsUnsupportedAccess(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := OpenWWAN(t.Context(), nil, WWANConfig{Access: tt.access})
+			_, _, err := OpenWWAN(t.Context(), nil, WWANConfig{Access: tt.access})
 			if err == nil {
 				t.Fatal("OpenWWAN() error = nil, want error")
 			}
@@ -142,7 +143,7 @@ func TestOpenWWANRequiresOneQMIDataPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := OpenWWAN(t.Context(), modem, tt.cfg)
+			_, _, err := OpenWWAN(t.Context(), modem, tt.cfg)
 			if err == nil {
 				t.Fatal("OpenWWAN() error = nil, want error")
 			}
@@ -438,11 +439,12 @@ func TestConfigureIMSPDNNetwork(t *testing.T) {
 				},
 			}
 			info := imsPDNInfo{
-				LocalIPv4:   net.ParseIP("10.0.0.2"),
-				LocalIPv6:   net.ParseIP("2001:db8::2"),
+				PDN: lte.PDNInfo{
+					LocalIPv4: net.ParseIP("10.0.0.2"),
+					LocalIPv6: net.ParseIP("2001:db8::2"),
+				},
 				IPv4Gateway: net.ParseIP("10.0.0.1"),
 				IPv6Gateway: net.ParseIP("2001:db8::1"),
-				PCSCFIPs:    []net.IP{net.ParseIP("10.0.0.10"), net.ParseIP("2001:db8::10")},
 			}
 
 			network := &pdnNetwork{parent: "wwan0", mbim: tt.dedicatedInterface, links: links}
@@ -527,7 +529,7 @@ func TestDedicatedPDNNetworkFlushesStaleAddresses(t *testing.T) {
 		},
 	}
 	info := imsPDNInfo{
-		LocalIPv6:   net.ParseIP("2001:db8::2"),
+		PDN:         lte.PDNInfo{LocalIPv6: net.ParseIP("2001:db8::2")},
 		IPv6Gateway: net.ParseIP("2001:db8::1"),
 	}
 
@@ -550,7 +552,11 @@ func TestDedicatedPDNNetworkFlushesStaleAddresses(t *testing.T) {
 	}
 }
 
-func TestManagedVoLTECardUsesMBIMSessionInterface(t *testing.T) {
+type imsPDNCloserFunc func() error
+
+func (f imsPDNCloserFunc) Close() error { return f() }
+
+func TestIMSPDNUsesMBIMSessionInterface(t *testing.T) {
 	resetIMSPolicyReservations(t)
 	tests := []struct {
 		name      string
@@ -558,7 +564,7 @@ func TestManagedVoLTECardUsesMBIMSessionInterface(t *testing.T) {
 		stale     bool
 		wantErr   bool
 	}{
-		{name: "session one VLAN", sessionID: 1},
+		{name: "session three VLAN", sessionID: 3},
 		{name: "stale session VLAN replaced", sessionID: 1, stale: true},
 		{name: "session zero rejected", sessionID: 0, wantErr: true},
 	}
@@ -632,33 +638,49 @@ func TestManagedVoLTECardUsesMBIMSessionInterface(t *testing.T) {
 			}
 			info := imsPDNInfo{
 				SessionID: tt.sessionID,
-				LocalIPv6: net.ParseIP("2001:db8::2"),
-				PCSCFIPs:  []net.IP{net.ParseIP("2001:db8::10")},
+				PDN: lte.PDNInfo{
+					LocalIPv6: net.ParseIP("2001:db8::2"),
+					PCSCFIPs:  []net.IP{net.ParseIP("2001:db8::10")},
+				},
 			}
 
-			gotInterfaceName, err := network.Replace(t.Context(), info)
+			modem := imsPDNCloserFunc(func() error {
+				calls = append(calls, "close-modem-session")
+				return nil
+			})
+			session, err := configureIMSPDNSession(t.Context(), network, modem, info)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatal("Replace() error = nil, want error")
+				if err == nil || session != nil {
+					t.Fatalf("configureIMSPDNSession() = %v, %v, want nil session and error", session, err)
+				}
+				if !slices.Equal(calls, []string{"close-modem-session"}) {
+					t.Fatalf("calls = %v, want close-modem-session", calls)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("Replace() error = %v", err)
+				t.Fatalf("configureIMSPDNSession() error = %v", err)
 			}
-			if gotInterfaceName != interfaceName {
-				t.Fatalf("Replace() interface = %q, want %q", gotInterfaceName, interfaceName)
+			got := session.Info()
+			if got.InterfaceName != interfaceName || !got.LocalIPv6.Equal(info.PDN.LocalIPv6) || len(got.PCSCFIPs) != 1 || !got.PCSCFIPs[0].Equal(info.PDN.PCSCFIPs[0]) {
+				t.Fatalf("session.Info() = %+v, want %q with configured addresses", got, interfaceName)
 			}
-			if err := network.Close(); err != nil {
+			got.PCSCFIPs[0][0] = 0
+			if !session.Info().PCSCFIPs[0].Equal(info.PDN.PCSCFIPs[0]) {
+				t.Fatal("Info() exposed its P-CSCF address storage")
+			}
+			if err := session.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
-			want := []string{
-				"add-vlan:lo:" + interfaceName + ":1",
+			if err := session.Close(); err != nil {
+				t.Fatalf("repeated Close() error = %v", err)
 			}
+			addVLAN := fmt.Sprintf("add-vlan:lo:%s:%d", interfaceName, tt.sessionID)
+			want := []string{addVLAN}
 			if tt.stale {
 				want = append(want,
 					"delete-link:"+interfaceName,
-					"add-vlan:lo:"+interfaceName+":1",
+					addVLAN,
 				)
 			}
 			want = append(want,
@@ -673,6 +695,7 @@ func TestManagedVoLTECardUsesMBIMSessionInterface(t *testing.T) {
 				"flush-table:20000",
 				"delete-address:"+interfaceName+":2001:db8::2/128",
 				"delete-link:"+interfaceName,
+				"close-modem-session",
 			)
 			if !slices.Equal(calls, want) {
 				t.Fatalf("network calls = %v, want %v", calls, want)
@@ -681,7 +704,30 @@ func TestManagedVoLTECardUsesMBIMSessionInterface(t *testing.T) {
 	}
 }
 
+func TestCanceledIMSPDNSessionSkipsHostNetworkSetup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	network := &pdnNetwork{
+		parent: "wwan0",
+		links: fakePDNLinks{setUp: func(string) error {
+			t.Error("canceled session configured the host network")
+			return nil
+		}},
+	}
+	closeErr := errors.New("close IMS modem session")
+	closes := 0
+	modem := imsPDNCloserFunc(func() error {
+		closes++
+		return closeErr
+	})
+	session, err := configureIMSPDNSession(ctx, network, modem, imsPDNInfo{})
+	if session != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, closeErr) || closes != 1 {
+		t.Fatalf("configureIMSPDNSession() = %v, %v with %d modem closes, want canceled and close errors and one close", session, err, closes)
+	}
+}
+
 func TestPDNNetworkRollsBackConfigurationOnce(t *testing.T) {
+	resetIMSPolicyReservations(t)
 	tests := []struct {
 		name string
 	}{
@@ -692,13 +738,16 @@ func TestPDNNetworkRollsBackConfigurationOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			addCalls := 0
 			deleteCalls := 0
+			modemCloseCalls := 0
+			setupErr := errors.New("add address rejected")
+			closeErr := errors.New("close modem session")
 			network := &pdnNetwork{
 				parent: "wwan0",
 				links: fakePDNLinks{
 					addPointToPointAddress: func(string, netip.Addr, netip.Addr) error {
 						addCalls++
 						if addCalls == 2 {
-							return errors.New("add address rejected")
+							return setupErr
 						}
 						return nil
 					},
@@ -709,23 +758,38 @@ func TestPDNNetworkRollsBackConfigurationOnce(t *testing.T) {
 				},
 			}
 			info := imsPDNInfo{
-				LocalIPv4:   net.ParseIP("10.0.0.2"),
-				LocalIPv6:   net.ParseIP("2001:db8::2"),
+				PDN: lte.PDNInfo{
+					LocalIPv4: net.ParseIP("10.0.0.2"),
+					LocalIPv6: net.ParseIP("2001:db8::2"),
+				},
 				IPv4Gateway: net.ParseIP("10.0.0.1"),
 				IPv6Gateway: net.ParseIP("2001:db8::1"),
 			}
 
-			if _, err := network.Replace(t.Context(), info); err == nil {
-				t.Fatal("Replace() error = nil, want error")
+			firstModem := imsPDNCloserFunc(func() error {
+				modemCloseCalls++
+				return closeErr
+			})
+			session, err := configureIMSPDNSession(t.Context(), network, firstModem, info)
+			if session != nil || !errors.Is(err, setupErr) || !errors.Is(err, closeErr) {
+				t.Fatalf("configureIMSPDNSession() = %v, %v, want setup and close errors", session, err)
 			}
-			if deleteCalls != 1 {
-				t.Fatalf("DeleteAddress calls = %d, want 1", deleteCalls)
+			if deleteCalls != 1 || modemCloseCalls != 1 {
+				t.Fatalf("rollback got %d address deletions and %d modem closes, want 1 each", deleteCalls, modemCloseCalls)
 			}
-			if err := network.Close(); err != nil {
+			secondModem := imsPDNCloserFunc(func() error {
+				modemCloseCalls++
+				return nil
+			})
+			session, err = configureIMSPDNSession(t.Context(), network, secondModem, info)
+			if err != nil {
+				t.Fatalf("retry configureIMSPDNSession() error = %v", err)
+			}
+			if err := session.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
-			if deleteCalls != 1 {
-				t.Fatalf("DeleteAddress calls after Close = %d, want 1", deleteCalls)
+			if deleteCalls != 3 || modemCloseCalls != 2 {
+				t.Fatalf("after closing retry got %d address deletions and %d modem closes, want 3 and 2", deleteCalls, modemCloseCalls)
 			}
 		})
 	}
@@ -898,8 +962,8 @@ func TestConfigureIMSPDNNetworkUsesDistinctPolicyTables(t *testing.T) {
 		{parent: "qmimux1", links: links},
 	}
 	infos := []imsPDNInfo{
-		{LocalIPv4: net.ParseIP("10.0.0.2"), IPv4Gateway: net.ParseIP("10.0.0.1")},
-		{LocalIPv4: net.ParseIP("10.0.1.2"), IPv4Gateway: net.ParseIP("10.0.1.1")},
+		{PDN: lte.PDNInfo{LocalIPv4: net.ParseIP("10.0.0.2")}, IPv4Gateway: net.ParseIP("10.0.0.1")},
+		{PDN: lte.PDNInfo{LocalIPv4: net.ParseIP("10.0.1.2")}, IPv4Gateway: net.ParseIP("10.0.1.1")},
 	}
 
 	errCh := make(chan error, len(networks))

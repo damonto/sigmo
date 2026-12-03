@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	imsgo "github.com/damonto/ims-go"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -116,8 +115,6 @@ func (s pdnNetworkState) empty() bool {
 		s.policyTable == 0 &&
 		!s.flushPending
 }
-
-type imsPDNInfo = imsgo.PDNNetworkInfo
 
 type pdnNetwork struct {
 	parent          string
@@ -225,8 +222,8 @@ func (n *pdnNetwork) configure(ctx context.Context, interfaceName string, info i
 		local   net.IP
 		gateway net.IP
 	}{
-		{local: info.LocalIPv4, gateway: info.IPv4Gateway},
-		{local: info.LocalIPv6, gateway: info.IPv6Gateway},
+		{local: info.PDN.LocalIPv4, gateway: info.IPv4Gateway},
+		{local: info.PDN.LocalIPv6, gateway: info.IPv6Gateway},
 	}
 	for _, address := range addresses {
 		prefix, ok := imsPDNPrefix(address.local)

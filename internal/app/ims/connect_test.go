@@ -98,13 +98,12 @@ func TestTerminalInfo(t *testing.T) {
 
 func TestModemClientConfigForIMEI(t *testing.T) {
 	tests := []struct {
-		name         string
-		imei         string
-		access       Access
-		profileIndex uint8
+		name   string
+		imei   string
+		access Access
 	}{
 		{name: "uses IMEI for Wi-Fi Calling", imei: "123456789012345", access: AccessWiFiCalling},
-		{name: "uses selected IMS profile for VoLTE", imei: "123456789012345", access: AccessVoLTE, profileIndex: 2},
+		{name: "uses IMS APN for VoLTE", imei: "123456789012345", access: AccessVoLTE},
 	}
 
 	for _, tt := range tests {
@@ -114,7 +113,7 @@ func TestModemClientConfigForIMEI(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			defer slog.SetDefault(previous)
 
-			cfg := modemClientConfigForIMEI(tt.imei, tt.access, tt.profileIndex)
+			cfg := modemClientConfigForIMEI(tt.imei, tt.access)
 			if cfg.Logger == nil {
 				t.Fatal("Logger = nil, want configured logger")
 			}
@@ -131,8 +130,8 @@ func TestModemClientConfigForIMEI(t *testing.T) {
 				if cfg.Access.VoLTE == nil {
 					t.Fatal("Access.VoLTE = nil, want VoLTE access")
 				}
-				if cfg.Access.VoLTE.APN != lte.DefaultAPN || cfg.Access.VoLTE.ProfileIndex != tt.profileIndex {
-					t.Fatalf("Access.VoLTE APN/profile = %q/%d, want %q/%d", cfg.Access.VoLTE.APN, cfg.Access.VoLTE.ProfileIndex, lte.DefaultAPN, tt.profileIndex)
+				if cfg.Access.VoLTE.APN != lte.DefaultAPN {
+					t.Fatalf("Access.VoLTE.APN = %q, want %q", cfg.Access.VoLTE.APN, lte.DefaultAPN)
 				}
 			}
 			cfg.Logger.Info("config log")
@@ -162,7 +161,7 @@ func TestConfigureQualcomm410IMSPDNType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := modemClientConfigForIMEI("123456789012345", AccessVoLTE, 1)
+			cfg := modemClientConfigForIMEI("123456789012345", AccessVoLTE)
 			cfg.Access.VoLTE.PDNType = tt.initialPDN
 			configureQualcomm410IMSPDNType(cfg, tt.dataPath, tt.profilePDNType)
 			if got := cfg.Access.VoLTE.PDNType; got != tt.wantPDN {
@@ -1595,7 +1594,7 @@ func TestStopAllStartsEveryClientCloseBeforeWaiting(t *testing.T) {
 			for i := range tt.sessions {
 				imei := fmt.Sprintf("%015d", i+1)
 				reader := &shutdownReader{started: make(chan struct{}), release: release}
-				client, err := imsgo.New(reader, modemClientConfigForIMEI(imei, AccessWiFiCalling, 0))
+				client, err := imsgo.New(reader, modemClientConfigForIMEI(imei, AccessWiFiCalling))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1645,7 +1644,7 @@ func TestCloseSessionRetainsIdentityAndError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			const imei = "123456789012345"
 			reader := &shutdownReader{started: make(chan struct{}), err: tt.err}
-			client, err := imsgo.New(reader, modemClientConfigForIMEI(imei, AccessWiFiCalling, 0))
+			client, err := imsgo.New(reader, modemClientConfigForIMEI(imei, AccessWiFiCalling))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1689,7 +1688,7 @@ func TestExpiredCleanupStillClosesClient(t *testing.T) {
 				defer cancel()
 			}
 			reader := &shutdownReader{started: make(chan struct{})}
-			client, err := imsgo.New(reader, modemClientConfigForIMEI("123456789012345", AccessWiFiCalling, 0))
+			client, err := imsgo.New(reader, modemClientConfigForIMEI("123456789012345", AccessWiFiCalling))
 			if err != nil {
 				t.Fatal(err)
 			}

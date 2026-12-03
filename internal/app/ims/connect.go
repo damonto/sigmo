@@ -426,7 +426,6 @@ func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem,
 
 func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (*imsgo.Client, error) {
 	modemID := modem.EquipmentIdentifier
-	var volteInterfaceName string
 	var dataPath DataPath
 	wwanConfig := WWANConfig{Access: c.access}
 	if c.access == AccessVoLTE {
@@ -436,6 +435,7 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 			return nil, err
 		}
 		if port.PortType == wwanmodem.PortQMI {
+			wwanConfig.QMIProfileIndex = attempt.imsProfile.Index
 			settings, err := c.VoLTESettings(ctx, modem)
 			if err != nil {
 				return nil, fmt.Errorf("read VoLTE data path: %w", err)
@@ -473,30 +473,22 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 				}
 				wwanConfig.MuxDataPort = preparedQMAP.MuxDataPort
 				wwanConfig.InterfaceName = preparedQMAP.InterfaceName
-				volteInterfaceName = preparedQMAP.InterfaceName
 			case DataPathLegacyBAMDMUX:
 				if err := c.suspendLegacyInternet(ctx, modem); err != nil {
 					return nil, err
 				}
 				wwanConfig.LegacyMuxDataPort = qcom.WDSSIOPortA2MuxRMNET0
 				wwanConfig.InterfaceName = "wwan0"
-				volteInterfaceName = wwanConfig.InterfaceName
 			case DataPathQualcomm410:
 				wwanConfig.QMIControlPort = mmodem.Qualcomm410IMSQMI
 				wwanConfig.InterfaceName = mmodem.Qualcomm410IMSInterface
-				volteInterfaceName = wwanConfig.InterfaceName
-			}
-		} else {
-			volteInterfaceName, err = voLTEInterfaceName(modem)
-			if err != nil {
-				return nil, err
 			}
 		}
 	}
 	if c.access == AccessWiFiCalling {
 		c.enterProgress(modemID, attempt.sessionID, progressUplink, imsgo.ProgressRunning, 0)
 	}
-	cfg, err := c.modemClientConfig(ctx, modem, attempt.imsProfile.Index, volteInterfaceName)
+	cfg, err := c.modemClientConfig(ctx, modem)
 	if err != nil {
 		return nil, err
 	}
@@ -504,9 +496,12 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 	cfg.IMS.RegistrationGroup = attempt.registrationGroup
 	for try := 0; try < 2; try++ {
 		c.enterProgress(modemID, attempt.sessionID, progressSIM, imsgo.ProgressRunning, 0)
-		reader, err := OpenWWAN(ctx, modem, wwanConfig)
+		reader, pdn, err := OpenWWAN(ctx, modem, wwanConfig)
 		if err != nil {
 			return nil, err
+		}
+		if cfg.Access.VoLTE != nil {
+			cfg.Access.VoLTE.PDN = pdn
 		}
 		client, err := imsgo.New(reader, cfg)
 		if err != nil {
@@ -605,12 +600,12 @@ func (c *coordinator) suspendLegacyInternet(ctx context.Context, modem *mmodem.M
 	return nil
 }
 
-func (c *coordinator) modemClientConfig(ctx context.Context, modem *mmodem.Modem, imsProfileIndex uint8, volteInterfaceName string) (*imsgo.Config, error) {
+func (c *coordinator) modemClientConfig(ctx context.Context, modem *mmodem.Modem) (*imsgo.Config, error) {
 	imei, err := modem.ThreeGPP().IMEI(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read modem IMEI: %w", err)
 	}
-	cfg := modemClientConfigForIMEI(imei, c.access, imsProfileIndex)
+	cfg := modemClientConfigForIMEI(imei, c.access)
 	if c.carrierConfig != nil {
 		catalogs, err := c.carrierConfig(ctx)
 		if err != nil {
@@ -638,19 +633,15 @@ func (c *coordinator) modemClientConfig(ctx context.Context, modem *mmodem.Modem
 		if err != nil {
 			return nil, fmt.Errorf("build LTE access network info: %w", err)
 		}
-		cfg.Access.VoLTE.InterfaceName = volteInterfaceName
 		cfg.Access.VoLTE.AccessNetworkInfo = accessNetworkInfo
 	}
 	return cfg, nil
 }
 
-func modemClientConfigForIMEI(imei string, access Access, imsProfileIndex uint8) *imsgo.Config {
+func modemClientConfigForIMEI(imei string, access Access) *imsgo.Config {
 	accessConfig := imsgo.VoWiFi(imsgo.VoWiFiConfig{})
 	if access == AccessVoLTE {
-		accessConfig = imsgo.VoLTE(lte.Config{
-			APN:          lte.DefaultAPN,
-			ProfileIndex: imsProfileIndex,
-		})
+		accessConfig = imsgo.VoLTE(lte.Config{APN: lte.DefaultAPN})
 	}
 	return &imsgo.Config{
 		Logger:   mmodem.LoggerForIMEI(imei).With("access", access),
