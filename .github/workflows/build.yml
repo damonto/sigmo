@@ -90,6 +90,7 @@ jobs:
                     | jq -er --argjson targets "${TARGETS}" --slurpfile release "${release_file}" '
                       ($release[0].assets | map(select(.state == "uploaded")) | INDEX(.name)) as $assets
                       | select(.channel == "dev" and $assets["sigmo-update.json.sig"] != null)
+                      | select($assets["AMR_LICENSES.txt"] != null)
                       | select((.artifacts | map(.target) | sort) == ($targets | sort))
                       | select(all(.artifacts[]; $assets[.name].digest == "sha256:\(.sha256)"))
                       | .commit | select(test("^[0-9a-f]{40}$"))'
@@ -281,5 +282,6 @@ jobs:
           # The Dev change check uses the manifest as the publication marker.
           files: |
             sigmo-linux-*.gz
+            AMR_LICENSES.txt
             sigmo-update.json.sig
             sigmo-update.json

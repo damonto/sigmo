@@ -60,6 +60,7 @@ FROM alpine:${ALPINE_VERSION} AS runner
 WORKDIR /app
 
 COPY --from=builder /app/sigmo /app/sigmo
+COPY AMR_LICENSES.txt /app/AMR_LICENSES.txt
 
 RUN apk add --no-cache ca-certificates pcsc-lite-libs
 

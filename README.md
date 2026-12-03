@@ -62,6 +62,7 @@ Sigmo is distributed as a static binary. You do not need to install Node.js or G
 ### 1. Download Binary
 
 Download the binary for your architecture from the [latest Stable release](https://github.com/damonto/sigmo/releases/latest) or the [Dev prerelease](https://github.com/damonto/sigmo/releases/tag/dev).
+Download `AMR_LICENSES.txt` from the same release for the AMR codec license and attribution notices.
 
 ```bash
 # Example for Linux AMD64

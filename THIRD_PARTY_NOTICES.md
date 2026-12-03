@@ -17,9 +17,10 @@ those files does not make the combined binary an MIT-only distribution. See the
 [GNU licensing FAQ](https://www.gnu.org/licenses/gpl-faq.en.html#IfLibraryIsGPL).
 
 The AMR codec ports in ims-go are distributed under the Apache License 2.0.
-The license and attribution notices are included in [AMR_LICENSES.txt](AMR_LICENSES.txt)
-and available from the binary with `sigmo -amr-license`. The gVisor netstack
-in ims-go also carries its own Apache 2.0 notices.
+[AMR_LICENSES.txt](AMR_LICENSES.txt) contains the license and attribution notices.
+It is available as a GitHub Release asset alongside the binaries and at
+`/app/AMR_LICENSES.txt` in the Docker image. The gVisor netstack in ims-go also
+carries its own Apache 2.0 notices.
 
 Ensure the exact SDK versions referenced in `go.mod` are publicly downloadable
 before releasing Sigmo binaries.
