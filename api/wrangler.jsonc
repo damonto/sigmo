@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "sigmo-api",
+  "name": "sigmo",
   "main": "src/index.ts",
   "workers_dev": true,
   "routes": [
