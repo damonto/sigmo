@@ -100,7 +100,7 @@ onUnmounted(() => animation?.cancel())
 <template>
   <section
     :aria-label="t('modemDetail.overview.traffic.title')"
-    class="relative isolate flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-lg border border-primary/15 bg-accent/70 px-4 py-3 lg:rounded-none lg:border-0 lg:border-s lg:bg-transparent"
+    class="relative isolate flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-lg border border-primary/15 bg-accent/70 px-4 py-3 lg:gap-1.5 lg:rounded-none lg:border-0 lg:border-s lg:bg-transparent"
   >
     <svg
       ref="chart"
@@ -165,14 +165,14 @@ onUnmounted(() => animation?.cancel())
         </dd>
       </div>
     </dl>
-    <dl class="mt-auto self-end rounded-md bg-accent/85 px-2 py-1 text-xs">
+    <dl class="mt-auto self-end rounded-md bg-accent/85 px-2 py-1 text-xs lg:py-0.5">
       <div class="flex flex-wrap items-baseline gap-x-2">
         <dt class="text-muted-foreground">{{ t('modemDetail.overview.traffic.usage') }}</dt>
         <dd class="font-semibold tabular-nums">{{ usage.value }} {{ usage.unit }}</dd>
       </div>
     </dl>
     <dl
-      class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-primary/15 pt-2 text-xs"
+      class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-primary/15 pt-2 text-xs lg:pt-1.5"
     >
       <div class="flex min-w-0 items-center gap-1.5">
         <dt class="sr-only">{{ t('modemDetail.settings.internetEgressProvider') }}</dt>
