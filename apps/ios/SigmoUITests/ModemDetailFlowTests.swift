@@ -110,6 +110,19 @@ final class ModemDetailFlowTests: XCTestCase {
         app.descendants(matching: .any)["esimNotification-" + id].firstMatch
     }
 
+    func testReminderShowsCenteredLoadingBeforeOpeningProfile() {
+        let app = launch("detail-reminder-loading")
+        let spinner = app.activityIndicators.firstMatch
+        XCTAssertTrue(spinner.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["Home"].exists)
+        let contentTop = app.navigationBars.firstMatch.frame.maxY
+        XCTAssertEqual(spinner.frame.midX, app.frame.midX, accuracy: 2)
+        XCTAssertEqual(spinner.frame.midY, (contentTop + app.frame.maxY) / 2, accuracy: 40)
+
+        XCTAssertTrue(app.switches["profileEnabled-se-a:8986000000000000002"].waitForExistence(timeout: 10))
+        XCTAssertTrue(spinner.waitForNonExistence(timeout: 5))
+    }
+
     func testDeletingReminderProfileKeepsHistoryAssignmentOpen() {
         let app = launch("detail-reminder")
         XCTAssertTrue(app.switches["profileEnabled-se-a:8986000000000000002"].waitForExistence(timeout: 10))

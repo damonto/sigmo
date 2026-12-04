@@ -24,8 +24,11 @@ struct ReminderDestinationView: View {
                 // operation and presents the subsequent history assignment.
                 if let resolvedProfileID {
                     ESIMProfileActionsView(state: state, profileID: resolvedProfileID)
-                } else if !loaded { ProgressView() }
-                else if state.failure != nil || state.profilesFailure != nil {
+                } else if !loaded {
+                    ProgressView()
+                        .accessibilityLabel(Text("communication.loading"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if state.failure != nil || state.profilesFailure != nil {
                     ContentUnavailableView("push.resourceUnavailable", systemImage: "simcard")
                 }
                 else if profileType == "psim", state.modem?.sim.identifier == profileID {

@@ -27,7 +27,7 @@ struct HomeView: View {
 
     init() {
         #if DEBUG
-        if ["detail-reminder", "detail-reminder-empty-history"].contains(ProcessInfo.processInfo.environment["SIGMO_UI_SCENARIO"] ?? "") {
+        if ProcessInfo.processInfo.environment["SIGMO_UI_SCENARIO"]?.hasPrefix("detail-reminder") == true {
             _path = State(initialValue: [.reminder(PreviewBackends.homeID, "device-1", "8986000000000000002", "esim", "se-a")])
         }
         #endif
@@ -179,7 +179,7 @@ struct HomeView: View {
                     } else {
                         NavigationStack {
                             SettingsAccessView(session: session) { EmptyView() }
-                                .navigationTitle(session.configuration.name)
+                                .navigationBarTitleDisplayMode(.inline)
                                 .toolbar {
                                     ToolbarItem(placement: .topBarLeading) {
                                         Button("devices.title", systemImage: "chevron.backward") { selectedDevice = nil }

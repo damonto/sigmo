@@ -14,13 +14,17 @@ struct SettingsAccessView<Content: View>: View {
 
     var body: some View {
         Group {
-            if session.canAccessDevices { content() }
-            else {
+            if session.canAccessDevices {
+                content()
+            } else if session.isRefreshing || (session.authentication == .unknown && session.failure == nil) {
+                ProgressView()
+                    .accessibilityLabel(Text("communication.loading"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 Form {
                     Section {
                         Text(session.configuration.name).font(.headline)
-                        if session.isRefreshing { ProgressView() }
-                        else if session.authentication == .required {
+                        if session.authentication == .required {
                             if session.supportsBrowserLogin {
                                 BrowserLoginButton(session: session)
                             } else {

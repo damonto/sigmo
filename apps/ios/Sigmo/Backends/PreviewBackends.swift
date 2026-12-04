@@ -92,6 +92,9 @@ enum PreviewBackends {
                                                  initialConnection: connection,
                                                  includesHistory: ["detail-reminder", "detail-deletion-history"].contains(scenario))
                 return BackendAPI(configuration: configuration, transport: { request in
+                    if scenario == "detail-reminder-loading", request.url?.path.hasSuffix("/auth/methods") == true {
+                        try await Task.sleep(for: .seconds(5))
+                    }
                     if scenario == "detail-traffic-delayed-ip", request.httpMethod == "GET",
                        request.url?.path.hasSuffix("/internet-connections/public") == true {
                         try await Task.sleep(for: .seconds(6))
