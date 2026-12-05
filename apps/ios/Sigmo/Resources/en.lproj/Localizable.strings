@@ -329,12 +329,12 @@
 "settings.schema.channels.email.smtpPort.description" = "SMTP server port.";
 "settings.schema.channels.email.smtpUsername.label" = "SMTP username";
 "settings.schema.channels.email.smtpUsername.description" = "SMTP username.";
-"settings.schema.channels.email.smtpUsername.placeholder" = "user{'@'}example.com";
+"settings.schema.channels.email.smtpUsername.placeholder" = "user@example.com";
 "settings.schema.channels.email.smtpPassword.label" = "SMTP password";
 "settings.schema.channels.email.smtpPassword.description" = "SMTP password or app password.";
 "settings.schema.channels.email.from.label" = "From";
 "settings.schema.channels.email.from.description" = "Sender address.";
-"settings.schema.channels.email.from.placeholder" = "Sigmo <sigmo{'@'}example.com>";
+"settings.schema.channels.email.from.placeholder" = "Sigmo <sigmo@example.com>";
 "settings.schema.channels.email.recipients.label" = "Recipients";
 "settings.schema.channels.email.recipients.description" = "Add one recipient email per tag.";
 "settings.schema.channels.email.tlsPolicy.label" = "TLS policy";

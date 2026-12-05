@@ -329,12 +329,12 @@
 "settings.schema.channels.email.smtpPort.description" = "SMTP 服务器端口。";
 "settings.schema.channels.email.smtpUsername.label" = "SMTP 用户名";
 "settings.schema.channels.email.smtpUsername.description" = "SMTP 用户名。";
-"settings.schema.channels.email.smtpUsername.placeholder" = "user{'@'}example.com";
+"settings.schema.channels.email.smtpUsername.placeholder" = "user@example.com";
 "settings.schema.channels.email.smtpPassword.label" = "SMTP 密码";
 "settings.schema.channels.email.smtpPassword.description" = "SMTP 密码或应用专用密码。";
 "settings.schema.channels.email.from.label" = "发件人";
 "settings.schema.channels.email.from.description" = "发件人地址。";
-"settings.schema.channels.email.from.placeholder" = "Sigmo <sigmo{'@'}example.com>";
+"settings.schema.channels.email.from.placeholder" = "Sigmo <sigmo@example.com>";
 "settings.schema.channels.email.recipients.label" = "接收人";
 "settings.schema.channels.email.recipients.description" = "每个标签填写一个收件邮箱。";
 "settings.schema.channels.email.tlsPolicy.label" = "TLS 策略";

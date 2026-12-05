@@ -84,10 +84,13 @@ struct SettingsFormView: View {
                 if state.snapshot == nil {
                     if state.busy { ProgressView() }
                 } else {
-                    ForEach(state.fields(for: section)) { field in
+                    let fields = state.fields(for: section)
+                    ForEach(fields) { field in
                         SettingsFieldRow(field: field, value: binding(field.key), channels: state.configuredChannels, stacked: section == .authentication && field.control != .number)
                     }
-                    if let validation = state.validation(for: section) { Section { Text(validation).foregroundStyle(.secondary) } }
+                    if let validation = state.validation(fields: fields, values: state[section]) {
+                        Section { Text(validation).foregroundStyle(.secondary) }
+                    }
                     Section {
                         if section == .authentication && ["otp", "oidc", "cloudflare_access"].contains(authMode) {
                             AsyncActionButton(title: "settings.test", id: "test-auth") { await state.testAuth() }
