@@ -44,15 +44,11 @@ typealias SettingsFields = [String: SettingValue]
 enum SettingsSection: Equatable, Sendable {
     case authentication
     case proxy
-    case notifications
-    case notification(String)
 
     var path: [String] {
         switch self {
         case .authentication: ["auth"]
         case .proxy: ["proxy"]
-        case .notifications: ["notifications"]
-        case .notification(let channel): ["channels", channel]
         }
     }
 }
@@ -94,6 +90,14 @@ struct NotificationSchema: Codable, Sendable, Identifiable {
     let description: String?
     let fields: [SettingsField]
     var id: String { key }
+}
+
+struct NotificationChannelOption: Identifiable, Sendable {
+    let id: String
+    let type: String
+    let typeLabel: String
+    let name: String
+    let enabled: Bool
 }
 
 struct SettingsSchema: Codable, Sendable {

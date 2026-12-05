@@ -160,7 +160,10 @@ func Register(e *echo.Echo, deps RegisterConfig) error {
 			protected.POST("/settings/auth-tests/cloudflare-access", authSettings.TestCloudflareAccess)
 			protected.PUT("/settings/auth", authSettings.UpdateAuth)
 			protected.PUT("/settings/proxy", proxySettings.UpdateProxy)
-			protected.PUT("/settings/channels/:channel", notificationSettings.UpdateNotificationChannel)
+			protected.POST("/settings/channels", notificationSettings.CreateNotificationChannel)
+			protected.PUT("/settings/channels/:id", notificationSettings.UpdateNotificationChannel)
+			protected.PATCH("/settings/channels/:id", notificationSettings.SetNotificationChannelEnabled)
+			protected.DELETE("/settings/channels/:id", notificationSettings.DeleteNotificationChannel)
 			protected.PUT("/settings/notifications", notificationSettings.UpdateNotifications)
 		}
 

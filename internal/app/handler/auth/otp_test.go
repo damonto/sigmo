@@ -48,7 +48,7 @@ func TestOTPHTTPFlow(t *testing.T) {
 			cfg.Auth.Mode = "otp"
 
 			cfg.Auth.OTP.Channels = []string{"http"}
-			cfg.Channels["http"] = settings.Channel{Endpoint: delivery.URL}
+			cfg.Channels["http"] = settings.Channel{Type: "http", Name: "Webhook", Enabled: true, Endpoint: delivery.URL}
 			store := settings.NewMemoryStore(cfg)
 			s, err := appauth.NewStore(db)
 			if err != nil {

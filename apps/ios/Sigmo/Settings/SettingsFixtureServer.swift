@@ -22,6 +22,7 @@ struct SettingsFixtureServer {
     var oidcTestState = ""
     var authTestResult = SettingsAuthTestResult(status: "succeeded", reason: nil, subject: "owner")
     var app: AppInformation { .init(version: version, commit: commit, channel: preferences.channel, target: "linux-arm64", distribution: distribution) }
+    private var nextChannelID = 1
     var otpRequired: Bool { settings.values.auth["mode"]?.text == "otp" }
 
     init() throws { settings = try JSONDecoder().decode(SettingsResponse.self, from: Data(SettingsFixtureData.settings.utf8)) }
@@ -63,11 +64,41 @@ struct SettingsFixtureServer {
             settings.values.notifications = try decode(SettingsFields.self, request)
             return try reply(settings)
         }
-        if path.contains("/settings/channels/") {
-            let channel = request.url!.lastPathComponent
-            let values = try decode(SettingsFields.self, request)
-            settings.values.channels = settings.values.channels ?? [:]
-            settings.values.channels?[channel] = values
+        if path.hasSuffix("/settings/channels"), method == "POST" {
+            var channel = try decode(SettingsFields.self, request)
+            let id = "fixture-channel-\(nextChannelID)"
+            nextChannelID += 1
+            channel["enabled"] = .toggle(true)
+            var channels = settings.values.channels ?? [:]
+            channels[id] = channel
+            settings.values.channels = channels
+            return try reply(settings, status: 201)
+        }
+        if path.contains("/settings/channels/"), let id = request.url?.lastPathComponent {
+            var next = settings
+            guard var channel = next.values.channels?[id] else {
+                return HTTPProblem.response(status: 404, code: "notification_channel_not_found", detail: "Channel not found")
+            }
+            switch method {
+            case "PUT":
+                let values = try decode(SettingsFields.self, request)
+                channel = values.merging(channel.filter { ["type", "enabled"].contains($0.key) }) { _, saved in saved }
+                next.values.channels?[id] = channel
+            case "PATCH":
+                let values = try decode([String: Bool].self, request)
+                if let enabled = values["enabled"] { next.values.channels?[id]?["enabled"] = .toggle(enabled) }
+            case "DELETE":
+                next.values.channels?[id] = nil
+                next.values.auth["otpChannels"] = .list((next.values.auth["otpChannels"]?.strings ?? []).filter { $0 != id })
+                next.values.notifications["channels"] = .list((next.values.notifications["channels"]?.strings ?? []).filter { $0 != id })
+            default:
+                return nil
+            }
+            let selected = next.values.auth["otpChannels"]?.strings ?? []
+            if otpRequired && !selected.contains(where: { next.values.channels?[$0]?["enabled"]?.bool == true }) {
+                return HTTPProblem.response(status: 422, code: "otp_channel_required", detail: "An enabled OTP channel is required")
+            }
+            settings = next
             return try reply(settings)
         }
         if path.hasSuffix("/settings/mcp") {

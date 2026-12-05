@@ -14,7 +14,7 @@ const { t } = useI18n()
 const {
   authFields,
   authValues,
-  configuredChannelSchemas,
+  channelOptions,
   isReady,
   isSaving,
   isSavingAuth,
@@ -30,7 +30,12 @@ const canTestAuth = computed(() => {
 })
 const isTestDisabled = computed(() => {
   if (isAuthBusy.value) return true
-  return authValues.value?.mode === 'otp' && authValues.value.otpChannels.length === 0
+  return (
+    authValues.value?.mode === 'otp' &&
+    !channelOptions.value.some(
+      (channel) => channel.enabled && authValues.value?.otpChannels.includes(channel.id),
+    )
+  )
 })
 </script>
 
@@ -52,7 +57,7 @@ const isTestDisabled = computed(() => {
     <template v-else>
       <SettingsAuthSection
         :auth="authValues"
-        :configured-channels="configuredChannelSchemas"
+        :configured-channels="channelOptions"
         :fields="authFields"
         :disabled="isAuthBusy"
         @update-field="setAuthValue"

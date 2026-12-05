@@ -382,5 +382,31 @@
     "code": "enable_modem_after_unlock_failed",
     "loginInvalid": false,
     "revokePush": false
+  },
+  {
+    "name": "Notification Channel Not Found",
+    "status": 404,
+    "source": "backend",
+    "headers": {
+      "Content-Type": "application/problem+json"
+    },
+    "body": "{\"type\":\"https://sigmo.952007.xyz/problems/notification_channel_not_found\",\"title\":\"Notification Channel Not Found\",\"status\":404,\"detail\":\"notification channel not found\",\"error_code\":\"notification_channel_not_found\"}",
+    "repeat": 0,
+    "code": "notification_channel_not_found",
+    "loginInvalid": false,
+    "revokePush": false
+  },
+  {
+    "name": "Enabled OTP Channel Required",
+    "status": 422,
+    "source": "backend",
+    "headers": {
+      "Content-Type": "application/problem+json"
+    },
+    "body": "{\"type\":\"https://sigmo.952007.xyz/problems/otp_channel_required\",\"title\":\"Enabled OTP Channel Required\",\"status\":422,\"detail\":\"configure OTP: an enabled delivery channel is required\",\"error_code\":\"otp_channel_required\"}",
+    "repeat": 0,
+    "code": "otp_channel_required",
+    "loginInvalid": false,
+    "revokePush": false
   }
 ]

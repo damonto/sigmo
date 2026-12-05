@@ -185,6 +185,7 @@ describe('useSettingsApi', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await useSettingsApi().updateNotificationChannel('telegram', {
+      name: 'Telegram',
       botToken: 'draft-token',
     })
 
@@ -192,7 +193,7 @@ describe('useSettingsApi', () => {
       expect.stringContaining('/api/v1/settings/channels/telegram'),
       expect.objectContaining({
         method: 'PUT',
-        body: JSON.stringify({ botToken: 'draft-token' }),
+        body: JSON.stringify({ name: 'Telegram', botToken: 'draft-token' }),
       }),
     )
   })

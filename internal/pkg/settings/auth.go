@@ -45,6 +45,9 @@ type ValidationOptions struct {
 	AllowEmptyAccessSubjects bool
 }
 
+// ErrOTPChannelRequired indicates that OTP login would have no enabled destination.
+var ErrOTPChannelRequired = errors.New("configure OTP: an enabled delivery channel is required")
+
 // HasMethod reports whether the selected mode permits this login method.
 func (a Auth) HasMethod(method string) bool {
 	return (method == "otp" || method == "oidc") && a.Mode == method
@@ -97,26 +100,21 @@ func (s Settings) ValidateWithOptions(options ValidationOptions) error {
 	}
 	for _, targets := range [][]string{s.Notifications.Channels, a.OTP.Channels} {
 		seen := make(map[string]bool, len(targets))
-		for _, name := range targets {
-			switch name {
-			case "telegram", "http", "email", "bark", "gotify", "sc3", "lark", "wecom":
-			default:
-				return fmt.Errorf("unsupported channel %q", name)
+		for _, id := range targets {
+			if id == "" || seen[id] {
+				return fmt.Errorf("invalid or duplicate channel %q", id)
 			}
-			if name == "" || seen[name] {
-				return fmt.Errorf("invalid or duplicate channel %q", name)
+			if _, ok := s.Channels[id]; !ok {
+				return fmt.Errorf("channel %q is not configured", id)
 			}
-			if _, ok := s.Channels[name]; !ok {
-				return fmt.Errorf("channel %q is not configured", name)
-			}
-			seen[name] = true
+			seen[id] = true
 		}
 	}
 	switch a.Mode {
 	case "none":
 	case "otp":
-		if len(a.OTP.Channels) == 0 {
-			return errors.New("configure OTP: a delivery channel is required")
+		if !slices.ContainsFunc(a.OTP.Channels, func(id string) bool { return s.Channels[id].Enabled }) {
+			return ErrOTPChannelRequired
 		}
 	case "oidc":
 		if !secureURL(a.OIDC.Issuer) {

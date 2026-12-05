@@ -60,17 +60,10 @@ struct SettingsFormView: View {
     @Bindable var state: SettingsState
     let section: SettingsSection
 
-    private var channelSchema: NotificationSchema? {
-        guard case .notification(let channel) = section else { return nil }
-        return state.channelSchemas.first { $0.key == channel }
-    }
-
     private var title: String {
         switch section {
         case .authentication: "settings.authTitle"
         case .proxy: "settings.proxyTitle"
-        case .notifications: "settings.businessChannels"
-        case .notification(let channel): channelSchema?.label ?? channel
         }
     }
 
@@ -94,11 +87,11 @@ struct SettingsFormView: View {
                     ForEach(state.fields(for: section)) { field in
                         SettingsFieldRow(field: field, value: binding(field.key), channels: state.configuredChannels, stacked: section == .authentication && field.control != .number)
                     }
-                    if channelSchema == nil, let validation = state.validation(for: section) { Section { Text(validation).foregroundStyle(.secondary) } }
+                    if let validation = state.validation(for: section) { Section { Text(validation).foregroundStyle(.secondary) } }
                     Section {
                         if section == .authentication && ["otp", "oidc", "cloudflare_access"].contains(authMode) {
                             AsyncActionButton(title: "settings.test", id: "test-auth") { await state.testAuth() }
-                                .disabled(authMode == "otp" && (state.auth["otpChannels"]?.strings ?? []).isEmpty)
+                                .disabled(authMode == "otp" && !state.hasEnabledOTPChannel)
                         }
                         AsyncActionButton(title: "common.save", id: "save-settings") { await state.save(section) }
                             .disabled(state.validation(for: section) != nil)
@@ -112,32 +105,5 @@ struct SettingsFormView: View {
             .foregroundTask { await state.load() }
         }
         .navigationTitle(settingsText(title)).navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct NotificationSettingsView: View {
-    @Bindable var state: SettingsState
-    var body: some View {
-        SettingsAccessView(session: state.session) {
-            Form {
-                Section {
-                    NavigationLink { SettingsFormView(state: state, section: .notifications) } label: { Text("settings.businessChannels") }
-                }
-                ForEach(state.channelSchemas) { channel in
-                    NavigationLink { SettingsFormView(state: state, section: .notification(channel.key)) } label: {
-                        LabeledContent(settingsText(channel.label)) {
-                            Text(state.snapshot?.values.channels?[channel.key] != nil ? "settings.native.configured" : "settings.native.notConfigured")
-                        }
-                    }.accessibilityIdentifier("channel-\(channel.key)")
-                }
-                if state.snapshot == nil {
-                    if state.busy { ProgressView() }
-                }
-            }
-            .detailErrorAlert(state.failure)
-            .refreshable { await state.load(force: true) }
-            .foregroundTask { await state.load() }
-        }
-        .navigationTitle("settings.notificationTitle").navigationBarTitleDisplayMode(.inline)
     }
 }

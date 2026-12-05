@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -13,15 +12,6 @@ import (
 
 func applyAuthSettings(current *appsettings.Settings, auth appsettings.Auth) error {
 	current.Auth = auth
-	return validateSettings(*current)
-}
-
-func applyNotificationChannelSettings(current *appsettings.Settings, name string, channel appsettings.Channel) error {
-	current.Channels[name] = channel
-	// Saved channels become selectable in both clients even before either use is enabled.
-	if _, err := notify.ForChannels(current, []string{name}); err != nil {
-		return err
-	}
 	return validateSettings(*current)
 }
 
@@ -43,7 +33,7 @@ func valuesFromSettings(current appsettings.Settings) Values {
 
 func normalizeAuthValues(auth UpdateAuthRequest) UpdateAuthRequest {
 	auth.Mode = strings.TrimSpace(auth.Mode)
-	auth.OTPChannels = normalizeNames(trimNames(auth.OTPChannels))
+	auth.OTPChannels = normalizeNames(trimStringSlice(auth.OTPChannels))
 	// The issuer is an exact identifier; a trailing slash can be significant.
 	auth.OIDCIssuer = strings.TrimSpace(auth.OIDCIssuer)
 	auth.OIDCClientID = strings.TrimSpace(auth.OIDCClientID)
@@ -109,120 +99,61 @@ func normalizeChannelValue(channel ChannelValues) ChannelValues {
 	return channel
 }
 
-func filterChannelValue(name string, channel ChannelValues) ChannelValues {
-	values := ChannelValues{}
-	switch name {
+// providerFields keeps the same field allowlist for requests and responses.
+func (c ChannelValues) providerFields(kind string) ChannelValues {
+	switch kind {
 	case "telegram":
-		values.Endpoint = channel.Endpoint
-		values.BotToken = channel.BotToken
-		values.Recipients = channel.Recipients
+		return ChannelValues{Endpoint: c.Endpoint, BotToken: c.BotToken, Recipients: c.Recipients}
 	case "bark":
-		values.Endpoint = channel.Endpoint
-		values.Recipients = channel.Recipients
+		return ChannelValues{Endpoint: c.Endpoint, Recipients: c.Recipients}
 	case "gotify":
-		values.Endpoint = channel.Endpoint
-		values.Recipients = channel.Recipients
-		values.Priority = channel.Priority
-	case "sc3":
-		values.Endpoint = channel.Endpoint
-	case "lark":
-		values.Endpoint = channel.Endpoint
-	case "wecom":
-		values.Endpoint = channel.Endpoint
+		return ChannelValues{Endpoint: c.Endpoint, Recipients: c.Recipients, Priority: c.Priority}
+	case "sc3", "lark", "wecom":
+		return ChannelValues{Endpoint: c.Endpoint}
 	case "http":
-		values.Endpoint = channel.Endpoint
-		values.Headers = channel.Headers
+		return ChannelValues{Endpoint: c.Endpoint, Headers: c.Headers}
 	case "email":
-		values.SMTPHost = channel.SMTPHost
-		values.SMTPPort = channel.SMTPPort
-		values.SMTPUsername = channel.SMTPUsername
-		values.SMTPPassword = channel.SMTPPassword
-		values.From = channel.From
-		values.Recipients = channel.Recipients
-		values.TLSPolicy = channel.TLSPolicy
-		values.SSL = channel.SSL
+		return ChannelValues{
+			SMTPHost: c.SMTPHost, SMTPPort: c.SMTPPort,
+			SMTPUsername: c.SMTPUsername, SMTPPassword: c.SMTPPassword,
+			From: c.From, Recipients: c.Recipients, TLSPolicy: c.TLSPolicy, SSL: c.SSL,
+		}
+	default:
+		return ChannelValues{}
+	}
+}
+
+func (c ChannelValues) settings(kind, name string, enabled bool) appsettings.Channel {
+	return appsettings.Channel{
+		Type: kind, Name: name, Enabled: enabled,
+		Endpoint: c.Endpoint, BotToken: c.BotToken, Recipients: normalizeRecipients(c.Recipients),
+		Headers: c.Headers, Priority: c.Priority,
+		SMTPHost: c.SMTPHost, SMTPPort: c.SMTPPort,
+		SMTPUsername: c.SMTPUsername, SMTPPassword: c.SMTPPassword,
+		From: c.From, TLSPolicy: c.TLSPolicy, SSL: c.SSL,
+	}
+}
+
+func channelValuesFromSettings(channels map[string]appsettings.Channel) map[string]ChannelResource {
+	values := make(map[string]ChannelResource, len(channels))
+	for id, channel := range channels {
+		values[id] = ChannelResource{
+			Type: channel.Type, Name: channel.Name, Enabled: channel.Enabled,
+			ChannelValues: channelSettingsValues(channel),
+		}
 	}
 	return values
 }
 
-func channelSettingsFromValues(name string, channel ChannelValues) appsettings.Channel {
-	normalized := appsettings.Channel{}
-	switch name {
-	case "telegram":
-		normalized.Endpoint = channel.Endpoint
-		normalized.BotToken = channel.BotToken
-		normalized.Recipients = normalizeRecipients(channel.Recipients)
-	case "bark":
-		normalized.Endpoint = channel.Endpoint
-		normalized.Recipients = normalizeRecipients(channel.Recipients)
-	case "gotify":
-		normalized.Endpoint = channel.Endpoint
-		normalized.Recipients = normalizeRecipients(channel.Recipients)
-		normalized.Priority = channel.Priority
-	case "sc3":
-		normalized.Endpoint = channel.Endpoint
-	case "lark":
-		normalized.Endpoint = channel.Endpoint
-	case "wecom":
-		normalized.Endpoint = channel.Endpoint
-	case "http":
-		normalized.Endpoint = channel.Endpoint
-		normalized.Headers = normalizeHeaders(channel.Headers)
-	case "email":
-		normalized.SMTPHost = channel.SMTPHost
-		normalized.SMTPPort = channel.SMTPPort
-		normalized.SMTPUsername = channel.SMTPUsername
-		normalized.SMTPPassword = channel.SMTPPassword
-		normalized.From = channel.From
-		normalized.Recipients = normalizeRecipients(channel.Recipients)
-		normalized.TLSPolicy = channel.TLSPolicy
-		normalized.SSL = channel.SSL
+func channelSettingsValues(channel appsettings.Channel) ChannelValues {
+	values := ChannelValues{
+		Endpoint: channel.Endpoint, BotToken: channel.BotToken, Recipients: channel.Recipients.Strings(),
+		Headers: maps.Clone(channel.Headers), Priority: channel.Priority,
+		SMTPHost: channel.SMTPHost, SMTPPort: channel.SMTPPort,
+		SMTPUsername: channel.SMTPUsername, SMTPPassword: channel.SMTPPassword,
+		From: channel.From, TLSPolicy: channel.TLSPolicy, SSL: channel.SSL,
 	}
-	return normalized
-}
-
-func channelValuesFromSettings(channels map[string]appsettings.Channel) map[string]ChannelValues {
-	values := make(map[string]ChannelValues, len(channels))
-	for name, channel := range channels {
-		values[name] = channelSettingsValues(name, channel)
-	}
-	return values
-}
-
-func channelSettingsValues(name string, channel appsettings.Channel) ChannelValues {
-	values := ChannelValues{}
-	switch name {
-	case "telegram":
-		values.Endpoint = channel.Endpoint
-		values.BotToken = channel.BotToken
-		values.Recipients = channel.Recipients.Strings()
-	case "bark":
-		values.Endpoint = channel.Endpoint
-		values.Recipients = channel.Recipients.Strings()
-	case "gotify":
-		values.Endpoint = channel.Endpoint
-		values.Recipients = channel.Recipients.Strings()
-		values.Priority = channel.Priority
-	case "sc3":
-		values.Endpoint = channel.Endpoint
-	case "lark":
-		values.Endpoint = channel.Endpoint
-	case "wecom":
-		values.Endpoint = channel.Endpoint
-	case "http":
-		values.Endpoint = channel.Endpoint
-		values.Headers = cloneHeaders(channel.Headers)
-	case "email":
-		values.SMTPHost = channel.SMTPHost
-		values.SMTPPort = channel.SMTPPort
-		values.SMTPUsername = channel.SMTPUsername
-		values.SMTPPassword = channel.SMTPPassword
-		values.From = channel.From
-		values.Recipients = channel.Recipients.Strings()
-		values.TLSPolicy = channel.TLSPolicy
-		values.SSL = channel.SSL
-	}
-	return values
+	return values.providerFields(channel.Type)
 }
 
 func normalizeNames(names []string) []string {
@@ -237,14 +168,6 @@ func normalizeNames(names []string) []string {
 	}
 	slices.Sort(normalized)
 	return normalized
-}
-
-func trimNames(names []string) []string {
-	values := trimStringSlice(names)
-	for i, value := range values {
-		values[i] = strings.ToLower(value)
-	}
-	return values
 }
 
 func trimStringSlice(values []string) []string {
@@ -264,7 +187,7 @@ func normalizeRecipients(recipients []string) appsettings.Recipients {
 }
 
 func trimHeaders(headers map[string]string) map[string]string {
-	if headers == nil {
+	if len(headers) == 0 {
 		return nil
 	}
 	trimmed := make(map[string]string, len(headers))
@@ -274,39 +197,17 @@ func trimHeaders(headers map[string]string) map[string]string {
 	return trimmed
 }
 
-func normalizeHeaders(headers map[string]string) map[string]string {
-	if len(headers) == 0 {
-		return nil
-	}
-	return maps.Clone(headers)
-}
-
 func validateSettings(current appsettings.Settings) error {
 	return validateSettingsWithOptions(current, appsettings.ValidationOptions{})
 }
 
 func validateSettingsWithOptions(current appsettings.Settings, options appsettings.ValidationOptions) error {
-	allowedChannels := allowedChannelNames()
-	for name := range current.Channels {
-		if _, ok := allowedChannels[name]; !ok {
-			return fmt.Errorf("unsupported channel %q", name)
-		}
-	}
 	if err := current.ValidateWithOptions(options); err != nil {
 		return err
 	}
 	targets := append(slices.Clone(current.Notifications.Channels), current.Auth.OTP.Channels...)
 	_, err := notify.ForChannels(&current, targets)
 	return err
-}
-
-func allowedChannelNames() map[string]struct{} {
-	schema := settingsSchema()
-	names := make(map[string]struct{}, len(schema.Channels))
-	for _, channel := range schema.Channels {
-		names[channel.Key] = struct{}{}
-	}
-	return names
 }
 
 func internetProxyConfig(current appsettings.Settings) internet.ProxyConfig {
@@ -317,8 +218,4 @@ func internetProxyConfig(current appsettings.Settings) internet.ProxyConfig {
 		SOCKS5Port:    proxy.SOCKS5Port,
 		Password:      proxy.Password,
 	}
-}
-
-func cloneHeaders(headers map[string]string) map[string]string {
-	return maps.Clone(headers)
 }

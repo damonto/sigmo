@@ -23,6 +23,11 @@ actor SettingsTestServer {
     func setOTP(_ required: Bool) { server.settings.values.auth["mode"] = .text(required ? "otp" : "none") }
     func setAuthTestResult(_ result: SettingsAuthTestResult) { server.authTestResult = result }
     func setProxyPort(_ port: Int) { server.settings.values.proxy["httpPort"] = .number(port) }
+    func deleteChannel(_ id: String) throws {
+        var request = URLRequest(url: URL(string: "https://settings.example/api/v1/settings/channels")!.appending(path: id))
+        request.httpMethod = "DELETE"
+        _ = try server.respond(request)
+    }
     func setDistribution(_ value: String, reason: String? = nil) { server.distribution = value; server.unsupportedReason = reason }
     func setVersion(_ value: String) { server.version = value }
     func setUpdateState(_ value: String) { server.updateState = value }

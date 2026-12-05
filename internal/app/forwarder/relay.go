@@ -91,14 +91,16 @@ func New(store *settings.Store, registry modemRegistry, messages *storage.Store,
 }
 
 func (r *Relay) Reload() error {
+	// Serialize snapshots and replacement so an older reload cannot win.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	current := r.store.Snapshot()
 	notifier, err := notify.New(&current)
 	if err != nil {
 		return fmt.Errorf("creating notifier: %w", err)
 	}
-	r.mu.Lock()
 	r.notifier = notifier
-	r.mu.Unlock()
 	return nil
 }
 

@@ -50,6 +50,7 @@ func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
 			goose.NewGoMigration(3, &goose.GoFunc{RunTx: initializeMessageState}, nil),
 			goose.NewGoMigration(5, &goose.GoFunc{RunTx: migrateAuthentication}, nil),
 			goose.NewGoMigration(8, &goose.GoFunc{RunTx: migrateCommunicationKeys}, nil),
+			goose.NewGoMigration(15, &goose.GoFunc{RunTx: migrateNotificationChannels}, nil),
 		),
 	)
 	if err != nil {

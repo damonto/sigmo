@@ -233,3 +233,50 @@ func TestHTTPSend(t *testing.T) {
 		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer secret")
 	}
 }
+
+func TestChannelInstancesDeliverIndependently(t *testing.T) {
+	calls := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	cfg := settings.Default()
+	cfg.Channels["Office"] = settings.Channel{Type: "http", Name: "Office", Enabled: true, Endpoint: server.URL + "/office"}
+	cfg.Channels["Home"] = settings.Channel{Type: "http", Name: "Home", Enabled: true, Endpoint: server.URL + "/home"}
+	cfg.Notifications.Channels = []string{"Office", "Home"}
+	event := notifyevent.OTPEvent{Code: "123456"}
+	check := func(want []string, otp bool) {
+		t.Helper()
+		n, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if otp {
+			err = n.SendOTP(t.Context(), locale.English, event)
+		} else {
+			err = n.Send(t.Context(), locale.English, event)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for len(calls) != 0 {
+			got = append(got, <-calls)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("deliveries = %v, want %v", got, want)
+		}
+	}
+	check([]string{"/home", "/office"}, false)
+	channel := cfg.Channels["Office"]
+	channel.Enabled = false
+	cfg.Channels["Office"] = channel
+	check([]string{"/home"}, false)
+	check([]string{"/home"}, true)
+	channel.Enabled = true
+	cfg.Channels["Office"] = channel
+	check([]string{"/home", "/office"}, true)
+}

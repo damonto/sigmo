@@ -3,11 +3,11 @@ import { useI18n } from 'vue-i18n'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import type { SettingsChannelSchema } from '@/types/settings'
+import type { SettingsChannelOption } from '@/types/settings'
 
 const props = defineProps<{
   id: string
-  channels: SettingsChannelSchema[]
+  channels: SettingsChannelOption[]
   disabled?: boolean
 }>()
 
@@ -29,20 +29,24 @@ const toggleChannel = (channel: string, checked: boolean) => {
   >
     <div
       v-for="channel in channels"
-      :key="channel.key"
+      :key="channel.id"
       class="flex items-center gap-2"
     >
       <Checkbox
-        :id="`${id}-${channel.key}`"
-        :model-value="selected.includes(channel.key)"
+        :id="`${id}-${channel.id}`"
+        :model-value="selected.includes(channel.id)"
         :disabled="disabled"
-        @update:model-value="toggleChannel(channel.key, $event === true)"
+        @update:model-value="toggleChannel(channel.id, $event === true)"
       />
       <Label
-        :for="`${id}-${channel.key}`"
+        :for="`${id}-${channel.id}`"
         class="cursor-pointer text-sm font-normal"
       >
-        {{ te(channel.label) ? t(channel.label) : channel.label }}
+        {{ channel.name }}
+        <span class="block text-xs text-muted-foreground">
+          {{ te(channel.typeLabel) ? t(channel.typeLabel) : channel.typeLabel }}
+          <template v-if="!channel.enabled"> · {{ t('settings.channelDisabled') }}</template>
+        </span>
       </Label>
     </div>
   </div>

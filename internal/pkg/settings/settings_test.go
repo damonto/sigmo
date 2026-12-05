@@ -135,6 +135,7 @@ func TestStorePersistsSettings(t *testing.T) {
 		}
 		current.Channels = map[string]Channel{
 			"telegram": {
+				Type: "telegram", Name: "Telegram", Enabled: true,
 				BotToken:   "token",
 				Recipients: Recipients{"123456"},
 			},

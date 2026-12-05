@@ -134,7 +134,7 @@ func TestForwardCallNotifiesIncomingRingingOnce(t *testing.T) {
 	current := settings.Default()
 	current.Notifications.Channels = []string{"http"}
 	current.Channels = map[string]settings.Channel{
-		"http": {Endpoint: server.URL},
+		"http": {Type: "http", Name: "Webhook", Enabled: true, Endpoint: server.URL},
 	}
 	current.Modems = map[string]settings.Modem{
 		"modem-1": {Alias: "Office SIM"},
@@ -232,7 +232,7 @@ func TestForwardCallIncludesModemNumber(t *testing.T) {
 
 			current := settings.Default()
 			current.Notifications.Channels = []string{"http"}
-			current.Channels = map[string]settings.Channel{"http": {Endpoint: server.URL}}
+			current.Channels = map[string]settings.Channel{"http": {Type: "http", Name: "Webhook", Enabled: true, Endpoint: server.URL}}
 			relay, err := New(settings.NewMemoryStore(current), tt.registry, db, nil)
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
@@ -288,7 +288,7 @@ func TestForwardCallKeepsDedupeWhenWebPushFails(t *testing.T) {
 	}
 	current := settings.Default()
 	current.Notifications.Channels = []string{"http"}
-	current.Channels = map[string]settings.Channel{"http": {Endpoint: server.URL}}
+	current.Channels = map[string]settings.Channel{"http": {Type: "http", Name: "Webhook", Enabled: true, Endpoint: server.URL}}
 	relay, err := New(settings.NewMemoryStore(current), nil, db, pushClient)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -589,7 +589,7 @@ func TestForwardStoredModemSMSIsolatesNotificationFailures(t *testing.T) {
 			relay, store, notifications := newSMSRelay(t)
 			current := relay.store.Snapshot()
 			current.Notifications.Channels = append(current.Notifications.Channels, "bark")
-			current.Channels["bark"] = settings.Channel{
+			current.Channels["bark"] = settings.Channel{Type: "bark", Name: "Bark", Enabled: true,
 				Endpoint: server.URL, Recipients: settings.Recipients{"missing-device"},
 			}
 			notifier, err := notify.New(&current)
@@ -824,7 +824,7 @@ func newSMSRelay(t *testing.T) (*Relay, *storage.Store, *atomic.Int32) {
 	})
 	current := settings.Default()
 	current.Notifications.Channels = []string{"http"}
-	current.Channels = map[string]settings.Channel{"http": {Endpoint: server.URL}}
+	current.Channels = map[string]settings.Channel{"http": {Type: "http", Name: "Webhook", Enabled: true, Endpoint: server.URL}}
 	relay, err := New(settings.NewMemoryStore(current), nil, store, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)

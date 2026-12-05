@@ -52,7 +52,9 @@ export type SettingsProxy = {
   password: string
 }
 
-export type SettingsChannel = {
+/** Editable fields for a notification channel instance. */
+export interface SettingsChannelInput {
+  name: string
   endpoint?: string
   botToken?: string
   recipients?: string[]
@@ -67,12 +69,33 @@ export type SettingsChannel = {
   priority?: number
 }
 
+/** Metadata and fields for one saved notification channel. */
+export interface SettingsChannel extends SettingsChannelInput {
+  type: string
+  enabled: boolean
+}
+
+export interface CreateSettingsChannel extends SettingsChannelInput {
+  type: string
+}
+
+/** One selectable channel instance and its provider's translation key. */
+export interface SettingsChannelOption {
+  id: string
+  name: string
+  typeLabel: string
+  enabled: boolean
+}
+
 export type SettingsValues = {
   auth: SettingsAuth
   notifications: SettingsNotifications
   proxy: SettingsProxy
   channels: Record<string, SettingsChannel>
 }
+
+/** SettingsDraft holds only the settings edited outside the channel dialog. */
+export type SettingsDraft = Omit<SettingsValues, 'channels'>
 
 export type SettingsFieldControl =
   'text' | 'password' | 'number' | 'switch' | 'select' | 'list' | 'keyValue' | 'channelList'

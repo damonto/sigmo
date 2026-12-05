@@ -16,14 +16,14 @@
     "dry-run": "wrangler deploy --dry-run"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@cloudflare/vitest-plugin": "^1.10.3",
     "@types/node": "^26.6.11",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
-    "prettier": "~3.10.1",
+    "prettier": "~3.10.2",
     "typescript": "~7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.0"
   },
   "dependencies": {
     "@resvg/resvg-wasm": "2.6.2",

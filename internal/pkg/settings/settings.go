@@ -39,7 +39,12 @@ type Notifications struct {
 	Channels []string `json:"channels"`
 }
 
+// Channel is a saved delivery configuration. Its key in Settings.Channels is its ID.
 type Channel struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+
 	Endpoint string `json:"endpoint,omitempty"`
 
 	// Telegram

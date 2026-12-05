@@ -8,13 +8,13 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import type {
   SettingsAuth,
-  SettingsChannelSchema,
+  SettingsChannelOption,
   SettingsField as SettingsFieldSchema,
 } from '@/types/settings'
 
 const props = defineProps<{
   auth: SettingsAuth | null
-  configuredChannels: SettingsChannelSchema[]
+  configuredChannels: SettingsChannelOption[]
   fields: SettingsFieldSchema[]
   disabled?: boolean
 }>()

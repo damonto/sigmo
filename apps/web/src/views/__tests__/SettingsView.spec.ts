@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SettingsKeyValueField from '@/components/settings/SettingsKeyValueField.vue'
 import SettingsLayout from '@/layouts/SettingsLayout.vue'
-import type { SettingsAuth, SettingsResponse, SettingsValues } from '@/types/settings'
+import type {
+  CreateSettingsChannel,
+  SettingsAuth,
+  SettingsChannelInput,
+  SettingsResponse,
+  SettingsValues,
+} from '@/types/settings'
 import SettingsAuthView from '@/views/SettingsAuthView.vue'
 import SettingsNotificationsView from '@/views/SettingsNotificationsView.vue'
 import SettingsProxyView from '@/views/SettingsProxyView.vue'
@@ -21,7 +27,10 @@ const api = vi.hoisted(() => ({
   testCloudflareAccess: vi.fn(),
   updateAuth: vi.fn(),
   updateProxy: vi.fn(),
+  createNotificationChannel: vi.fn(),
   updateNotificationChannel: vi.fn(),
+  setNotificationChannelEnabled: vi.fn(),
+  deleteNotificationChannel: vi.fn(),
   updateNotifications: vi.fn(),
 }))
 
@@ -74,6 +83,9 @@ const values = (): SettingsValues => ({
   },
   channels: {
     telegram: {
+      type: 'telegram',
+      name: 'Telegram',
+      enabled: true,
       botToken: 'secret',
       recipients: ['10001'],
       headers: {
@@ -187,6 +199,15 @@ const response = (): SettingsResponse => ({
 })
 
 const stubs = {
+  Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+  DialogContent: { template: '<div><slot /></div>' },
+  DialogTitle: { template: '<div><slot /></div>' },
+  DialogDescription: { template: '<div><slot /></div>' },
+  AlertDialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
+  AlertDialogContent: { template: '<div><slot /></div>' },
+  AlertDialogTitle: { template: '<div><slot /></div>' },
+  AlertDialogDescription: { template: '<div><slot /></div>' },
+  AlertDialogCancel: { template: '<button type="button"><slot /></button>' },
   Checkbox: {
     props: ['disabled', 'id', 'modelValue'],
     emits: ['update:model-value'],
@@ -311,17 +332,37 @@ const mountSettings = async (path: string, settings = response()) => {
     updated.values.proxy = clone(payload)
     return { data: ref<SettingsResponse>(updated) }
   })
+  const updated = clone(settings)
+  const savedChannels = () => ({ data: ref<SettingsResponse>(clone(updated)) })
+  api.createNotificationChannel.mockImplementation(async (payload: CreateSettingsChannel) => {
+    const id = `Channel-${Object.keys(updated.values.channels).length + 1}`
+    updated.values.channels[id] = { ...clone(payload), enabled: true }
+    return savedChannels()
+  })
   api.updateNotificationChannel.mockImplementation(
-    async (channel: string, payload: SettingsValues['channels'][string]) => {
-      const updated = clone(settings)
-      updated.values.channels[channel] = clone(payload)
-      return { data: ref<SettingsResponse>(updated) }
+    async (id: string, payload: SettingsChannelInput) => {
+      const stored = updated.values.channels[id]
+      if (stored)
+        updated.values.channels[id] = {
+          ...clone(payload),
+          type: stored.type,
+          enabled: stored.enabled,
+        }
+      return savedChannels()
     },
   )
-  api.updateNotifications.mockImplementation(async (payload: SettingsValues['notifications']) => {
-    const updated = clone(settings)
-    updated.values.notifications = clone(payload)
-    return { data: ref<SettingsResponse>(updated) }
+  api.setNotificationChannelEnabled.mockImplementation(async (id: string, enabled: boolean) => {
+    const stored = updated.values.channels[id]
+    if (stored) stored.enabled = enabled
+    return savedChannels()
+  })
+  api.deleteNotificationChannel.mockImplementation(async (id: string) => {
+    delete updated.values.channels[id]
+    updated.values.auth.otpChannels = updated.values.auth.otpChannels.filter((key) => key !== id)
+    updated.values.notifications.channels = updated.values.notifications.channels.filter(
+      (key) => key !== id,
+    )
+    return savedChannels()
   })
 
   const router = createSettingsRouter()
@@ -349,6 +390,17 @@ const save = async (wrapper: ReturnType<typeof mount>) => {
 
 const navigate = async (router: Router, path: string) => {
   await router.push(path)
+  await flushPromises()
+}
+
+const selectChannelType = async (wrapper: ReturnType<typeof mount>, label: string) => {
+  await wrapper.get('#settings-channel-type').trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  const option = Array.from(
+    document.querySelectorAll('[data-slot="select-content"] [role="option"]'),
+  ).find((item) => item.textContent?.trim() === label)
+  expect(option).toBeDefined()
+  option?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   await flushPromises()
 }
 
@@ -429,23 +481,6 @@ describe('Settings routes', () => {
     await save(wrapper)
 
     expect(api.updateAuth).toHaveBeenCalledWith(expect.objectContaining({ sessionMaxDays: 45 }))
-  })
-
-  it('does not include unsaved notification drafts in the auth save', async () => {
-    const { wrapper, router } = await mountSettings('/settings/notifications')
-
-    await wrapper.get('button[aria-controls="settings-channel-email-details"]').trigger('click')
-    await wrapper.get('#settings-channel-email-smtpHost').setValue('smtp.draft.example')
-    await navigate(router, '/settings/auth')
-    await save(wrapper)
-
-    expect(api.updateAuth).toHaveBeenCalledTimes(1)
-    expect(api.updateNotificationChannel).not.toHaveBeenCalled()
-
-    await navigate(router, '/settings/notifications')
-    expect(
-      (wrapper.get('#settings-channel-email-smtpHost').element as HTMLInputElement).value,
-    ).toBe('smtp.draft.example')
   })
 
   it('renders schema fields and saves selected auth providers', async () => {
@@ -759,55 +794,67 @@ describe('Settings notifications', () => {
     vi.clearAllMocks()
   })
 
-  it('renders each channel as a card and expands the first configured channel', async () => {
-    const { wrapper } = await mountSettings('/settings/notifications')
+  it('lists saved instances and allows another instance of the same type', async () => {
+    const { wrapper, router } = await mountSettings('/settings/notifications')
+    expect(wrapper.findAll('[data-channel]')).toHaveLength(1)
+    expect(wrapper.find('[data-channel="email"]').exists()).toBe(false)
+    await wrapper.get('#settings-add-channel').trigger('click')
+    const channelType = wrapper.get<HTMLButtonElement>('#settings-channel-type')
+    expect(channelType.attributes('role')).toBe('combobox')
+    expect(wrapper.get<HTMLButtonElement>('#settings-channel-save').element.disabled).toBe(true)
+    await selectChannelType(wrapper, 'Email')
+    expect(wrapper.find('#settings-channel-smtpHost').exists()).toBe(true)
+    expect(wrapper.get('#settings-channel-tlsPolicy').attributes('role')).toBe('combobox')
+    expect(wrapper.find('#settings-channel-botToken').exists()).toBe(false)
 
-    expect(wrapper.findAll('main [data-slot="card"][data-channel]')).toHaveLength(2)
-    expect(wrapper.find('#settings-channel-telegram-recipients[role="listbox"]').exists()).toBe(
-      true,
-    )
-    expect(wrapper.find('#settings-channel-email-smtpHost').exists()).toBe(false)
-    expect(wrapper.find('#settings-channel-telegram-save').exists()).toBe(true)
-    expect(wrapper.find('.fixed.inset-x-0.bottom-0').exists()).toBe(false)
-  })
+    await wrapper.get('#settings-channel-smtpHost').setValue('mail.example')
+    await selectChannelType(wrapper, 'Telegram')
+    expect(wrapper.find('#settings-channel-smtpHost').exists()).toBe(false)
+    await wrapper.get('#settings-channel-name').setValue('Second bot')
+    await wrapper.get('#settings-channel-botToken').setValue('second-token')
+    await wrapper.get('.tags-input-add').trigger('click')
+    expect(api.createNotificationChannel).not.toHaveBeenCalled()
+    expect(wrapper.findAll('[data-channel]')).toHaveLength(1)
 
-  it('expands an unconfigured channel without saving or selecting it', async () => {
-    const { wrapper } = await mountSettings('/settings/notifications')
-
-    expect(api.updateNotificationChannel).not.toHaveBeenCalled()
-    await wrapper.get('button[aria-controls="settings-channel-email-details"]').trigger('click')
-
-    expect(wrapper.find('#settings-channel-email-smtpHost').exists()).toBe(true)
-    expect(api.updateNotificationChannel).not.toHaveBeenCalled()
-  })
-
-  it('offers a new channel for notifications and OTP only after its configuration is saved', async () => {
-    const settings = response()
-    settings.values.channels = {}
-    const { wrapper, router } = await mountSettings('/settings/notifications', settings)
-
-    expect(wrapper.text()).toContain('settings.noConfiguredChannels')
-    expect(wrapper.find('[role="checkbox"]').exists()).toBe(false)
-    await wrapper.get('button[aria-controls="settings-channel-telegram-details"]').trigger('click')
-    await wrapper.get('#settings-channel-telegram-botToken').setValue('secret')
-    await wrapper.get('#settings-channel-telegram-recipients .tags-input-add').trigger('click')
-    expect(wrapper.find('[role="checkbox"]').exists()).toBe(false)
-
-    await wrapper.get('#settings-channel-telegram-save').trigger('click')
+    await wrapper.get('#settings-channel-save').trigger('click')
     await flushPromises()
+    expect(api.createNotificationChannel).toHaveBeenCalledWith({
+      type: 'telegram',
+      name: 'Second bot',
+      botToken: 'second-token',
+      recipients: ['10002'],
+    })
+    expect(wrapper.findAll('[data-channel]')).toHaveLength(2)
     expect(
-      wrapper.get('#settings-notifications-channels-telegram').attributes('aria-checked'),
+      wrapper.get('#settings-notifications-channels-Channel-2').attributes('aria-checked'),
     ).toBe('false')
     expect(api.updateNotifications).not.toHaveBeenCalled()
 
     await navigate(router, '/settings/auth')
-    expect(wrapper.get('#settings-auth-otpChannels-telegram').attributes('aria-checked')).toBe(
+    expect(wrapper.get('#settings-auth-otpChannels-Channel-2').attributes('aria-checked')).toBe(
       'false',
     )
     expect(api.updateAuth).not.toHaveBeenCalled()
   })
 
-  it('saves notification selection independently and permits disabling every notification channel', async () => {
+  it('discards an unsaved channel when cancelled', async () => {
+    const settings = response()
+    settings.values.channels = {}
+    const { wrapper } = await mountSettings('/settings/notifications', settings)
+    expect(wrapper.text()).toContain('settings.channelsEmpty')
+    await wrapper.get('#settings-add-channel').trigger('click')
+    await selectChannelType(wrapper, 'Email')
+    await wrapper.get('#settings-channel-smtpHost').setValue('mail.example')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'settings.cancel')
+      ?.trigger('click')
+    expect(wrapper.find('#settings-channel-smtpHost').exists()).toBe(false)
+    expect(wrapper.find('[data-channel]').exists()).toBe(false)
+    expect(api.createNotificationChannel).not.toHaveBeenCalled()
+  })
+
+  it('saves notification selection independently and permits clearing all business destinations', async () => {
     const settings = response()
     settings.values.auth.otpChannels = ['telegram']
     const { wrapper, router } = await mountSettings('/settings/notifications', settings)
@@ -847,7 +894,7 @@ describe('Settings notifications', () => {
     expect(
       wrapper.get('#settings-notifications-channels-telegram').attributes('disabled'),
     ).toBeDefined()
-    expect(wrapper.get('#settings-channel-telegram-save').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('#settings-add-channel').attributes('disabled')).toBeDefined()
     expect(toast.success).not.toHaveBeenCalled()
 
     resolveSave?.({ data: ref(undefined) })
@@ -856,35 +903,41 @@ describe('Settings notifications', () => {
       wrapper.get('#settings-notifications-channels-telegram').attributes('aria-checked'),
     ).toBe('true')
     expect(wrapper.get('#settings-notifications-save').attributes('disabled')).toBeUndefined()
-    expect(wrapper.get('#settings-channel-telegram-save').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('#settings-add-channel').attributes('disabled')).toBeUndefined()
     expect(toast.success).not.toHaveBeenCalled()
   })
 
-  it('saves channel configuration independently from authentication and notification routing', async () => {
-    const settings = response()
-    settings.values.auth.otpChannels = ['telegram']
-    const { wrapper } = await mountSettings('/settings/notifications', settings)
-
-    await wrapper.get('#settings-channel-telegram-botToken').setValue('new-secret')
-    expect(wrapper.find('#settings-channel-telegram-recipients').exists()).toBe(true)
-    await wrapper.get('#settings-channel-telegram-save').trigger('click')
+  it('keeps the editor draft after a rejected configuration save', async () => {
+    const { wrapper } = await mountSettings('/settings/notifications')
+    api.updateNotificationChannel.mockRejectedValueOnce(new Error('invalid configuration'))
+    await wrapper
+      .get('[data-channel="telegram"] button[aria-label="settings.editChannel"]')
+      .trigger('click')
+    await wrapper.get('#settings-channel-botToken').setValue('draft-token')
+    await wrapper.get('#settings-channel-save').trigger('click')
     await flushPromises()
 
+    expect((wrapper.get('#settings-channel-botToken').element as HTMLInputElement).value).toBe(
+      'draft-token',
+    )
+    await wrapper.get('#settings-channel-save').trigger('click')
+    await flushPromises()
+    expect(api.updateNotificationChannel).toHaveBeenLastCalledWith(
+      'telegram',
+      expect.objectContaining({ name: 'Telegram', botToken: 'draft-token', recipients: ['10001'] }),
+    )
+    expect(wrapper.find('#settings-channel-save').exists()).toBe(false)
     expect(api.updateAuth).not.toHaveBeenCalled()
-    expect(api.updateProxy).not.toHaveBeenCalled()
-    expect(api.updateNotificationChannel).toHaveBeenCalledTimes(1)
-    expect(api.updateNotificationChannel.mock.calls[0]?.[0]).toBe('telegram')
-    expect(api.updateNotificationChannel.mock.calls[0]?.[1]).toMatchObject({
-      botToken: 'new-secret',
-      recipients: ['10001'],
-      headers: { Authorization: 'Bearer token' },
-    })
+    expect(api.updateNotifications).not.toHaveBeenCalled()
   })
 
   it('saves updated tag lists and key/value fields', async () => {
     const { wrapper } = await mountSettings('/settings/notifications')
 
-    await wrapper.get('#settings-channel-telegram-recipients .tags-input-add').trigger('click')
+    await wrapper
+      .get('[data-channel="telegram"] button[aria-label="settings.editChannel"]')
+      .trigger('click')
+    await wrapper.get('#settings-channel-recipients .tags-input-add').trigger('click')
 
     const keyValueField = wrapper.findComponent(SettingsKeyValueField)
     const addButton = keyValueField
@@ -897,7 +950,7 @@ describe('Settings notifications', () => {
     inputs = keyValueField.findAll('input')
     await inputs[3]?.setValue('enabled')
     await keyValueField.findAll('button')[1]?.trigger('click')
-    await wrapper.get('#settings-channel-telegram-save').trigger('click')
+    await wrapper.get('#settings-channel-save').trigger('click')
     await flushPromises()
 
     const payload = api.updateNotificationChannel.mock
@@ -906,55 +959,83 @@ describe('Settings notifications', () => {
     expect(payload.headers).toEqual({ 'X-Sigmo': 'enabled' })
   })
 
-  it('uses two columns and expands an isolated field to the full row', async () => {
+  it('holds routing selections and restores the switch after a rejected toggle', async () => {
     const settings = response()
-    settings.schema.channels.push({
-      key: 'lark',
-      label: 'Lark',
-      fields: [{ key: 'endpoint', label: 'Webhook', control: 'text' }],
-    })
+    settings.values.notifications.channels = ['telegram']
     const { wrapper } = await mountSettings('/settings/notifications', settings)
+    const toggle = () => wrapper.get('[data-channel="telegram"] [role="switch"]')
+    api.setNotificationChannelEnabled.mockRejectedValueOnce(new Error('last OTP channel'))
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(toggle().attributes('aria-checked')).toBe('true')
 
-    await wrapper.get('button[aria-controls="settings-channel-email-details"]').trigger('click')
-
-    expect(wrapper.get('[data-channel="email"] [data-field="smtpHost"]').classes()).not.toContain(
-      'sm:col-span-2',
-    )
-    expect(wrapper.get('[data-channel="email"] [data-field="from"]').classes()).toContain(
-      'sm:col-span-2',
-    )
-
-    await wrapper.get('button[aria-controls="settings-channel-lark-details"]').trigger('click')
-    expect(wrapper.get('[data-channel="lark"] [data-field="endpoint"]').classes()).toContain(
-      'sm:col-span-2',
-    )
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(api.setNotificationChannelEnabled).toHaveBeenLastCalledWith('telegram', false)
+    expect(toggle().attributes('aria-checked')).toBe('false')
+    expect(
+      wrapper.get('#settings-notifications-channels-telegram').attributes('aria-checked'),
+    ).toBe('true')
+    expect(api.updateNotificationChannel).not.toHaveBeenCalled()
   })
 
-  it('keeps another channel draft when one card is saved', async () => {
-    const { wrapper } = await mountSettings('/settings/notifications')
-
-    await wrapper.get('button[aria-controls="settings-channel-email-details"]').trigger('click')
-    await wrapper.get('#settings-channel-email-smtpHost').setValue('smtp.draft.example')
-    await wrapper.get('#settings-channel-telegram-save').trigger('click')
+  it('confirms deletion and removes the instance from routing without clearing drafts', async () => {
+    const settings = response()
+    settings.values.channels.email = { type: 'email', name: 'Email', enabled: true }
+    settings.values.notifications.channels = ['telegram']
+    const { wrapper } = await mountSettings('/settings/notifications', settings)
+    await wrapper.get('#settings-notifications-channels-email').trigger('click')
+    await wrapper
+      .get('[data-channel="telegram"] button[aria-label="settings.deleteChannel"]')
+      .trigger('click')
+    expect(api.deleteNotificationChannel).not.toHaveBeenCalled()
+    await wrapper.get('#settings-confirm-delete-channel').trigger('click')
     await flushPromises()
 
-    expect(
-      (wrapper.get('#settings-channel-email-smtpHost').element as HTMLInputElement).value,
-    ).toBe('smtp.draft.example')
-    expect(api.updateNotificationChannel.mock.calls[0]?.[0]).toBe('telegram')
+    expect(api.deleteNotificationChannel).toHaveBeenCalledWith('telegram')
+    expect(wrapper.find('#settings-notifications-channels-telegram').exists()).toBe(false)
+    await wrapper.get('#settings-notifications-save').trigger('click')
+    await flushPromises()
+    expect(api.updateNotifications).toHaveBeenCalledWith({ channels: ['email'] })
+  })
+
+  it('reconciles routing when another client deletes a channel', async () => {
+    const settings = response()
+    settings.values.channels.email = { type: 'email', name: 'Email', enabled: true }
+    settings.values.channels.http = { type: 'http', name: 'Webhook', enabled: true }
+    settings.values.auth.otpChannels = ['telegram']
+    settings.values.notifications.channels = ['telegram']
+    const { wrapper, router } = await mountSettings('/settings/notifications', settings)
+    await wrapper.get('#settings-notifications-channels-http').trigger('click')
+
+    const saved = clone(settings)
+    delete saved.values.channels.telegram
+    saved.values.auth.otpChannels = ['email']
+    saved.values.notifications.channels = []
+    saved.values.channels.http = { type: 'http', name: 'Webhook', enabled: false }
+    api.setNotificationChannelEnabled.mockResolvedValueOnce({ data: ref(saved) })
+    await wrapper.get('[data-channel="http"] [role="switch"]').trigger('click')
+    await flushPromises()
+
+    await navigate(router, '/settings/auth')
+    expect(wrapper.get('#settings-auth-otpChannels-email').attributes('aria-checked')).toBe('true')
+    await navigate(router, '/settings/notifications')
+    await wrapper.get('#settings-notifications-save').trigger('click')
+    await flushPromises()
+    expect(api.updateNotifications).toHaveBeenCalledWith({ channels: ['http'] })
   })
 
   it('serializes settings saves while a notification request is pending', async () => {
     const { wrapper, router } = await mountSettings('/settings/notifications')
     let resolveNotification: ((value: SettingsApiResult) => void) | undefined
-    api.updateNotificationChannel.mockImplementationOnce(
+    api.setNotificationChannelEnabled.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveNotification = resolve
         }),
     )
 
-    await wrapper.get('#settings-channel-telegram-save').trigger('click')
+    await wrapper.get('[data-channel="telegram"] [role="switch"]').trigger('click')
     await navigate(router, '/settings/auth')
 
     const authSave = wrapper
@@ -968,20 +1049,5 @@ describe('Settings notifications', () => {
     resolveNotification?.({ data: ref<SettingsResponse>(response()) })
     await flushPromises()
     expect(authSave?.element.disabled).toBe(false)
-  })
-
-  it('renders multi-option channel fields with shadcn select', async () => {
-    const settings = response()
-    settings.values.channels = {
-      email: {
-        tlsPolicy: 'opportunistic',
-      },
-    }
-
-    const { wrapper } = await mountSettings('/settings/notifications', settings)
-    const trigger = wrapper.get('#settings-channel-email-tlsPolicy[data-slot="select-trigger"]')
-
-    expect(trigger.attributes('role')).toBe('combobox')
-    expect(wrapper.find('select').exists()).toBe(false)
   })
 })

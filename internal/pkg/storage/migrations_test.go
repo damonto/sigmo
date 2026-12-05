@@ -97,8 +97,8 @@ func TestMigrationsRunOnce(t *testing.T) {
 		t.Fatalf("state after migration = %+v, want %+v, error = %v", after, before, err)
 	}
 	var versions int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE is_applied AND version_id > 0`).Scan(&versions); err != nil || versions != 13 {
-		t.Fatalf("applied migrations = %d, want 13, error = %v", versions, err)
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE is_applied AND version_id > 0`).Scan(&versions); err != nil || versions != 14 {
+		t.Fatalf("applied migrations = %d, want 14, error = %v", versions, err)
 	}
 }
 

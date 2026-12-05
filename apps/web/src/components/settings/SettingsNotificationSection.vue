@@ -1,150 +1,158 @@
 <script setup lang="ts">
-import { ChevronDown } from 'lucide-vue-next'
+import { ref } from 'vue'
+import { Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 
-import SettingsField from '@/components/settings/SettingsField.vue'
-import SettingsKeyValueField from '@/components/settings/SettingsKeyValueField.vue'
-import SettingsSaveButton from '@/components/settings/SettingsSaveButton.vue'
-import { Card } from '@/components/ui/card'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import type { SettingsChannel, SettingsChannelSchema } from '@/types/settings'
-
-const props = defineProps<{
-  channels: Record<string, SettingsChannel>
-  disabled?: boolean
-  expandedChannels: Record<string, boolean>
-  savingChannels: Record<string, boolean>
-  schemas: SettingsChannelSchema[]
-}>()
-
-const emit = defineEmits<{
-  'toggle-details': [channel: string]
-  'update-field': [channel: string, key: string, value: unknown]
-  'save-channel': [channel: string]
-}>()
+import SettingsNotificationEditor from '@/components/settings/SettingsNotificationEditor.vue'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Switch } from '@/components/ui/switch'
+import { useSettingsContext } from '@/composables/useSettingsContext'
+import type { SettingsChannelInput, SettingsChannelOption } from '@/types/settings'
 
 const { t, te } = useI18n()
+const {
+  channels,
+  channelOptions,
+  channelSchemas,
+  createChannel,
+  deleteChannel,
+  isSaving,
+  isSavingChannel,
+  setChannelEnabled,
+  updateChannel,
+} = useSettingsContext()
 
-const schemaText = (value: string | undefined) => {
-  return value && te(value) ? t(value) : (value ?? '')
+const editor = ref<{ id?: string } | null>(null)
+const deleteTarget = ref<SettingsChannelOption | null>(null)
+
+const save = async (type: string, payload: SettingsChannelInput) => {
+  if (!editor.value) return
+  const id = editor.value.id
+  const saved = id ? await updateChannel(id, payload) : await createChannel({ type, ...payload })
+  if (saved) editor.value = null
 }
 
-const fieldID = (key: string, channel: string) => {
-  return `settings-channel-${channel}-${key}`
+const closeDelete = (open: boolean) => {
+  if (!open && !isSavingChannel.value) deleteTarget.value = null
 }
 
-const channelValue = (channel: string, key: string) => {
-  return props.channels[channel]?.[key as keyof SettingsChannel]
-}
-
-const isChannelExpanded = (channel: string) => {
-  return props.expandedChannels[channel] === true
-}
-
-const isWideField = (control: string) => {
-  return control === 'list' || control === 'keyValue'
-}
-
-const isFullWidthField = (fields: SettingsChannelSchema['fields'], index: number) => {
-  if (isWideField(fields[index]?.control ?? '')) return true
-
-  let start = index
-  while (start > 0 && !isWideField(fields[start - 1]?.control ?? '')) start -= 1
-
-  let end = index
-  while (end < fields.length - 1 && !isWideField(fields[end + 1]?.control ?? '')) end += 1
-
-  return index === end && (end - start + 1) % 2 === 1
-}
-
-const isChannelSaving = (channel: string) => {
-  return props.savingChannels[channel] === true
-}
-
-const isChannelDisabled = (channel: string) => {
-  return props.disabled === true || isChannelSaving(channel)
+const confirmDelete = async () => {
+  const id = deleteTarget.value?.id
+  if (id && (await deleteChannel(id))) deleteTarget.value = null
 }
 </script>
 
 <template>
-  <div class="space-y-3">
-    <Card
-      v-for="channel in schemas"
-      :key="channel.key"
-      :data-channel="channel.key"
-      class="gap-0 overflow-hidden border-0 py-0 shadow-sm"
-    >
-      <Collapsible
-        :open="isChannelExpanded(channel.key)"
-        :disabled="isChannelDisabled(channel.key)"
-        @update:open="emit('toggle-details', channel.key)"
+  <Card class="gap-0 border-0 py-0 shadow-sm">
+    <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-3 p-4">
+      <h2 class="text-sm font-semibold">{{ t('settings.notificationRouting') }}</h2>
+      <Button
+        id="settings-add-channel"
+        type="button"
+        size="sm"
+        :disabled="isSaving || channelSchemas.length === 0"
+        @click="editor = {}"
       >
-        <div class="flex items-start gap-3 p-4">
-          <CollapsibleTrigger as-child>
-            <button
-              type="button"
-              class="flex min-w-0 flex-1 cursor-pointer items-start gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-              :disabled="isChannelDisabled(channel.key)"
-              :aria-controls="fieldID('details', channel.key)"
-            >
-              <ChevronDown
-                class="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform"
-                :class="{ 'rotate-180': isChannelExpanded(channel.key) }"
-              />
-              <span class="min-w-0 space-y-1">
-                <span class="block text-sm font-semibold text-foreground">
-                  {{ schemaText(channel.label) }}
-                </span>
-                <span
-                  v-if="schemaText(channel.description)"
-                  class="block text-xs leading-5 text-muted-foreground"
-                >
-                  {{ schemaText(channel.description) }}
-                </span>
-              </span>
-            </button>
-          </CollapsibleTrigger>
+        <Plus class="size-4" />
+        {{ t('settings.addChannel') }}
+      </Button>
+    </CardHeader>
+    <CardContent class="px-4">
+      <p
+        v-if="channelOptions.length === 0"
+        class="border-t py-4 text-sm text-muted-foreground"
+      >
+        {{ t('settings.channelsEmpty') }}
+      </p>
+      <div
+        v-for="channel in channelOptions"
+        :key="channel.id"
+        :data-channel="channel.id"
+        class="flex items-center justify-between gap-3 border-t py-3"
+      >
+        <div class="min-w-0">
+          <div class="break-words text-sm font-medium">{{ channel.name }}</div>
+          <div class="text-xs text-muted-foreground">
+            {{ te(channel.typeLabel) ? t(channel.typeLabel) : channel.typeLabel }}
+          </div>
         </div>
-
-        <CollapsibleContent
-          :id="fieldID('details', channel.key)"
-          class="grid gap-4 border-t px-4 py-4 sm:grid-cols-2"
-        >
-          <div
-            v-for="(field, index) in channel.fields"
-            :key="field.key"
-            :data-field="field.key"
-            class="space-y-2"
-            :class="{ 'sm:col-span-2': isFullWidthField(channel.fields, index) }"
+        <div class="flex shrink-0 items-center gap-2">
+          <Switch
+            :aria-label="t('settings.channelEnableAction', { name: channel.name })"
+            :model-value="channel.enabled"
+            :disabled="isSaving"
+            @update:model-value="setChannelEnabled(channel.id, $event === true)"
+          />
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            :aria-label="t('settings.editChannel')"
+            :disabled="isSaving"
+            @click="editor = { id: channel.id }"
           >
-            <SettingsKeyValueField
-              v-if="field.control === 'keyValue'"
-              :field="field"
-              :model-value="channelValue(channel.key, field.key)"
-              :disabled="isChannelDisabled(channel.key)"
-              @update:model-value="emit('update-field', channel.key, field.key, $event)"
-            />
-            <SettingsField
-              v-else
-              :id="fieldID(field.key, channel.key)"
-              :field="field"
-              :model-value="channelValue(channel.key, field.key)"
-              :disabled="isChannelDisabled(channel.key)"
-              @update:model-value="emit('update-field', channel.key, field.key, $event)"
-            />
-          </div>
+            <Pencil class="size-4" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            :aria-label="t('settings.deleteChannel')"
+            :disabled="isSaving"
+            @click="deleteTarget = channel"
+          >
+            <Trash2 class="size-4" />
+          </Button>
+        </div>
+      </div>
+    </CardContent>
+  </Card>
 
-          <div class="flex justify-end border-t pt-4 sm:col-span-2">
-            <SettingsSaveButton
-              :id="fieldID('save', channel.key)"
-              class="w-full sm:w-auto"
-              :disabled="isChannelDisabled(channel.key)"
-              :saving="isChannelSaving(channel.key)"
-              @save="emit('save-channel', channel.key)"
-            />
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
-    </Card>
-  </div>
+  <SettingsNotificationEditor
+    v-if="editor"
+    :channel="editor.id ? channels[editor.id] : undefined"
+    :channels="channels"
+    :schemas="channelSchemas"
+    :saving="isSavingChannel"
+    @close="editor = null"
+    @save="save"
+  />
+
+  <AlertDialog
+    :open="deleteTarget !== null"
+    @update:open="closeDelete"
+  >
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{{ t('settings.deleteChannel') }}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {{ t('settings.deleteChannelDescription', { name: deleteTarget?.name }) }}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel :disabled="isSavingChannel">{{
+          t('settings.cancel')
+        }}</AlertDialogCancel>
+        <Button
+          id="settings-confirm-delete-channel"
+          type="button"
+          variant="destructive"
+          :disabled="isSaving"
+          @click="confirmDelete"
+        >
+          {{ t('settings.deleteChannel') }}
+        </Button>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>

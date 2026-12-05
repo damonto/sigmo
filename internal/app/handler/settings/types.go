@@ -10,10 +10,10 @@ type Response struct {
 }
 
 type Values struct {
-	Notifications appsettings.Notifications `json:"notifications"`
-	Auth          AuthValues                `json:"auth" validate:"required"`
-	Proxy         ProxyValues               `json:"proxy" validate:"required"`
-	Channels      map[string]ChannelValues  `json:"channels" validate:"omitempty,dive"`
+	Notifications appsettings.Notifications  `json:"notifications"`
+	Auth          AuthValues                 `json:"auth" validate:"required"`
+	Proxy         ProxyValues                `json:"proxy" validate:"required"`
+	Channels      map[string]ChannelResource `json:"channels"`
 }
 
 // AuthValues flattens the nested policy for the schema-driven settings editors.
@@ -57,6 +57,24 @@ type ProxyValues struct {
 	HTTPPort      int    `json:"httpPort" validate:"gte=1,lte=65535"`
 	SOCKS5Port    int    `json:"socks5Port" validate:"gte=1,lte=65535"`
 	Password      string `json:"password"`
+}
+
+// ChannelResource contains a saved channel's metadata and provider fields.
+type ChannelResource struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	ChannelValues
+}
+
+type channelInput struct {
+	Name string `json:"name" validate:"required"`
+	ChannelValues
+}
+
+type createChannelRequest struct {
+	Type string `json:"type"`
+	channelInput
 }
 
 type ChannelValues struct {

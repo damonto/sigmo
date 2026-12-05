@@ -55,6 +55,13 @@ final class SettingsFlowTests: XCTestCase {
         XCTAssertEqual(field.value as? String, text)
     }
     private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
+
+    private func revealChannelActions(_ id: String, app: XCUIApplication) {
+        let channel = app.switches["channel-enabled-\(id)"]
+        scrollTo(channel, app: app)
+        channel.swipeLeft()
+    }
+
     private func screenshot(_ app: XCUIApplication) {
         let capture = app.screenshot()
         let attachment = XCTAttachment(screenshot: capture); attachment.lifetime = .keepAlways; add(attachment)
@@ -111,9 +118,12 @@ final class SettingsFlowTests: XCTestCase {
     func testNotificationChannelsAndHeaders() {
         let app = app()
         app.buttons["settings-notifications"].tap()
-        XCTAssertTrue(app.buttons["channel-telegram"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["channel-enabled-telegram"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Web Push"].exists)
-        tap(app.buttons["channel-http"], app: app)
+        XCTAssertFalse(app.switches["channel-enabled-http"].exists)
+        tap(app.navigationBars.buttons["add-notification-channel"], app: app)
+        tap(app.buttons["notification-channel-type"], app: app)
+        tap(app.buttons["HTTP webhook"], app: app)
         XCTAssertTrue(app.textFields["endpoint"].waitForExistence(timeout: 5))
         app.textFields["endpoint"].tap()
         app.textFields["endpoint"].typeText("https://notify.example.test")
@@ -122,9 +132,10 @@ final class SettingsFlowTests: XCTestCase {
         app.textFields["header-value"].tap(); app.textFields["header-value"].typeText("fixture")
         app.buttons["save-header"].tap()
         tap(app.buttons["save-settings"], app: app)
+        XCTAssertTrue(app.switches["channel-enabled-fixture-channel-1"].waitForExistence(timeout: 5))
         screenshot(app)
-        back(app)
-        tap(app.buttons["channel-http"], app: app)
+        revealChannelActions("fixture-channel-1", app: app)
+        tap(app.buttons["edit-channel-fixture-channel-1"], app: app)
         XCTAssertEqual(app.textFields["endpoint"].value as? String, "https://notify.example.test")
         XCTAssertTrue(app.buttons.containing(.staticText, identifier: "X-Sigmo").firstMatch.exists)
     }
@@ -132,7 +143,8 @@ final class SettingsFlowTests: XCTestCase {
     func testDeletingRecipientPreservesRemainingRow() {
         let app = app()
         app.buttons["settings-notifications"].tap()
-        tap(app.buttons["channel-telegram"], app: app)
+        revealChannelActions("telegram", app: app)
+        tap(app.buttons["edit-channel-telegram"], app: app)
         let recipients = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recipients-"))
         XCTAssertTrue(recipients.firstMatch.waitForExistence(timeout: 5))
         let originalID = recipients.firstMatch.identifier
@@ -147,9 +159,40 @@ final class SettingsFlowTests: XCTestCase {
         XCTAssertEqual(recipients.firstMatch.identifier, addedID)
         replace(recipients.firstMatch, text: "987654")
         tap(app.buttons["save-settings"], app: app)
-        back(app)
-        tap(app.buttons["channel-telegram"], app: app)
+        XCTAssertTrue(app.switches["channel-enabled-telegram"].waitForExistence(timeout: 5))
+        revealChannelActions("telegram", app: app)
+        tap(app.buttons["edit-channel-telegram"], app: app)
         XCTAssertEqual(recipients.firstMatch.value as? String, "987654")
+    }
+
+    func testNotificationDestinationsAndSwipeDeleteStayOnSamePage() {
+        let app = app()
+        app.buttons["settings-notifications"].tap()
+        let enabled = app.switches["channel-enabled-telegram"]
+        let destination = app.switches["notification-destination-telegram"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        XCTAssertEqual(destination.value as? String, "1")
+
+        func waitForValue(_ toggle: XCUIElement, _ value: String) {
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        }
+
+        destination.switches.firstMatch.tap()
+        waitForValue(destination, "0")
+        XCTAssertEqual(enabled.value as? String, "1")
+        enabled.switches.firstMatch.tap()
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 5))
+        enabled.switches.firstMatch.tap()
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        XCTAssertEqual(destination.value as? String, "0")
+
+        revealChannelActions("telegram", app: app)
+        tap(app.buttons["delete-channel-telegram"], app: app)
+        app.buttons["confirm-delete-channel"].firstMatch.tap()
+        XCTAssertTrue(enabled.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(destination.exists)
+        XCTAssertTrue(app.navigationBars.buttons["add-notification-channel"].exists)
     }
 
     func testMCPKeyCreateCopyRevokeAndExport() {
@@ -290,7 +333,7 @@ final class SettingsFlowTests: XCTestCase {
             switch page {
             case "settings-auth": ready = app.buttons["mode"]
             case "settings-proxy": ready = app.textFields["listenAddress"]
-            case "settings-notifications": ready = app.buttons["channel-telegram"]
+            case "settings-notifications": ready = app.switches["channel-enabled-telegram"]
             case "settings-mcp": ready = app.switches["mcp-enabled"]
             default: ready = app.switches["automatic-updates"]
             }

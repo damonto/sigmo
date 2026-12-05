@@ -361,6 +361,9 @@ enum SettingsFixtureData {
     },
     "channels": {
       "telegram": {
+        "type": "telegram",
+        "name": "Telegram",
+        "enabled": true,
         "botToken": "fixture-bot",
         "recipients": [
           "123456"

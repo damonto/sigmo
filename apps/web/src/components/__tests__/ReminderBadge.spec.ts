@@ -27,6 +27,8 @@ describe('ReminderBadge', () => {
     const wrapper = mountBadge()
 
     await wrapper.get('button').trigger('pointerenter', { pointerType: 'mouse' })
+    // The popover loads its content asynchronously on first open.
+    await vi.dynamicImportSettled()
 
     expect(document.body.textContent).toContain('Renew the plan')
   })
@@ -35,6 +37,7 @@ describe('ReminderBadge', () => {
     const wrapper = mountBadge()
 
     await wrapper.get('button').trigger('click')
+    await vi.dynamicImportSettled()
 
     expect(wrapper.emitted('edit')).toEqual([[]])
     expect(document.body.textContent).not.toContain('Renew the plan')
@@ -46,6 +49,7 @@ describe('ReminderBadge', () => {
     vi.spyOn(button.element, 'matches').mockReturnValue(true)
 
     await button.trigger('focus')
+    await vi.dynamicImportSettled()
 
     expect(document.body.textContent).toContain('Renew the plan')
   })

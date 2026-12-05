@@ -1,108 +1,98 @@
 import { computed, ref, toRaw } from 'vue'
 
 import { useSettingsApi } from '@/apis/settings'
-import type { SettingsResponse, SettingsValues } from '@/types/settings'
+import type { ApiFetchReturn } from '@/lib/fetch'
+import type {
+  CreateSettingsChannel,
+  SettingsChannelInput,
+  SettingsDraft,
+  SettingsResponse,
+} from '@/types/settings'
+
+type SettingsSave = keyof SettingsDraft | 'channel'
 
 const clone = <T>(value: T): T => {
   return structuredClone(toRaw(value))
+}
+
+const reconcileSelection = (
+  draft: string[],
+  previous: string[],
+  saved: string[],
+  channelIds: ReadonlySet<string>,
+): string[] => {
+  const unmodified = draft.length === previous.length && draft.every((id, i) => id === previous[i])
+  return unmodified ? [...saved] : draft.filter((id) => channelIds.has(id))
 }
 
 export const useSettings = () => {
   const configApi = useSettingsApi()
 
   const settings = ref<SettingsResponse | null>(null)
-  const values = ref<SettingsValues | null>(null)
+  const values = ref<SettingsDraft | null>(null)
   const isLoading = ref(false)
-  const isSavingAuth = ref(false)
-  const isSavingProxy = ref(false)
-  const isSavingNotifications = ref(false)
-  const savingNotificationChannels = ref<Record<string, boolean>>({})
-  const isSavingChannel = computed(() => Object.keys(savingNotificationChannels.value).length > 0)
-  const isSaving = computed(
-    () =>
-      isSavingAuth.value ||
-      isSavingProxy.value ||
-      isSavingChannel.value ||
-      isSavingNotifications.value,
-  )
+  const savingSection = ref<SettingsSave | null>(null)
+  const isSaving = computed(() => savingSection.value !== null)
+
+  const acceptSettings = (response: SettingsResponse, savedSection?: SettingsSave) => {
+    const previous = settings.value?.values
+    const draft = values.value
+    const { auth, notifications, proxy, channels } = response.values
+    if (!draft || !previous) {
+      values.value = { auth: clone(auth), notifications: clone(notifications), proxy: clone(proxy) }
+    } else {
+      const channelIds = new Set(Object.keys(channels))
+      if (savedSection === 'auth') {
+        draft.auth = clone(auth)
+      } else {
+        draft.auth.otpChannels = reconcileSelection(
+          draft.auth.otpChannels,
+          previous.auth.otpChannels,
+          auth.otpChannels,
+          channelIds,
+        )
+      }
+      if (savedSection === 'notifications') {
+        draft.notifications = clone(notifications)
+      } else {
+        draft.notifications.channels = reconcileSelection(
+          draft.notifications.channels,
+          previous.notifications.channels,
+          notifications.channels,
+          channelIds,
+        )
+      }
+      if (savedSection === 'proxy') draft.proxy = clone(proxy)
+    }
+    settings.value = response
+  }
 
   const fetchSettings = async () => {
-    if (isLoading.value) return
+    if (isLoading.value || isSaving.value) return
     isLoading.value = true
     try {
       const { data } = await configApi.getSettings()
       if (!data.value) return
-      settings.value = data.value
-      values.value = clone(data.value.values)
+      acceptSettings(data.value)
     } finally {
       isLoading.value = false
     }
   }
 
-  const saveAuth = async () => {
-    if (!values.value || isSaving.value) return null
-    isSavingAuth.value = true
+  const saveSettings = async (
+    section: SettingsSave,
+    request: (draft: SettingsDraft) => Promise<ApiFetchReturn<SettingsResponse>>,
+  ) => {
+    const draft = values.value
+    if (!draft || isLoading.value || isSaving.value) return null
+    savingSection.value = section
     try {
-      const { data } = await configApi.updateAuth(values.value.auth)
+      const { data } = await request(draft)
       if (!data.value) return null
-      settings.value = data.value
-      values.value.auth = clone(data.value.values.auth)
+      acceptSettings(data.value, section)
       return data.value
     } finally {
-      isSavingAuth.value = false
-    }
-  }
-
-  const saveProxy = async () => {
-    if (!values.value || isSaving.value) return null
-    isSavingProxy.value = true
-    try {
-      const { data } = await configApi.updateProxy(values.value.proxy)
-      if (!data.value) return null
-      settings.value = data.value
-      values.value.proxy = clone(data.value.values.proxy)
-      return data.value
-    } finally {
-      isSavingProxy.value = false
-    }
-  }
-
-  const saveNotificationChannel = async (channel: string) => {
-    const value = values.value?.channels[channel]
-    if (!values.value || !value || isSaving.value) return null
-
-    savingNotificationChannels.value = {
-      ...savingNotificationChannels.value,
-      [channel]: true,
-    }
-    try {
-      const { data } = await configApi.updateNotificationChannel(channel, value)
-      if (!data.value) return null
-
-      settings.value = data.value
-      const savedChannel = data.value.values.channels[channel]
-      if (savedChannel) {
-        values.value.channels[channel] = clone(savedChannel)
-      }
-      return data.value
-    } finally {
-      const next = { ...savingNotificationChannels.value }
-      delete next[channel]
-      savingNotificationChannels.value = next
-    }
-  }
-
-  const saveNotifications = async () => {
-    if (!values.value || isSaving.value) return null
-    isSavingNotifications.value = true
-    try {
-      const { data } = await configApi.updateNotifications(clone(values.value.notifications))
-      if (!data.value) return null
-      settings.value = data.value
-      values.value.notifications = clone(data.value.values.notifications)
-      return data.value
-    } finally {
-      isSavingNotifications.value = false
+      savingSection.value = null
     }
   }
 
@@ -111,14 +101,22 @@ export const useSettings = () => {
     values,
     isLoading,
     isSaving,
-    isSavingAuth,
-    isSavingProxy,
-    isSavingNotifications,
-    savingNotificationChannels,
+    isSavingAuth: computed(() => savingSection.value === 'auth'),
+    isSavingProxy: computed(() => savingSection.value === 'proxy'),
+    isSavingNotifications: computed(() => savingSection.value === 'notifications'),
+    isSavingChannel: computed(() => savingSection.value === 'channel'),
     fetchSettings,
-    saveAuth,
-    saveProxy,
-    saveNotificationChannel,
-    saveNotifications,
+    saveAuth: () => saveSettings('auth', (draft) => configApi.updateAuth(draft.auth)),
+    saveProxy: () => saveSettings('proxy', (draft) => configApi.updateProxy(draft.proxy)),
+    createNotificationChannel: (payload: CreateSettingsChannel) =>
+      saveSettings('channel', () => configApi.createNotificationChannel(payload)),
+    updateNotificationChannel: (id: string, payload: SettingsChannelInput) =>
+      saveSettings('channel', () => configApi.updateNotificationChannel(id, payload)),
+    setNotificationChannelEnabled: (id: string, enabled: boolean) =>
+      saveSettings('channel', () => configApi.setNotificationChannelEnabled(id, enabled)),
+    deleteNotificationChannel: (id: string) =>
+      saveSettings('channel', () => configApi.deleteNotificationChannel(id)),
+    saveNotifications: () =>
+      saveSettings('notifications', (draft) => configApi.updateNotifications(draft.notifications)),
   }
 }

@@ -4,7 +4,8 @@ import type {
   SettingsAuth,
   SettingsAuthTest,
   SettingsAuthTestResult,
-  SettingsChannel,
+  CreateSettingsChannel,
+  SettingsChannelInput,
   SettingsOIDCTest,
   SettingsOIDCTestRequest,
   SettingsOIDCTestSession,
@@ -57,10 +58,30 @@ export const useSettingsApi = () => {
     })
   }
 
-  const updateNotificationChannel = (channel: string, payload: SettingsChannel) => {
-    return fetchJson<SettingsResponse>(`settings/channels/${encodeURIComponent(channel)}`, {
+  const createNotificationChannel = (payload: CreateSettingsChannel) => {
+    return fetchJson<SettingsResponse>('settings/channels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  const updateNotificationChannel = (id: string, payload: SettingsChannelInput) => {
+    return fetchJson<SettingsResponse>(`settings/channels/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    })
+  }
+
+  const setNotificationChannelEnabled = (id: string, enabled: boolean) => {
+    return fetchJson<SettingsResponse>(`settings/channels/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    })
+  }
+
+  const deleteNotificationChannel = (id: string) => {
+    return fetchJson<SettingsResponse>(`settings/channels/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     })
   }
 
@@ -77,6 +98,9 @@ export const useSettingsApi = () => {
     testCloudflareAccess,
     updateAuth,
     updateProxy,
+    createNotificationChannel,
     updateNotificationChannel,
+    setNotificationChannelEnabled,
+    deleteNotificationChannel,
   }
 }

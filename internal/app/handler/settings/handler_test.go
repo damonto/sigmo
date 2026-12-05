@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +93,7 @@ func TestResponseJSONUsesCamelCase(t *testing.T) {
 	}
 	settings.Channels = map[string]appsettings.Channel{
 		"telegram": {
+			Type: "telegram", Name: "Telegram", Enabled: true,
 			BotToken:     "token",
 			Recipients:   appsettings.Recipients{"123456"},
 			SMTPPassword: "hidden",
@@ -160,7 +163,7 @@ func TestUpdateAuth(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store, h := newTestHandler(t)
 			if _, err := store.Update(t.Context(), func(s *appsettings.Settings) error {
-				s.Channels["http"] = appsettings.Channel{Endpoint: "https://example.com"}
+				s.Channels["http"] = appsettings.Channel{Type: "http", Name: "Webhook", Enabled: true, Endpoint: "https://example.com"}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -208,7 +211,7 @@ func TestAuthTestValidation(t *testing.T) {
 			name: "rejects incomplete provider",
 			body: `{"channels":["telegram"]}`,
 			configure: func(settings *appsettings.Settings) {
-				settings.Channels["telegram"] = appsettings.Channel{}
+				settings.Channels["telegram"] = appsettings.Channel{Type: "telegram", Name: "Telegram", Enabled: true}
 			},
 			wantStatus: http.StatusUnprocessableEntity,
 		},
@@ -216,7 +219,7 @@ func TestAuthTestValidation(t *testing.T) {
 			name: "rejects invalid provider configuration",
 			body: `{"channels":["http"]}`,
 			configure: func(settings *appsettings.Settings) {
-				settings.Channels["http"] = appsettings.Channel{}
+				settings.Channels["http"] = appsettings.Channel{Type: "http", Name: "Webhook", Enabled: true}
 			},
 			wantStatus: http.StatusUnprocessableEntity,
 		},
@@ -324,13 +327,13 @@ func TestAuthTestDelivery(t *testing.T) {
 
 			store, h := newTestHandler(t)
 			if _, err := store.Update(t.Context(), func(current *appsettings.Settings) error {
-				current.Channels["http"] = appsettings.Channel{
+				current.Channels["http"] = appsettings.Channel{Type: "http", Name: "Webhook", Enabled: true,
 					Endpoint: httpServer.URL,
 				}
-				current.Channels["lark"] = appsettings.Channel{
+				current.Channels["lark"] = appsettings.Channel{Type: "lark", Name: "Lark", Enabled: true,
 					Endpoint: larkServer.URL,
 				}
-				current.Channels["email"] = appsettings.Channel{}
+				current.Channels["email"] = appsettings.Channel{Type: "email", Name: "Email", Enabled: true}
 				return nil
 			}); err != nil {
 				t.Fatalf("configure settings: %v", err)
@@ -600,7 +603,7 @@ func TestUpdateProxy(t *testing.T) {
 			store, h := newTestHandler(t)
 			if _, err := store.Update(t.Context(), func(current *appsettings.Settings) error {
 				current.Auth.OTP.Channels = []string{"telegram"}
-				current.Channels["telegram"] = appsettings.Channel{}
+				current.Channels["telegram"] = appsettings.Channel{Type: "telegram", Name: "Telegram", Enabled: true}
 				return nil
 			}); err != nil {
 				t.Fatalf("configure settings: %v", err)
@@ -631,74 +634,130 @@ func TestUpdateProxy(t *testing.T) {
 	}
 }
 
-func TestUpdateNotificationChannelValidatesBeforeSelection(t *testing.T) {
-	for _, name := range []string{"telegram", "http", "email", "bark", "gotify", "sc3", "lark", "wecom"} {
-		t.Run(name, func(t *testing.T) {
+func TestCreateNotificationChannelRequiresValidConfig(t *testing.T) {
+	for _, kind := range []string{"telegram", "http", "email", "bark", "gotify", "sc3", "lark", "wecom", "unknown"} {
+		t.Run(kind, func(t *testing.T) {
 			store, h := newTestHandler(t)
-			rec := putNotificationChannel(t, h, name, []byte(`{}`))
-			if rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("status = %d, want 422; body = %s", rec.Code, rec.Body)
-			}
-			if _, ok := store.Snapshot().Channels[name]; ok {
-				t.Fatal("invalid channel was saved as configured")
+			body := fmt.Sprintf(`{"type":%q,"name":"New channel"}`, kind)
+			rec := mutateChannel(t, h, http.MethodPost, "", body)
+			if rec.Code != 422 || len(store.Snapshot().Channels) != 0 {
+				t.Fatalf("invalid creation: status=%d, body=%s", rec.Code, rec.Body)
 			}
 		})
 	}
 }
 
-func TestUpdateNotificationChannelDoesNotSelectRoutes(t *testing.T) {
+func TestNotificationChannelLifecycle(t *testing.T) {
 	store, h := newTestHandler(t)
-	rec := putNotificationChannel(t, h, "http", []byte(`{"endpoint":"https://example.com/notify"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body)
-	}
+	first := createTestChannel(t, h, "First")
+	second := createTestChannel(t, h, "Second")
 	cfg := store.Snapshot()
-	if cfg.Channels["http"].Endpoint != "https://example.com/notify" {
-		t.Fatal("valid channel was not saved")
-	}
-	if cfg.Auth.Mode != "none" || len(cfg.Auth.OTP.Channels) != 0 || len(cfg.Notifications.Channels) != 0 {
-		t.Fatal("saving configuration changed authentication or notification routing")
+	if first == second || !cfg.Channels[first].Enabled || !cfg.Channels[second].Enabled ||
+		len(cfg.Auth.OTP.Channels) != 0 || len(cfg.Notifications.Channels) != 0 {
+		t.Fatal("creating two instances changed routing or failed to enable them independently")
 	}
 
-	rec = putNotificationChannel(t, h, "http", []byte(`{}`))
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid update status = %d, want 422", rec.Code)
+	auth, err := json.Marshal(UpdateAuthRequest{Mode: "otp", SessionMaxDays: 30, OTPChannels: []string{first, second}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if store.Snapshot().Channels["http"].Endpoint != cfg.Channels["http"].Endpoint {
-		t.Fatal("invalid update replaced an unused channel's valid configuration")
+	if rec := putAuth(t, h, auth); rec.Code != 200 {
+		t.Fatalf("assign OTP: status=%d body=%s", rec.Code, rec.Body)
 	}
-}
-
-func TestUpdateNotificationChannelPreservesRoutes(t *testing.T) {
-	store, h := newTestHandler(t)
 	if _, err := store.Update(t.Context(), func(s *appsettings.Settings) error {
-		s.Channels["http"] = appsettings.Channel{Endpoint: "https://example.com/old"}
-		s.Auth.Mode = "otp"
-
-		s.Auth.OTP.Channels = []string{"http"}
+		s.Notifications.Channels = []string{first, second}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rec := putNotificationChannel(t, h, "http", []byte(`{"endpoint":"https://example.com/new"}`))
-	if rec.Code != 200 {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+
+	check := func(method, id, body string, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := mutateChannel(t, h, method, id, body)
+		if rec.Code != wantStatus {
+			t.Fatalf("%s channel: status=%d, want %d; body=%s", method, rec.Code, wantStatus, rec.Body)
+		}
+		return rec
 	}
-	cfg := store.Snapshot()
-	if !slices.Equal(cfg.Auth.OTP.Channels, []string{"http"}) || len(cfg.Notifications.Channels) != 0 {
-		t.Fatal("saving configuration changed channel routing")
+	check(http.MethodPatch, first, `{"enabled":false}`, 200)
+	check(http.MethodPut, first, `{"name":"Renamed","endpoint":"https://example.com/updated","type":"email","enabled":true}`, 200)
+	check(http.MethodPut, first, `{"name":"Invalid"}`, 422)
+	check(http.MethodPatch, first, `{}`, 422)
+	check(http.MethodPut, "unknown", `{}`, 404)
+	disabled := store.Snapshot()
+	if c := disabled.Channels[first]; c.Enabled || c.Type != "http" || c.Name != "Renamed" || c.Endpoint != "https://example.com/updated" {
+		t.Fatalf("unexpected stored channel: %+v", c)
 	}
-	rec = putNotificationChannel(t, h, "unknown", []byte(`{}`))
-	if rec.Code != 422 {
-		t.Fatalf("unknown channel status=%d", rec.Code)
+	if len(disabled.Auth.OTP.Channels) != 2 || len(disabled.Notifications.Channels) != 2 {
+		t.Fatal("disabling a channel changed routing")
 	}
-	rec = putNotificationChannel(t, h, "http", []byte(`{}`))
-	if rec.Code != 422 {
-		t.Fatalf("accepted invalid active channel: %d", rec.Code)
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		rec := check(method, second, `{"enabled":false}`, 422)
+		if !strings.Contains(rec.Body.String(), "otp_channel_required") || !reflect.DeepEqual(store.Snapshot(), disabled) {
+			t.Fatal("last OTP destination was not protected atomically")
+		}
 	}
-	if store.Snapshot().Channels["http"].Endpoint != "https://example.com/new" {
-		t.Fatal("invalid update replaced valid configuration")
+	check(http.MethodPatch, first, `{"enabled":true}`, 200)
+	check(http.MethodDelete, second, "", 200)
+	saved := store.Snapshot()
+	if len(saved.Channels) != 1 || !saved.Channels[first].Enabled ||
+		!slices.Equal(saved.Auth.OTP.Channels, []string{first}) || !slices.Equal(saved.Notifications.Channels, []string{first}) {
+		t.Fatal("deletion did not clean both sets of references")
 	}
+}
+
+func TestEnablingChannelValidatesStoredRecipients(t *testing.T) {
+	store, h := newTestHandler(t)
+	if _, err := store.Update(t.Context(), func(s *appsettings.Settings) error {
+		s.Channels["telegram"] = appsettings.Channel{
+			Type: "telegram", Name: "Telegram", BotToken: "fixture-token",
+			Recipients: appsettings.Recipients{"123456", " "},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := mutateChannel(t, h, http.MethodPatch, "telegram", `{"enabled":true}`)
+	if rec.Code != http.StatusUnprocessableEntity || store.Snapshot().Channels["telegram"].Enabled {
+		t.Fatalf("enabled a channel with invalid stored recipients: status=%d, body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestConcurrentChannelDisableKeepsOTPDestination(t *testing.T) {
+	store, h := newTestHandler(t)
+	first := createTestChannel(t, h, "First")
+	second := createTestChannel(t, h, "Second")
+	if _, err := store.Update(t.Context(), func(s *appsettings.Settings) error {
+		s.Auth.Mode = "otp"
+		s.Auth.OTP.Channels = []string{first, second}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := make(chan int, 2)
+	var wg sync.WaitGroup
+	for _, id := range []string{first, second} {
+		wg.Go(func() {
+			status <- mutateChannel(t, h, http.MethodPatch, id, `{"enabled":false}`).Code
+		})
+	}
+	wg.Wait()
+	got := []int{<-status, <-status}
+	slices.Sort(got)
+	if !slices.Equal(got, []int{200, 422}) {
+		t.Fatalf("disable statuses = %v, want 200 and 422", got)
+	}
+}
+
+func createTestChannel(t *testing.T, h *testHandlers, name string) string {
+	t.Helper()
+	body := fmt.Sprintf(`{"type":"http","name":%q,"endpoint":"https://example.com/notify"}`, name)
+	rec := mutateChannel(t, h, http.MethodPost, "", body)
+	id, ok := strings.CutPrefix(rec.Header().Get("Location"), "/api/v1/settings/channels/")
+	if rec.Code != 201 || !ok || id == "" {
+		t.Fatalf("create status=%d, location=%q, body=%s", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	return id
 }
 
 func TestUpdateProxyPersistsSettingsWhenReloadFails(t *testing.T) {
@@ -855,23 +914,22 @@ func putProxy(t *testing.T, h *testHandlers, body []byte) *httptest.ResponseReco
 	return rec
 }
 
-func putNotificationChannel(t *testing.T, h *testHandlers, channel string, body []byte) *httptest.ResponseRecorder {
+func mutateChannel(t *testing.T, h *testHandlers, method, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
-
 	e := echo.New()
 	e.Validator = newTestValidator(t)
-	req := httptest.NewRequest(
-		http.MethodPut,
-		"/api/v1/settings/channels/"+channel,
-		strings.NewReader(string(body)),
-	)
+	e.POST("/api/v1/settings/channels", h.CreateNotificationChannel)
+	e.PUT("/api/v1/settings/channels/:id", h.UpdateNotificationChannel)
+	e.PATCH("/api/v1/settings/channels/:id", h.SetNotificationChannelEnabled)
+	e.DELETE("/api/v1/settings/channels/:id", h.DeleteNotificationChannel)
+	path := "/api/v1/settings/channels"
+	if id != "" {
+		path += "/" + id
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-	c.SetPathValues(echo.PathValues{{Name: "channel", Value: channel}})
-	if err := h.UpdateNotificationChannel(c); err != nil {
-		t.Fatalf("UpdateNotificationChannel() error = %v", err)
-	}
+	e.ServeHTTP(rec, req)
 	return rec
 }
 

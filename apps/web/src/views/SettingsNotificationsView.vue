@@ -10,21 +10,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { useSettingsContext } from '@/composables/useSettingsContext'
 
 const { t } = useI18n()
-const {
-  channels,
-  channelSchemas,
-  expandedChannels,
-  isReady,
-  isSaving,
-  isSavingNotifications,
-  savingNotificationChannels,
-  saveChannel,
-  setChannelValue,
-  values,
-  configuredChannelSchemas,
-  saveNotifications,
-  toggleChannelDetails,
-} = useSettingsContext()
+const { isReady, isSaving, isSavingNotifications, values, channelOptions, saveNotifications } =
+  useSettingsContext()
 </script>
 
 <template>
@@ -42,12 +29,14 @@ const {
       <span class="sr-only">{{ t('settings.loading') }}</span>
     </div>
 
+    <SettingsNotificationSection v-if="isReady" />
+
     <Card
       v-if="isReady && values"
       class="gap-4 border-0 py-4 shadow-sm"
     >
       <CardHeader class="px-4">
-        <h2 class="text-sm font-semibold">{{ t('settings.notificationRouting') }}</h2>
+        <h2 class="text-sm font-semibold">{{ t('settings.businessNotifications') }}</h2>
         <CardDescription class="text-xs leading-5">
           {{ t('settings.notificationRoutingDescription') }}
         </CardDescription>
@@ -56,7 +45,7 @@ const {
         <SettingsChannelPicker
           id="settings-notifications-channels"
           v-model="values.notifications.channels"
-          :channels="configuredChannelSchemas"
+          :channels="channelOptions"
           :disabled="isSaving"
         />
         <div class="flex justify-end border-t pt-4">
@@ -70,16 +59,5 @@ const {
         </div>
       </CardContent>
     </Card>
-    <SettingsNotificationSection
-      v-if="isReady"
-      :channels="channels"
-      :disabled="isSaving"
-      :expanded-channels="expandedChannels"
-      :saving-channels="savingNotificationChannels"
-      :schemas="channelSchemas"
-      @toggle-details="toggleChannelDetails"
-      @update-field="setChannelValue"
-      @save-channel="saveChannel"
-    />
   </div>
 </template>

@@ -287,6 +287,10 @@ const en = {
     invalid_auth_policy: 'Check the authentication settings.',
     invalid_browser_request: 'The browser sign-in request is invalid.',
     invalid_login_request: 'The sign-in request is invalid.',
+    otp_channel_required:
+      'Keep at least one enabled channel selected for login codes. Select another channel or change the login method first.',
+    notification_channel_not_found: 'This notification channel no longer exists.',
+    update_notification_invalid: 'Check the channel name and configuration fields.',
     invalid_notification_settings: 'Check the selected notification channels.',
     invalid_refresh_request: 'The session refresh request is invalid. Sign in again.',
     invalid_session: 'Your session has expired. Sign in again.',
@@ -428,7 +432,8 @@ const en = {
     authNone: 'None',
     authAccess: 'Cloudflare Access',
     noConfiguredChannels: 'Configure and save a delivery channel first.',
-    notificationRouting: 'Notification Channels',
+    notificationRouting: 'Channels',
+    businessNotifications: 'Notifications',
     notificationRoutingDescription:
       'Select where to deliver SMS and call notifications. OTP delivery is selected separately.',
 
@@ -475,6 +480,17 @@ const en = {
       'OIDC testing requires HTTPS. Open this Sigmo through its HTTPS URL and try again.',
     authTestFailed: 'The authentication test failed. Check the configuration and try again.',
     saveSuccess: 'Settings saved.',
+    addChannel: 'Add channel',
+    editChannel: 'Edit channel',
+    deleteChannel: 'Delete channel',
+    deleteChannelDescription:
+      'Delete “{name}”? This also removes it from notifications and login codes.',
+    chooseChannelType: 'Choose a channel type',
+    channelType: 'Channel type',
+    channelName: 'Channel name',
+    channelsEmpty: 'Add a channel to send notifications or login codes.',
+    channelDisabled: 'Disabled',
+    channelEnableAction: 'Enable {name}',
     notificationSaveSuccess: 'Notification channel saved.',
     updates: {
       title: 'Updates',

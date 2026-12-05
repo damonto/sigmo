@@ -1,31 +1,32 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, type Ref } from 'vue'
 
-import type {
-  SettingsChannel,
-  SettingsChannelSchema,
-  SettingsResponse,
-  SettingsValues,
-} from '@/types/settings'
+import type { SettingsChannelOption, SettingsDraft, SettingsResponse } from '@/types/settings'
 
 export type SettingsRootSection = 'proxy'
 
 export const useSettingsForm = (
   settings: Ref<SettingsResponse | null>,
-  values: Ref<SettingsValues | null>,
+  values: Ref<SettingsDraft | null>,
 ) => {
-  const expandedChannels = ref<Record<string, boolean>>({})
-
   const schema = computed(() => settings.value?.schema)
   const authFields = computed(() => schema.value?.auth ?? [])
   const proxyFields = computed(() => schema.value?.proxy ?? [])
   const channelSchemas = computed(() => schema.value?.channels ?? [])
-  const configuredChannelSchemas = computed(() =>
-    channelSchemas.value.filter((channel) => Boolean(settings.value?.values.channels[channel.key])),
+  const channels = computed(() => settings.value?.values.channels ?? {})
+  const channelOptions = computed<SettingsChannelOption[]>(() =>
+    Object.entries(channels.value)
+      .map(([id, channel]) => ({
+        id,
+        name: channel.name,
+        typeLabel:
+          channelSchemas.value.find((schema) => schema.key === channel.type)?.label ?? channel.type,
+        enabled: channel.enabled,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
   )
   const isReady = computed(() => values.value !== null && schema.value !== undefined)
   const authValues = computed(() => values.value?.auth ?? null)
   const proxyValues = computed(() => values.value?.proxy ?? null)
-  const channels = computed(() => values.value?.channels ?? {})
 
   const rootRecord = (section: SettingsRootSection) => {
     if (!values.value) return null
@@ -84,64 +85,16 @@ export const useSettingsForm = (
     }
   }
 
-  const setChannelValue = (channel: string, key: string, value: unknown) => {
-    if (!values.value?.channels[channel]) return
-    const record = values.value.channels[channel] as Record<string, unknown>
-    record[key] = value
-  }
-
-  const defaultChannel = (schema: SettingsChannelSchema): SettingsChannel => {
-    const channel: Record<string, unknown> = {}
-    for (const field of schema.fields) {
-      if (field.control === 'switch') channel[field.key] = false
-      if (field.control === 'number') channel[field.key] = 0
-      if (field.control === 'list') channel[field.key] = []
-      if (field.control === 'keyValue') channel[field.key] = {}
-      if (field.control === 'select') channel[field.key] = field.options?.[0]?.value ?? ''
-    }
-    return channel as SettingsChannel
-  }
-
-  const initializeMissingChannels = () => {
-    if (!values.value) return
-    for (const channel of channelSchemas.value) {
-      values.value.channels[channel.key] ??= defaultChannel(channel)
-    }
-  }
-
-  const initializeExpandedChannels = () => {
-    initializeMissingChannels()
-    const firstConfigured = configuredChannelSchemas.value[0]?.key
-    expandedChannels.value = Object.fromEntries(
-      channelSchemas.value.map((channel) => [channel.key, channel.key === firstConfigured]),
-    )
-  }
-
-  const isChannelExpanded = (channel: string) => {
-    return expandedChannels.value[channel] === true
-  }
-
-  const toggleChannelDetails = (channel: string) => {
-    expandedChannels.value = {
-      ...expandedChannels.value,
-      [channel]: !isChannelExpanded(channel),
-    }
-  }
-
   return {
     authFields,
     authValues,
     channels,
     channelSchemas,
-    configuredChannelSchemas,
-    expandedChannels,
-    initializeExpandedChannels,
+    channelOptions,
     isReady,
     proxyFields,
     proxyValues,
     setAuthValue,
-    setChannelValue,
     setRootValue,
-    toggleChannelDetails,
   }
 }

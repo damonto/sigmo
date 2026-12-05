@@ -47,7 +47,7 @@ struct SettingsAccessView<Content: View>: View {
 struct SettingsFieldRow: View {
     let field: SettingsField
     @Binding var value: SettingValue
-    var channels: [NotificationSchema] = []
+    var channels: [NotificationChannelOption] = []
     var stacked = false
 
     private var text: Binding<String> {
@@ -123,11 +123,22 @@ struct SettingsFieldRow: View {
                 Text(settingsText(field.label)).font(.headline)
                 if channels.isEmpty { Text("settings.noConfiguredChannels").foregroundStyle(.secondary) }
                 ForEach(channels) { channel in
-                    Toggle(settingsText(channel.label), isOn: Binding(get: { value.strings.contains(channel.key) }, set: { enabled in
-                        var names = value.strings.filter { $0 != channel.key }
-                        if enabled { names.append(channel.key) }
-                        value = .list(names.sorted())
-                    })).accessibilityIdentifier("provider-\(channel.key)")
+                    Toggle(isOn: Binding(get: { value.strings.contains(channel.id) }, set: { enabled in
+                        var ids = value.strings.filter { $0 != channel.id }
+                        if enabled { ids.append(channel.id) }
+                        value = .list(ids.sorted())
+                    })) {
+                        VStack(alignment: .leading) {
+                            Text(channel.name)
+                            if channel.enabled {
+                                Text(settingsText(channel.typeLabel))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("\(settingsText(channel.typeLabel)) · \(settingsText("settings.channelDisabled"))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.accessibilityIdentifier("provider-\(channel.id)")
                 }
             case .list:
                 SettingsRecipientsField(field: field, value: $value)

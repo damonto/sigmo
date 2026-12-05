@@ -62,7 +62,7 @@ func (h *AuthHandler) TestAuth(c *echo.Context) error {
 	if err := httpapi.BindJSON(c, &req, "test_auth_invalid_request"); err != nil {
 		return err
 	}
-	providers := normalizeNames(trimNames(req.Channels))
+	providers := normalizeNames(trimStringSlice(req.Channels))
 	candidate := appsettings.Default().Clone()
 	candidate.Auth.Mode = "otp"
 	candidate.Auth.OTP.Channels = providers
@@ -72,14 +72,13 @@ func (h *AuthHandler) TestAuth(c *echo.Context) error {
 			candidate.Channels[provider] = channel
 		}
 	}
-	if err := validateSettings(candidate); err != nil {
+	if err := candidate.Validate(); err != nil {
 		return httpapi.UnprocessableEntity(c, "test_auth_invalid", err)
 	}
 
 	notifier, err := notify.ForChannels(&candidate, providers)
 	if err != nil {
-		slog.Error("create authentication test notifier", "error", err, "providers", providers)
-		return httpapi.UnprocessableEntity(c, "test_auth_failed", errAuthTestFailed)
+		return httpapi.UnprocessableEntity(c, "test_auth_invalid", err)
 	}
 	lang := cmp.Or(httpapi.RequestLocale(c), h.store.Locale())
 	if err := notifier.SendOTP(c.Request().Context(), lang, notifyevent.OTPEvent{Code: "000000"}); err != nil {

@@ -1,11 +1,18 @@
 import { computed, inject, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
 import { useAuthTest } from '@/composables/useAuthTest'
 import { useSettings } from '@/composables/useSettings'
 import { useSettingsForm } from '@/composables/useSettingsForm'
+import type {
+  CreateSettingsChannel,
+  SettingsChannelInput,
+  SettingsResponse,
+} from '@/types/settings'
 import { isApiError } from '@/lib/apiProblem'
+import { invalidateSession } from '@/lib/authSession'
 
 const settingsContextKey = Symbol('settings-context')
 
@@ -40,6 +47,7 @@ const authTestFailureKey = (reason: string | undefined) => {
 
 const createSettingsContext = () => {
   const { t } = useI18n()
+  const router = useRouter()
   const {
     settings,
     values,
@@ -48,11 +56,14 @@ const createSettingsContext = () => {
     isSavingAuth,
     isSavingProxy,
     isSavingNotifications,
-    savingNotificationChannels,
+    isSavingChannel,
     fetchSettings,
     saveAuth: saveAuthSettings,
     saveProxy: saveProxySettings,
-    saveNotificationChannel,
+    createNotificationChannel,
+    updateNotificationChannel,
+    setNotificationChannelEnabled,
+    deleteNotificationChannel,
     saveNotifications: saveNotificationSettings,
   } = useSettings()
   const form = useSettingsForm(settings, values)
@@ -60,11 +71,6 @@ const createSettingsContext = () => {
     computed(() => values.value?.auth ?? null),
     isSaving,
   )
-
-  const load = async () => {
-    await fetchSettings()
-    form.initializeExpandedChannels()
-  }
 
   const saveAuth = async () => {
     if (isTestingAuth.value) return false
@@ -106,12 +112,26 @@ const createSettingsContext = () => {
     return true
   }
 
-  const saveChannel = async (channel: string) => {
-    const response = await saveNotificationChannel(channel)
-    if (!response) return false
+  const changeChannel = async (operation: Promise<SettingsResponse | null>) => {
+    try {
+      if (!(await operation)) return false
+      toast.success(t('settings.notificationSaveSuccess'))
+      return true
+    } catch {
+      // The shared API client already displays the localized error.
+      return false
+    }
+  }
 
-    toast.success(t('settings.notificationSaveSuccess'))
-    return true
+  const removeChannel = async (id: string) => {
+    const auth = settings.value?.values.auth
+    const saved = await changeChannel(deleteNotificationChannel(id))
+    if (saved && (auth?.mode === 'otp' || auth?.mode === 'oidc') && auth.otpChannels.includes(id)) {
+      // Removing an OTP selection changes the server's authentication policy ID.
+      invalidateSession()
+      void router.replace({ name: 'auth' })
+    }
+    return saved
   }
 
   const saveNotifications = async () => {
@@ -131,12 +151,18 @@ const createSettingsContext = () => {
     isSavingAuth,
     isSavingProxy,
     isSavingNotifications,
-    savingNotificationChannels,
+    isSavingChannel,
     ...form,
-    load,
+    load: fetchSettings,
     saveAuth,
     saveProxy,
-    saveChannel,
+    createChannel: (payload: CreateSettingsChannel) =>
+      changeChannel(createNotificationChannel(payload)),
+    updateChannel: (id: string, payload: SettingsChannelInput) =>
+      changeChannel(updateNotificationChannel(id, payload)),
+    setChannelEnabled: (id: string, enabled: boolean) =>
+      changeChannel(setNotificationChannelEnabled(id, enabled)),
+    deleteChannel: removeChannel,
     saveNotifications,
     testAuth,
   }

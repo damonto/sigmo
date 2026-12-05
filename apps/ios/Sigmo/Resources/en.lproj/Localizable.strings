@@ -1241,8 +1241,9 @@
 "settings.authOTP" = "OTP";
 "settings.authOIDC" = "OIDC";
 "settings.noConfiguredChannels" = "Configure and save a delivery channel first.";
-"settings.businessChannels" = "Notification Channels";
+"settings.businessChannels" = "Channels";
 "settings.businessChannelsDescription" = "SMS and call notifications use these channels. OTP delivery is selected separately.";
+"settings.noEnabledNotificationChannels" = "Enable a channel to use it for notifications.";
 "settings.native.configured" = "Configured";
 "settings.native.notConfigured" = "Not configured";
 "settings.schema.auth.mode" = "Authentication mode";
@@ -1500,3 +1501,18 @@
 "connection.imsProgress.current" = "In progress";
 "connection.imsProgress.completed" = "Completed";
 "connection.imsProgress.failed" = "Failed";
+
+"settings.businessChannelRouting" = "Notifications";
+"settings.addChannel" = "Add channel";
+"settings.editChannel" = "Edit channel";
+"settings.deleteChannel" = "Delete channel";
+"settings.deleteChannelDescription" = "Delete “%@”? This also removes it from notifications and login codes.";
+"settings.chooseChannelType" = "Choose a channel type";
+"settings.channelType" = "Channel type";
+"settings.channelName" = "Channel name";
+"settings.channelsEmpty" = "Add a channel to send notifications or login codes.";
+"settings.channelDisabled" = "Disabled";
+"settings.channelEnableAction" = "Enable %@";
+"apiError.otp_channel_required" = "Keep at least one enabled channel selected for login codes. Select another channel or change the login method first.";
+"apiError.notification_channel_not_found" = "This notification channel no longer exists.";
+"apiError.update_notification_invalid" = "Check the channel name and configuration fields.";

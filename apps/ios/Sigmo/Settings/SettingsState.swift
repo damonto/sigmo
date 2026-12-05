@@ -6,9 +6,8 @@ final class SettingsState {
     let session: BackendSession
     private(set) var snapshot: SettingsResponse?
     var auth: SettingsFields = [:]
-    var notifications: SettingsFields = [:]
     var proxy: SettingsFields = [:]
-    var channels: [String: SettingsFields] = [:]
+    var channels: [String: SettingsFields] { snapshot?.values.channels ?? [:] }
     private(set) var failure: BackendFailure?
     private(set) var message: String?
     private(set) var busy = false
@@ -23,25 +22,40 @@ final class SettingsState {
         snapshot?.schema.channels.filter { $0.key.lowercased() != "webpush" } ?? []
     }
 
-    var configuredChannels: [NotificationSchema] {
-        channelSchemas.filter { snapshot?.values.channels?[$0.key] != nil }
+    var configuredChannels: [NotificationChannelOption] {
+        channels.map { id, fields in
+            let type = fields["type"]?.text ?? ""
+            return NotificationChannelOption(
+                id: id, type: type,
+                typeLabel: channelSchemas.first { $0.key == type }?.label ?? type,
+                name: fields["name"]?.text ?? id, enabled: fields["enabled"]?.bool == true
+            )
+        }.sorted {
+            let order = $0.name.localizedCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    var hasEnabledOTPChannel: Bool {
+        let selected = auth["otpChannels"]?.strings ?? []
+        return selected.contains { channels[$0]?["enabled"]?.bool == true }
+    }
+
+    var notificationDestinations: Set<String> {
+        Set(snapshot?.values.notifications["channels"]?.strings ?? [])
     }
 
     subscript(section: SettingsSection) -> SettingsFields {
         get {
             switch section {
             case .authentication: auth
-            case .notifications: notifications
             case .proxy: proxy
-            case .notification(let channel): channels[channel] ?? [:]
             }
         }
         set {
             switch section {
             case .authentication: auth = newValue
-            case .notifications: notifications = newValue
             case .proxy: proxy = newValue
-            case .notification(let channel): channels[channel] = newValue
             }
             message = nil
         }
@@ -50,15 +64,12 @@ final class SettingsState {
     func fields(for section: SettingsSection) -> [SettingsField] {
         switch section {
         case .authentication: (snapshot?.schema.auth ?? []).filter { authFieldVisible($0.key) }
-        case .notifications: [SettingsField(key: "channels", label: "settings.businessChannels", description: "settings.businessChannelsDescription", control: .channelList, required: false, secret: false, placeholder: nil, min: nil, max: nil, options: nil)]
         case .proxy: snapshot?.schema.proxy ?? []
-        case .notification(let channel): channelSchemas.first { $0.key == channel }?.fields ?? []
         }
     }
 
     func load(force: Bool = false) async {
         guard !busy, !Task.isCancelled, snapshot == nil || force else { return }
-        let previous = snapshot
         let current = revision
         busy = true
         failure = nil
@@ -68,26 +79,39 @@ final class SettingsState {
                 try await api.settings(token: token)
             }
             try check(current)
-            // Refresh clean sections from the server while retaining explicit
-            // edits in other forms sharing this state.
-            if previous == nil || auth == previous?.values.auth { auth = response.values.auth }
-            if previous == nil || notifications == previous?.values.notifications { notifications = response.values.notifications }
-            if previous == nil || proxy == previous?.values.proxy { proxy = response.values.proxy }
-            var nextChannels = response.values.channels ?? [:]
-            if let previous {
-                for (key, draft) in channels where draft != (previous.values.channels?[key] ?? [:]) {
-                    nextChannels[key] = draft
-                }
-            }
-            snapshot = response
-            channels = nextChannels
-            for channel in channelSchemas where channels[channel.key] == nil {
-                channels[channel.key] = [:]
-            }
+            acceptSettings(response)
             failure = nil
         } catch {
             report(error, revision: current)
         }
+    }
+
+    private func acceptSettings(_ response: SettingsResponse, savedSection: SettingsSection? = nil) {
+        let saved = response.values
+        let previous = snapshot?.values
+        let channels = saved.channels ?? [:]
+        // Keep explicit edits, and drop references to channels deleted on the server.
+        if savedSection == .authentication || previous == nil || auth == previous?.auth {
+            auth = saved.auth
+        } else {
+            auth["otpChannels"] = reconcileSelection(
+                auth["otpChannels"], previous: previous?.auth["otpChannels"],
+                saved: saved.auth["otpChannels"], channels: channels
+            )
+        }
+        if savedSection == .proxy || previous == nil || proxy == previous?.proxy {
+            proxy = saved.proxy
+        }
+        snapshot = response
+    }
+
+    private func reconcileSelection(
+        _ draft: SettingValue?, previous: SettingValue?, saved: SettingValue?,
+        channels: [String: SettingsFields]
+    ) -> SettingValue? {
+        if draft == previous { return saved }
+        guard let draft else { return nil }
+        return .list(draft.strings.filter { channels[$0] != nil })
     }
 
     func clear() {
@@ -95,16 +119,14 @@ final class SettingsState {
         busy = false
         snapshot = nil
         auth = [:]
-        notifications = [:]
         proxy = [:]
-        channels = [:]
         failure = nil
         message = nil
     }
 
     func validation(for section: SettingsSection) -> String? {
         let values = self[section]
-        if section == .authentication, values["mode"]?.text == "otp", values["otpChannels"]?.strings.isEmpty != false {
+        if section == .authentication, values["mode"]?.text == "otp", !hasEnabledOTPChannel {
             return settingsText("settings.native.authProviderRequired")
         }
         return validation(fields: fields(for: section), values: values)
@@ -118,11 +140,11 @@ final class SettingsState {
         return mode == "otp" && ["sessionMaxDays", "otpChannels"].contains(key)
     }
 
-    func validation(fields: [SettingsField], values: SettingsFields, enabled: Bool = true) -> String? {
+    func validation(fields: [SettingsField], values: SettingsFields) -> String? {
         for field in fields {
             let value = values[field.key] ?? .null
             if field.control == .number {
-                if value.text.isEmpty && (!enabled || field.required != true) { continue }
+                if value.text.isEmpty && field.required != true { continue }
                 guard let number = Int(value.text), field.min.map({ number >= $0 }) ?? true,
                       field.max.map({ number <= $0 }) ?? true else {
                     return String(
@@ -131,7 +153,7 @@ final class SettingsState {
                     )
                 }
             }
-            guard enabled, field.required == true else { continue }
+            guard field.required == true else { continue }
             let empty: Bool
             switch field.control {
             case .list, .channelList:
@@ -167,22 +189,77 @@ final class SettingsState {
                 try await api.saveSettings(section, fields: request, token: token)
             }
             try check(current)
-            snapshot = saved
-            switch section {
-            case .authentication:
-                auth = saved.values.auth
+            acceptSettings(saved, savedSection: section)
+            if section == .authentication {
                 await session.refreshAfterSettingsChange()
-            case .notifications:
-                notifications = saved.values.notifications
-            case .proxy:
-                proxy = saved.values.proxy
-            case .notification(let channel):
-                channels[channel] = saved.values.channels?[channel] ?? [:]
-
             }
             try check(current)
         } catch {
             report(error, revision: current)
+        }
+    }
+
+    func saveChannel(id: String?, type: String, name: String, fields: SettingsFields) async -> Bool {
+        guard let schema = channelSchemas.first(where: { $0.key == type }) else { return false }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, validation(fields: schema.fields, values: fields) == nil else { return false }
+        var body = Self.payload(fields, fields: schema.fields)
+        body["name"] = .text(name)
+        if id == nil { body["type"] = .text(type) }
+        let payload = body
+        return await updateDeliverySettings { api, token in
+            try await api.saveNotificationChannel(id: id, fields: payload, token: token)
+        }
+    }
+
+    func setChannelEnabled(_ id: String, enabled: Bool) async {
+        _ = await updateDeliverySettings { api, token in
+            try await api.setNotificationChannelEnabled(id, enabled: enabled, token: token)
+        }
+    }
+
+    func deleteChannel(_ id: String) async {
+        _ = await updateDeliverySettings { api, token in
+            try await api.deleteNotificationChannel(id, token: token)
+        }
+    }
+
+    func setNotificationDestination(_ id: String, selected: Bool) async {
+        guard channels[id]?["enabled"]?.bool == true else { return }
+        var destinations = notificationDestinations
+        guard destinations.contains(id) != selected else { return }
+        // Disabled channels are hidden from the picker, but keep their routing when paused.
+        if selected { destinations.insert(id) } else { destinations.remove(id) }
+        let request = destinations.sorted()
+        _ = await updateDeliverySettings { api, token in
+            try await api.updateNotificationDestinations(request, token: token)
+        }
+    }
+
+    func clearFailure() {
+        failure = nil
+    }
+
+    private func updateDeliverySettings(
+        _ request: @escaping @Sendable (BackendAPI, String?) async throws -> SettingsResponse
+    ) async -> Bool {
+        guard !busy, !Task.isCancelled, let previous = snapshot else { return false }
+        let current = revision
+        busy = true
+        failure = nil
+        defer { if current == revision { busy = false } }
+        do {
+            let saved = try await session.protectedRequest(request)
+            try check(current)
+            acceptSettings(saved)
+            if previous.values.auth != saved.values.auth {
+                await session.refreshAfterSettingsChange()
+            }
+            try check(current)
+            return true
+        } catch {
+            report(error, revision: current)
+            return false
         }
     }
 
@@ -191,7 +268,7 @@ final class SettingsState {
         let providers = auth["otpChannels"]?.strings ?? []
         guard !busy, !Task.isCancelled, snapshot != nil,
               ["otp", "oidc", "cloudflare_access"].contains(mode),
-              mode != "otp" || !providers.isEmpty else { return }
+              mode != "otp" || hasEnabledOTPChannel else { return }
         let current = revision
         busy = true
         failure = nil

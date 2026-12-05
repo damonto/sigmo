@@ -70,8 +70,8 @@ final class SettingsTests: XCTestCase {
         for value in ["0", "181", "2.5"] { state.auth["sessionMaxDays"] = .text(value); XCTAssertNotNil(state.validation(for: .authentication)) }
         state.auth["sessionMaxDays"] = .text("180"); XCTAssertNil(state.validation(for: .authentication))
         let emailFields = state.channelSchemas.first { $0.key == "email" }!.fields
-        XCTAssertNil(state.validation(fields: emailFields, values: ["enabled": .toggle(false)], enabled: false))
-        let defaults = SettingsState.payload(["enabled": .toggle(false)], fields: emailFields)
+        XCTAssertNotNil(state.validation(fields: emailFields, values: [:]))
+        let defaults = SettingsState.payload([:], fields: emailFields)
         XCTAssertEqual(defaults["tlsPolicy"], .text("mandatory"))
         XCTAssertEqual(defaults["ssl"], .toggle(false))
     }
@@ -122,7 +122,6 @@ final class SettingsTests: XCTestCase {
         let state = SettingsState(session: session)
         await state.load()
         state.auth["sessionMaxDays"] = .text("45")
-        state.channels["telegram"]?["botToken"] = .text("draft-token")
         await server.setProxyPort(9090)
 
         await state.load(force: true)
@@ -130,7 +129,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(state.proxy["httpPort"], .number(9090))
         XCTAssertEqual(state.snapshot?.values.proxy["httpPort"], .number(9090))
         XCTAssertEqual(state.auth["sessionMaxDays"], .text("45"))
-        XCTAssertEqual(state.channels["telegram"]?["botToken"], .text("draft-token"))
         let requests = await server.allRequests()
         XCTAssertEqual(requests.filter { $0.url?.path.hasSuffix("/settings") == true }.count, 2)
 
@@ -151,14 +149,74 @@ final class SettingsTests: XCTestCase {
         state.auth["mode"] = .text("otp")
         await state.testAuth()
         XCTAssertEqual(state.snapshot?.values.auth["sessionMaxDays"], .number(30))
-        state.notifications["channels"] = .list([])
-        await state.save(.notifications)
+        await state.setNotificationDestination("telegram", selected: false)
         XCTAssertEqual(state.auth["otpChannels"], .list(["telegram"]))
-        XCTAssertEqual(state.configuredChannels.map(\.key), ["telegram"])
+        XCTAssertEqual(state.configuredChannels.map(\.id), ["telegram"])
         XCTAssertEqual(state.snapshot?.values.notifications["channels"], .list([]))
         let requests = await server.allRequests()
         XCTAssertEqual(requests.filter { $0.url?.path.hasSuffix("/settings/auth-tests") == true }.count, 1)
         XCTAssertFalse(requests.contains { $0.url?.path.hasSuffix("/settings/auth") == true })
+    }
+
+    func testNotificationChannelInstancesAndRouting() async throws {
+        let server = try SettingsTestServer()
+        let session = try settingsSession(server)
+        await session.refresh(force: true)
+        let state = SettingsState(session: session)
+        await state.load()
+        let fields: SettingsFields = ["botToken": .text("second-bot"), "recipients": .list(["7654321"])]
+        let added = await state.saveChannel(id: nil, type: "telegram", name: "Second bot", fields: fields)
+        XCTAssertTrue(added)
+        let id = try XCTUnwrap(state.configuredChannels.first { $0.name == "Second bot" }?.id)
+        XCTAssertNotEqual(id, "telegram")
+        XCTAssertEqual(state.auth["otpChannels"], .list(["telegram"]))
+        XCTAssertEqual(state.notificationDestinations, ["telegram"])
+
+        await state.setNotificationDestination(id, selected: true)
+        await state.setChannelEnabled(id, enabled: false)
+        XCTAssertEqual(state.channels[id]?["enabled"], .toggle(false))
+        XCTAssertEqual(state.channels["telegram"]?["enabled"], .toggle(true))
+        await state.setNotificationDestination("telegram", selected: false)
+        XCTAssertEqual(state.notificationDestinations, [id])
+
+        await server.setError("/settings/notifications", status: 500)
+        await state.setNotificationDestination("telegram", selected: true)
+        XCTAssertEqual(state.notificationDestinations, [id])
+        XCTAssertNotNil(state.failure)
+        await server.setError("/settings/notifications", status: nil)
+        await state.setNotificationDestination("telegram", selected: true)
+
+        await state.setChannelEnabled(id, enabled: true)
+        XCTAssertEqual(state.notificationDestinations, ["telegram", id])
+        state.auth["sessionMaxDays"] = .text("45")
+        await state.deleteChannel(id)
+        XCTAssertNil(state.channels[id])
+        XCTAssertEqual(state.notificationDestinations, ["telegram"])
+        XCTAssertEqual(state.auth["sessionMaxDays"], .text("45"))
+    }
+
+    func testChannelWriteReconcilesRemoteDeletionAndKeepsDrafts() async throws {
+        let server = try SettingsTestServer()
+        let session = try settingsSession(server)
+        await session.refresh(force: true)
+        let state = SettingsState(session: session)
+        await state.load()
+        let added = await state.saveChannel(
+            id: nil, type: "http", name: "Webhook",
+            fields: ["endpoint": .text("https://notify.example.test")]
+        )
+        XCTAssertTrue(added)
+        let id = try XCTUnwrap(state.configuredChannels.first { $0.type == "http" }?.id)
+        await state.setNotificationDestination(id, selected: true)
+        state.auth["sessionMaxDays"] = .text("45")
+        try await server.deleteChannel("telegram")
+
+        await state.setChannelEnabled(id, enabled: false)
+
+        XCTAssertNil(state.channels["telegram"])
+        XCTAssertEqual(state.auth["otpChannels"], .list([]))
+        XCTAssertEqual(state.auth["sessionMaxDays"], .text("45"))
+        XCTAssertEqual(state.notificationDestinations, [id])
     }
 
     func testOIDCTestUsesBrowserWithoutSavingSettings() async throws {
@@ -213,8 +271,7 @@ final class SettingsTests: XCTestCase {
         await session.refresh(force: true)
         let state = SettingsState(session: session)
         await state.load()
-        state.notifications["channels"] = .list([])
-        await state.save(.notifications)
+        await state.setNotificationDestination("telegram", selected: false)
         state.auth["mode"] = .text("otp")
         await state.save(.authentication)
         XCTAssertEqual(session.authentication, .required)

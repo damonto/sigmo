@@ -9,6 +9,27 @@ extension BackendAPI {
         try await decode(["settings"] + section.path, method: "PUT", body: JSONEncoder().encode(fields), token: token)
     }
 
+    func saveNotificationChannel(id: String?, fields: SettingsFields, token: String?) async throws -> SettingsResponse {
+        let collection = ["settings", "channels"]
+        let path = id.map { collection + [$0] } ?? collection
+        return try await decode(path, method: id == nil ? "POST" : "PUT",
+                                body: JSONEncoder().encode(fields), token: token)
+    }
+
+    func setNotificationChannelEnabled(_ id: String, enabled: Bool, token: String?) async throws -> SettingsResponse {
+        try await decode(["settings", "channels", id], method: "PATCH",
+                         body: JSONEncoder().encode(["enabled": enabled]), token: token)
+    }
+
+    func deleteNotificationChannel(_ id: String, token: String?) async throws -> SettingsResponse {
+        try await decode(["settings", "channels", id], method: "DELETE", token: token)
+    }
+
+    func updateNotificationDestinations(_ channels: [String], token: String?) async throws -> SettingsResponse {
+        try await decode(["settings", "notifications"], method: "PUT",
+                         body: JSONEncoder().encode(["channels": channels]), token: token)
+    }
+
     func testAuthentication(_ providers: [String], token: String?) async throws {
         _ = try await request(["settings", "auth-tests"], method: "POST",
                               body: JSONEncoder().encode(["channels": providers]), token: token)

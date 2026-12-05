@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/damonto/sigmo/internal/pkg/locale"
@@ -64,27 +63,35 @@ func New(currentSettings *settings.Settings) (*Notifier, error) {
 	return ForChannels(currentSettings, currentSettings.Notifications.Channels)
 }
 
-// ForChannels constructs only the explicitly selected delivery channels.
+// ForChannels constructs the enabled senders for the selected channel IDs.
 func ForChannels(currentSettings *settings.Settings, targets []string) (*Notifier, error) {
-	channels := make(map[string]Sender, len(currentSettings.Channels))
-	for _, name := range targets {
-		channel, ok := currentSettings.Channels[name]
+	channels := make(map[string]Sender, len(targets))
+	for _, id := range targets {
+		channel, ok := currentSettings.Channels[id]
 		if !ok {
-			return nil, fmt.Errorf("channel %q is not configured", name)
+			return nil, fmt.Errorf("channel %q is not configured", id)
 		}
-		channelName := strings.ToLower(name)
-		sender, err := createSender(channelName, channel)
+		if !channel.Enabled {
+			continue
+		}
+		sender, err := createSender(channel)
 		if err != nil {
-			return nil, fmt.Errorf("creating %s channel: %w", name, err)
+			return nil, fmt.Errorf("create channel %q (%s): %w", id, channel.Type, err)
 		}
-		channels[channelName] = sender
+		channels[id] = sender
 	}
 
 	return &Notifier{channels: channels}, nil
 }
 
-func createSender(name string, channel settings.Channel) (Sender, error) {
-	switch name {
+// ValidateChannel checks a configuration without sending a message.
+func ValidateChannel(channel settings.Channel) error {
+	_, err := createSender(channel)
+	return err
+}
+
+func createSender(channel settings.Channel) (Sender, error) {
+	switch channel.Type {
 	case "telegram":
 		return notifytelegram.New(&channel)
 	case "http":
@@ -102,26 +109,25 @@ func createSender(name string, channel settings.Channel) (Sender, error) {
 	case "wecom":
 		return notifywecom.New(&channel)
 	default:
-		return nil, fmt.Errorf("unsupported channel type: %s", name)
+		return nil, fmt.Errorf("unsupported channel type: %s", channel.Type)
 	}
 }
 
 // Send sends an event, written in lang, to the specified channels.
-// If no channels are specified, the message will be sent to all configured channels.
+// If no channel IDs are specified, the message goes to all senders in the notifier.
 func (n *Notifier) Send(ctx context.Context, lang locale.Tag, event notifyevent.Event, channels ...string) error {
 	var targets []string
 	if len(channels) == 0 {
 		for name := range n.channels {
-			targets = append(targets, strings.ToLower(name))
+			targets = append(targets, name)
 		}
 	} else {
-		for _, name := range channels {
-			channelName := strings.ToLower(name)
-			if _, exists := n.channels[channelName]; !exists {
-				slog.Warn("channel not found", "channel", channelName)
+		for _, id := range channels {
+			if _, exists := n.channels[id]; !exists {
+				slog.Warn("channel not found", "channel", id)
 				continue
 			}
-			targets = append(targets, channelName)
+			targets = append(targets, id)
 		}
 	}
 	if len(targets) == 0 {
