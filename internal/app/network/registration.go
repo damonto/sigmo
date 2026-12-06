@@ -32,9 +32,8 @@ var (
 )
 
 const (
-	networkRegistrationKey     = "network.registration"
-	networkRegistrationPrefix  = "profile:"
-	networkRegistrationModemID = "modem:"
+	networkRegistrationKey    = "network.registration"
+	networkRegistrationPrefix = "profile:"
 )
 
 var networkRegistrationRestoreRetryInterval = 5 * time.Second
@@ -94,7 +93,7 @@ func readSelection(ctx context.Context, registrar networkRegistrar, modem *mmode
 
 // Registration reports the selection the modem currently applies.
 func (n *network) Registration(ctx context.Context, modem *mmodem.Modem) (*RegistrationResponse, error) {
-	saved, err := loadRegistrationPreference(ctx, n.store, modem)
+	saved, err := loadRegistrationPreference(ctx, n.store, registrationProfileID(modem))
 	if err != nil {
 		return nil, fmt.Errorf("load network registration: %w", err)
 	}
@@ -120,65 +119,54 @@ func (n *network) Registration(ctx context.Context, modem *mmodem.Modem) (*Regis
 }
 
 func (n *network) SetRegistration(ctx context.Context, modem *mmodem.Modem, req SetRegistrationRequest) error {
+	pref := networkRegistrationPreference{Mode: req.Mode}
 	switch req.Mode {
 	case RegistrationModeAutomatic:
-		return n.registerAutomatically(ctx, modem)
 	case RegistrationModeManual:
-		return n.registerManually(ctx, modem, req.OperatorCode)
+		pref.OperatorCode = strings.TrimSpace(req.OperatorCode)
+		if pref.OperatorCode == "" {
+			return errOperatorCodeRequired
+		}
 	default:
 		return errRegistrationModeInvalid
 	}
-}
 
-func (n *network) registerManually(ctx context.Context, modem *mmodem.Modem, operatorCode string) error {
-	operatorCode = strings.TrimSpace(operatorCode)
-	if operatorCode == "" {
-		return errOperatorCodeRequired
+	target := modem.SIMIdentity()
+	if target.ICCID == "" {
+		return mmodem.ErrProfileIDMissing
 	}
-	if err := n.registrar.Register(ctx, modem, operatorCode); err != nil {
-		return fmt.Errorf("register network %s: %w", operatorCode, err)
+	release, err := modem.ReserveSIMSlot(ctx)
+	if err != nil {
+		return fmt.Errorf("reserve SIM slot for network registration: %w", err)
 	}
-	n.InvalidateScan(modem)
-	if err := n.saveRegistration(ctx, modem, networkRegistrationPreference{
-		Mode:         RegistrationModeManual,
-		OperatorCode: operatorCode,
-	}); err != nil {
-		return fmt.Errorf("save network registration: %w", err)
+	defer release()
+	if !modem.MatchesSIMActivation(target) {
+		return mmodem.ErrSIMChanged
 	}
-	return nil
-}
 
-// registerAutomatically hands selection back to the modem and records that
-// choice so a restart or profile switch does not resurrect the old operator.
-func (n *network) registerAutomatically(ctx context.Context, modem *mmodem.Modem) error {
-	if err := n.registrar.RegisterAutomatically(ctx, modem); err != nil {
+	if pref.manual() {
+		if err := n.registrar.Register(ctx, modem, pref.OperatorCode); err != nil {
+			return fmt.Errorf("register network %s: %w", pref.OperatorCode, err)
+		}
+	} else if err := n.registrar.RegisterAutomatically(ctx, modem); err != nil {
 		return fmt.Errorf("register network automatically: %w", err)
 	}
 	n.InvalidateScan(modem)
-	if err := n.saveRegistration(ctx, modem, networkRegistrationPreference{Mode: RegistrationModeAutomatic}); err != nil {
+	if !modem.MatchesSIMActivation(target) {
+		return mmodem.ErrSIMChanged
+	}
+	if err := n.store.Put(ctx, networkRegistrationPrefix+target.ICCID, networkRegistrationKey, pref); err != nil {
 		return fmt.Errorf("save network registration: %w", err)
 	}
 	return nil
 }
 
-func (n *network) saveRegistration(ctx context.Context, modem *mmodem.Modem, pref networkRegistrationPreference) error {
-	scope := registrationScope(modem)
-	if scope == "" {
-		return nil
-	}
-	return n.store.Put(ctx, scope, networkRegistrationKey, pref)
-}
-
-func loadRegistrationPreference(ctx context.Context, store *storage.Store, modem *mmodem.Modem) (networkRegistrationPreference, error) {
-	return loadRegistrationScope(ctx, store, registrationScope(modem))
-}
-
-func loadRegistrationScope(ctx context.Context, store *storage.Store, scope string) (networkRegistrationPreference, error) {
-	if scope == "" {
+func loadRegistrationPreference(ctx context.Context, store *storage.Store, profileID string) (networkRegistrationPreference, error) {
+	if profileID == "" {
 		return networkRegistrationPreference{}, nil
 	}
 	var pref networkRegistrationPreference
-	err := store.Get(ctx, scope, networkRegistrationKey, &pref)
+	err := store.Get(ctx, networkRegistrationPrefix+profileID, networkRegistrationKey, &pref)
 	if errors.Is(err, storage.ErrNotFound) {
 		return networkRegistrationPreference{}, nil
 	}
@@ -291,7 +279,7 @@ func (r *registrationRestorer) restoreModem(ctx context.Context, modem *mmodem.M
 	if profileID == "" {
 		return nil
 	}
-	pref, err := loadRegistrationScope(ctx, r.store, networkRegistrationPrefix+profileID)
+	pref, err := loadRegistrationPreference(ctx, r.store, profileID)
 	if err != nil {
 		return err
 	}
@@ -361,26 +349,11 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func registrationScope(modem *mmodem.Modem) string {
-	if sim := modem.Snapshot().SIM; sim != nil {
-		if profileID := strings.TrimSpace(sim.Identifier); profileID != "" {
-			return networkRegistrationPrefix + profileID
-		}
-	}
-	if modemID := strings.TrimSpace(modem.EquipmentIdentifier); modemID != "" {
-		return networkRegistrationModemID + modemID
-	}
-	return ""
-}
-
 func registrationProfileID(modem *mmodem.Modem) string {
 	select {
 	case <-modem.Done():
 		return ""
 	default:
 	}
-	if sim := modem.Snapshot().SIM; sim != nil {
-		return strings.TrimSpace(sim.Identifier)
-	}
-	return ""
+	return modem.SIMIdentity().ICCID
 }

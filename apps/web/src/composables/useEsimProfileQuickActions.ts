@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 
 import { useModemInternet } from '@/composables/useModemInternet'
 import { useModemMsisdn } from '@/composables/useModemMsisdn'
@@ -46,6 +46,7 @@ export const useEsimProfileQuickActions = ({
     handleInternetDisconnect,
   } = useModemInternet({
     modemId,
+    simId: computed(() => modem.value?.sim?.identifier),
     enabled: shouldLoadInternetConnection,
     onSuccess,
   })
@@ -109,6 +110,7 @@ export const useEsimProfileQuickActions = ({
     isInternetQuickActionRunning.value = true
     try {
       if (nextValue) {
+        await nextTick()
         await handleInternetConnect()
         return
       }

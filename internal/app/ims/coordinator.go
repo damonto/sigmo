@@ -276,10 +276,10 @@ func (c *coordinator) releaseManagedVoLTEOnShutdown(ctx context.Context, modems 
 }
 
 func (c *coordinator) WiFiCallingSettings(ctx context.Context, modem *mmodem.Modem) (WiFiCallingSettings, error) {
-	profileID := ""
-	if sim := modem.Snapshot().SIM; sim != nil {
-		profileID = sim.Identifier
-	}
+	return c.wifiCallingSettingsForProfile(ctx, modem, modem.SIMIdentity().ICCID)
+}
+
+func (c *coordinator) wifiCallingSettingsForProfile(ctx context.Context, modem *mmodem.Modem, profileID string) (WiFiCallingSettings, error) {
 	if profileID == "" {
 		return WiFiCallingSettings{}, nil
 	}
@@ -291,7 +291,11 @@ func (c *coordinator) WiFiCallingSettings(ctx context.Context, modem *mmodem.Mod
 }
 
 func (c *coordinator) VoLTESettings(ctx context.Context, modem *mmodem.Modem) (VoLTESettings, error) {
-	settings, err := c.volteStore().Get(ctx, modem.EquipmentIdentifier)
+	return c.voLTESettingsForProfile(ctx, modem, modem.SIMIdentity().ICCID)
+}
+
+func (c *coordinator) voLTESettingsForProfile(ctx context.Context, modem *mmodem.Modem, profileID string) (VoLTESettings, error) {
+	settings, err := c.volteStore().Get(ctx, profileID)
 	if err != nil {
 		return VoLTESettings{}, err
 	}
@@ -327,18 +331,18 @@ func (c *coordinator) UpdateVoLTESettings(ctx context.Context, modem *mmodem.Mod
 	default:
 		return ErrUnavailable
 	}
-	current, err := c.VoLTESettings(ctx, modem)
+	profileID := modem.SIMIdentity().ICCID
+	if profileID == "" {
+		return mmodem.ErrProfileIDMissing
+	}
+	current, err := c.voLTESettingsForProfile(ctx, modem, profileID)
 	if err != nil {
 		return err
 	}
 	if !settings.Enabled && !current.Enabled {
-		return c.updateDisabledVoLTEDataPath(ctx, modem, current, settings)
+		return c.updateDisabledVoLTEDataPath(ctx, modem, profileID, current, settings)
 	}
 	if settings.Enabled {
-		profileID, err := modem.ProfileID(ctx)
-		if err != nil {
-			return err
-		}
 		recoveryCtx, cancelRecovery := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancelRecovery()
 		switching := current.Enabled && current.DataPath != settings.DataPath
@@ -366,7 +370,7 @@ func (c *coordinator) UpdateVoLTESettings(ctx context.Context, modem *mmodem.Mod
 			}
 			return errors.Join(err, cleanupErr, rollbackCurrent())
 		}
-		if err := c.volteStore().Put(ctx, modem.EquipmentIdentifier, settings); err != nil {
+		if err := c.volteStore().Put(ctx, profileID, settings); err != nil {
 			var cleanupErr error
 			if configuredNewPath {
 				cleanupErr = c.restoreVoLTEDataPath(recoveryCtx, modem, settings.DataPath)
@@ -389,16 +393,16 @@ func (c *coordinator) UpdateVoLTESettings(ctx context.Context, modem *mmodem.Mod
 	// VoLTE is disabled, always release the previously active special path;
 	// the next saved DataPath must not change Internet routing by itself.
 	result = errors.Join(result, c.restoreVoLTEDataPath(cleanupCtx, modem, current.DataPath))
-	result = errors.Join(result, c.volteStore().Put(cleanupCtx, modem.EquipmentIdentifier, settings))
+	result = errors.Join(result, c.volteStore().Put(cleanupCtx, profileID, settings))
 	return result
 }
 
 func (c *coordinator) UpdateWiFiCallingSettings(ctx context.Context, modem *mmodem.Modem, settings WiFiCallingSettings) error {
-	profileID, err := modem.ProfileID(ctx)
-	if err != nil {
-		return err
+	profileID := modem.SIMIdentity().ICCID
+	if profileID == "" {
+		return mmodem.ErrProfileIDMissing
 	}
-	settings, err = ResolveWiFiCallingSettings(modem, settings)
+	settings, err := ResolveWiFiCallingSettings(modem, settings)
 	if err != nil {
 		return err
 	}
@@ -426,7 +430,7 @@ func (c *coordinator) UpdateWiFiCallingSettings(ctx context.Context, modem *mmod
 	return nil
 }
 
-func (c *coordinator) updateDisabledVoLTEDataPath(ctx context.Context, modem *mmodem.Modem, current, next VoLTESettings) error {
+func (c *coordinator) updateDisabledVoLTEDataPath(ctx context.Context, modem *mmodem.Modem, profileID string, current, next VoLTESettings) error {
 	// A disabled setting may retain Qualcomm 410 as the preferred path for a
 	// future enable, but that preference must not affect the current Internet
 	// bearer. This cleanup also handles state left by older builds.
@@ -435,7 +439,7 @@ func (c *coordinator) updateDisabledVoLTEDataPath(ctx context.Context, modem *mm
 			return err
 		}
 	}
-	return c.volteStore().Put(ctx, modem.EquipmentIdentifier, next)
+	return c.volteStore().Put(ctx, profileID, next)
 }
 
 func (c *coordinator) configureVoLTEDataPath(ctx context.Context, modem *mmodem.Modem, dataPath DataPath) error {
@@ -497,17 +501,21 @@ func (c *coordinator) restoreLegacyInternet(ctx context.Context, modem *mmodem.M
 	if c.internet == nil || modem == nil {
 		return nil
 	}
-	prefs, ok, err := c.volteStore().SuspendedInternet(ctx, modem.EquipmentIdentifier)
+	target := modem.SIMIdentity()
+	if target.ICCID == "" {
+		return nil
+	}
+	prefs, ok, err := c.volteStore().SuspendedInternet(ctx, target.ICCID)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return nil
 	}
-	if err := restoreInternet(ctx, modem, c.internet, prefs); err != nil {
+	if err := restoreInternet(ctx, modem, target, c.internet, prefs); err != nil {
 		return fmt.Errorf("restore modem %s Internet after legacy BAM-DMUX VoLTE: %w", modem.EquipmentIdentifier, err)
 	}
-	return c.volteStore().DeleteSuspendedInternet(ctx, modem.EquipmentIdentifier)
+	return c.volteStore().DeleteSuspendedInternet(ctx, target.ICCID)
 }
 
 func (c *coordinator) ReconnectWiFiCalling(ctx context.Context, modem *mmodem.Modem) error {

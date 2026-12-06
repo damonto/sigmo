@@ -44,7 +44,7 @@ func (c *Connectivity) AutomationAccessStatus(ctx context.Context, modem *mmodem
 		enabled = settings.Enabled
 	} else {
 		// A modem without a supported VoLTE port can still have a saved setting.
-		settings, err := route.volteStore().Get(ctx, modem.EquipmentIdentifier)
+		settings, err := route.volteStore().Get(ctx, modem.SIMIdentity().ICCID)
 		if err != nil {
 			return false, false, err
 		}

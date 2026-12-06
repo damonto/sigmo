@@ -81,7 +81,7 @@ func TestAirplaneModeVoLTELifecyclePreservesSetting(t *testing.T) {
 			})
 			settingsStore := newVoLTESettingsStore(store)
 			settings := VoLTESettings{Enabled: tt.enabled, DataPath: DataPathQMAP}
-			if err := settingsStore.Put(ctx, "modem-1", settings); err != nil {
+			if err := settingsStore.Put(ctx, "profile-1", settings); err != nil {
 				t.Fatalf("Put() error = %v", err)
 			}
 			done := make(chan struct{})
@@ -115,7 +115,7 @@ func TestAirplaneModeVoLTELifecyclePreservesSetting(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("ChangeAirplaneMode(enable) error = %v", err)
 			}
-			got, err := settingsStore.Get(ctx, modem.EquipmentIdentifier)
+			got, err := settingsStore.Get(ctx, modem.SIMIdentity().ICCID)
 			if err != nil {
 				t.Fatalf("Get() error = %v", err)
 			}
@@ -175,7 +175,7 @@ func TestAirplaneModeVoLTERollbackUsesAppliedState(t *testing.T) {
 				}
 			})
 			settingsStore := newVoLTESettingsStore(store)
-			if err := settingsStore.Put(ctx, "modem-1", VoLTESettings{Enabled: true, DataPath: DataPathQMAP}); err != nil {
+			if err := settingsStore.Put(ctx, "profile-1", VoLTESettings{Enabled: true, DataPath: DataPathQMAP}); err != nil {
 				t.Fatalf("Put() error = %v", err)
 			}
 			done := make(chan struct{})
@@ -222,7 +222,7 @@ func TestAirplaneModeVoLTERestoreUsesReloadedQMIModem(t *testing.T) {
 		}
 	})
 	settingsStore := newVoLTESettingsStore(store)
-	if err := settingsStore.Put(ctx, "modem-1", VoLTESettings{Enabled: true, DataPath: DataPathQMAP}); err != nil {
+	if err := settingsStore.Put(ctx, "profile-1", VoLTESettings{Enabled: true, DataPath: DataPathQMAP}); err != nil {
 		t.Fatalf("Put() error = %v", err)
 	}
 	coordinator := &coordinator{
@@ -337,7 +337,7 @@ func TestReplaceVoLTESettingsRejectsAirplaneMode(t *testing.T) {
 	})
 	settingsStore := newVoLTESettingsStore(store)
 	want := VoLTESettings{Enabled: true, DataPath: DataPathQMAP}
-	if err := settingsStore.Put(ctx, "modem-1", want); err != nil {
+	if err := settingsStore.Put(ctx, "profile-1", want); err != nil {
 		t.Fatalf("Put() error = %v", err)
 	}
 	opened := false
@@ -360,7 +360,7 @@ func TestReplaceVoLTESettingsRejectsAirplaneMode(t *testing.T) {
 	if opened {
 		t.Fatal("ReplaceVoLTESettings() touched IMS hardware in airplane mode")
 	}
-	got, err := settingsStore.Get(ctx, modem.EquipmentIdentifier)
+	got, err := settingsStore.Get(ctx, modem.SIMIdentity().ICCID)
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}

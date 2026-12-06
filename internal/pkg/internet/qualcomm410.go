@@ -28,17 +28,20 @@ type qualcomm410State struct {
 	selected             bool
 	lease                qualcomm410DataFormatLease
 	reconnectPending     bool
+	reconnectProfileID   string
 	reconnectPreferences Preferences
 	reloadPending        bool
 }
 
-func (s *qualcomm410State) scheduleReconnect(prefs Preferences) {
+func (s *qualcomm410State) scheduleReconnect(profileID string, prefs Preferences) {
 	s.reconnectPending = true
+	s.reconnectProfileID = profileID
 	s.reconnectPreferences = prefs
 }
 
 func (s *qualcomm410State) clearReconnect() {
 	s.reconnectPending = false
+	s.reconnectProfileID = ""
 	s.reconnectPreferences = Preferences{}
 }
 
@@ -93,7 +96,7 @@ func defaultQualcomm410Ops() qualcomm410Ops {
 			return connector.cleanupStaleConnectionState(ctx, modemID, mmodem.Qualcomm410InternetInterface)
 		},
 		reconnectBearer: func(ctx context.Context, connector *Connector, access internetModem, prefs Preferences) error {
-			_, err := connector.connect(ctx, access, prefs, connectRestore)
+			_, err := connector.connect(ctx, access, prefs, connectPersistent)
 			return err
 		},
 		disconnectBearer: func(ctx context.Context, connector *Connector, access internetModem) error {
@@ -204,11 +207,15 @@ func (c *Connector) SetQualcomm410Enabled(ctx context.Context, modem *mmodem.Mod
 		return err
 	}
 	state := c.qualcomm410StateFor(modemID)
+	access := modemAccess{modem: modem}
+	if state.reconnectPending && state.reconnectProfileID != access.profileID() {
+		state.clearReconnect()
+		c.setQualcomm410State(modemID, state)
+	}
 	if !enabled && !state.selected && state.lease == nil && !state.reconnectPending {
 		return nil
 	}
 
-	access := modemAccess{modem: modem}
 	if enabled {
 		if err := c.qualcomm410OperationSet().validateLayout(modem); err != nil {
 			return fmt.Errorf("validate Qualcomm 410 layout: %w", err)
@@ -245,7 +252,7 @@ func (c *Connector) InvalidateQualcomm410(modemID string) error {
 		return nil
 	}
 	if tracked, ok := c.connection(modemID); ok && !state.reconnectPending {
-		state.scheduleReconnect(tracked.prefs)
+		state.scheduleReconnect(tracked.profileID, tracked.prefs)
 	}
 	state.reloadPending = true
 	var err error
@@ -306,7 +313,7 @@ func (c *Connector) enableQualcomm410Locked(ctx context.Context, access internet
 			c.setQualcomm410State(access.id(), state)
 			return nil
 		}
-		state.scheduleReconnect(c.qmapMigrationPreferences(ctx, access, current.bearer))
+		state.scheduleReconnect(access.profileID(), c.qmapMigrationPreferences(ctx, access, current.bearer))
 		if err := c.qualcomm410OperationSet().disconnectBearer(ctx, c, access); err != nil {
 			return fmt.Errorf("disconnect Internet bearer before acquiring Qualcomm 410 WDA lease: %w", err)
 		}
@@ -373,7 +380,7 @@ func (c *Connector) ensureQualcomm410BearerLocked(ctx context.Context, access in
 		return fmt.Errorf("disconnect Internet bearer before enabling Qualcomm 410: %w", err)
 	}
 	state := c.qualcomm410StateFor(access.id())
-	state.scheduleReconnect(prefs)
+	state.scheduleReconnect(access.profileID(), prefs)
 	c.setQualcomm410State(access.id(), state)
 	if err := c.retryQualcomm410ReconnectLocked(ctx, access, state); err != nil {
 		return fmt.Errorf("reconnect Internet bearer for Qualcomm 410: %w", err)
@@ -415,7 +422,7 @@ func (c *Connector) disableQualcomm410Locked(ctx context.Context, access interne
 	}
 	next := qualcomm410State{}
 	if reconnect {
-		next.scheduleReconnect(prefs)
+		next.scheduleReconnect(access.profileID(), prefs)
 	}
 	c.setQualcomm410State(access.id(), next)
 	if !reconnect {
@@ -471,8 +478,8 @@ func (c *Connector) prepareQualcomm410AfterReloadLocked(ctx context.Context, acc
 
 	unlockRoutes := c.lockRoutes()
 	if tracked, ok := c.connection(access.id()); ok {
-		if !state.reconnectPending {
-			state.scheduleReconnect(tracked.prefs)
+		if !state.reconnectPending && tracked.profileID == access.profileID() {
+			state.scheduleReconnect(tracked.profileID, tracked.prefs)
 			c.setQualcomm410State(access.id(), state)
 		}
 		cleanupErr := c.cleanupTracked(ctx, access.id(), tracked)
@@ -495,7 +502,7 @@ func (c *Connector) prepareQualcomm410AfterReloadLocked(ctx context.Context, acc
 
 	if current.connected {
 		state = c.qualcomm410StateFor(access.id())
-		state.scheduleReconnect(c.qmapMigrationPreferences(ctx, access, current.bearer))
+		state.scheduleReconnect(access.profileID(), c.qmapMigrationPreferences(ctx, access, current.bearer))
 		c.setQualcomm410State(access.id(), state)
 		if err := current.bearer.Disconnect(ctx); err != nil {
 			return state, fmt.Errorf("disconnect invalidated Qualcomm 410 Internet bearer: %w", err)

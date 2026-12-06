@@ -25,8 +25,8 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				t.Helper()
 
 				prefs := Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true, AlwaysOn: true}
-				if err := c.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-					t.Fatalf("syncAlwaysOnState() error = %v", err)
+				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
 				c.preferences[modemID] = prefs
 			},
@@ -34,13 +34,13 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 			wantPrefs: Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true, AlwaysOn: true},
 		},
 		{
-			name: "manual clear deletes state and keeps disabled preferences",
+			name: "manual clear saves preferences with always on disabled",
 			run: func(t *testing.T, c *Connector) {
 				t.Helper()
 
 				prefs := Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true, AlwaysOn: true}
-				if err := c.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-					t.Fatalf("syncAlwaysOnState() error = %v", err)
+				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
 				modem := fakeInternetModem{modemID: modemID, iccidValue: profileID}
 				if err := c.clearAlwaysOnState(t.Context(), modem); err != nil {
@@ -50,16 +50,16 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 			wantPrefs: Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true},
 		},
 		{
-			name: "sync disabled deletes state",
+			name: "saving disabled preferences removes the always-on request",
 			run: func(t *testing.T, c *Connector) {
 				t.Helper()
 
 				prefs := Preferences{APN: "internet", AlwaysOn: true}
-				if err := c.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-					t.Fatalf("syncAlwaysOnState() setup error = %v", err)
+				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+					t.Fatalf("saveInternetPreferences() setup error = %v", err)
 				}
-				if err := c.syncAlwaysOnState(t.Context(), profileID, Preferences{APN: "internet"}); err != nil {
-					t.Fatalf("syncAlwaysOnState() error = %v", err)
+				if err := c.saveInternetPreferences(t.Context(), profileID, Preferences{APN: "internet"}); err != nil {
+					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
 				c.preferences[modemID] = Preferences{APN: "internet"}
 			},
@@ -84,6 +84,18 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 			}
 			if ok != tt.wantState {
 				t.Fatalf("loadAlwaysOnStateForProfile() ok = %t, want %t", ok, tt.wantState)
+			}
+			restarted, err := NewConnector(ConnectorConfig{State: c.state})
+			if err != nil {
+				t.Fatalf("restart connector: %v", err)
+			}
+			active := fakeInternetModem{modemID: modemID, iccidValue: profileID}
+			if got := restarted.savedPreference(t.Context(), active); got != tt.wantPrefs {
+				t.Fatalf("preferences after restart = %+v, want %+v", got, tt.wantPrefs)
+			}
+			active.iccidValue = "8901000000000000001"
+			if got := restarted.savedPreference(t.Context(), active); got != (Preferences{}) {
+				t.Fatalf("other SIM preferences = %+v, want defaults", got)
 			}
 			if got := c.preference(modemID); got != tt.wantPrefs {
 				t.Fatalf("preference() = %#v, want %#v", got, tt.wantPrefs)
@@ -140,8 +152,8 @@ func TestAlwaysOnStateUsesCurrentProfile(t *testing.T) {
 			}
 			c.setPreference(tt.modem.modemID, Preferences{APN: "runtime"})
 			for profileID, prefs := range tt.states {
-				if err := c.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-					t.Fatalf("syncAlwaysOnState(%s) error = %v", profileID, err)
+				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+					t.Fatalf("saveInternetPreferences(%s) error = %v", profileID, err)
 				}
 			}
 
@@ -177,7 +189,7 @@ func TestAlwaysOnRequiresProfileID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
-			_, err = c.connect(t.Context(), fakeInternetModem{modemID: "modem-1"}, tt.prefs, connectManual)
+			_, err = c.connect(t.Context(), fakeInternetModem{modemID: "modem-1"}, tt.prefs, connectPersistent)
 			if errors.Is(err, ErrProfileIDRequired) != tt.wantProfileErr {
 				t.Fatalf("connect() error = %v, profile error = %t, want %t", err, errors.Is(err, ErrProfileIDRequired), tt.wantProfileErr)
 			}
@@ -208,8 +220,8 @@ func TestDisconnectClearsAlwaysOnButRestoreCleanupKeepsProfileState(t *testing.T
 			}
 			modem := fakeInternetModem{modemID: "modem-1", iccidValue: "8901000000000000000"}
 			prefs := Preferences{APN: "internet", AlwaysOn: true}
-			if err := c.syncAlwaysOnState(t.Context(), modem.iccidValue, prefs); err != nil {
-				t.Fatalf("syncAlwaysOnState() error = %v", err)
+			if err := c.saveInternetPreferences(t.Context(), modem.iccidValue, prefs); err != nil {
+				t.Fatalf("saveInternetPreferences() error = %v", err)
 			}
 
 			if err := c.disconnect(t.Context(), modem, tt.clearAlwaysOn); err != nil {
@@ -227,7 +239,7 @@ func TestDisconnectClearsAlwaysOnButRestoreCleanupKeepsProfileState(t *testing.T
 	}
 }
 
-func TestRestoreAlwaysOnSkipsStaleSnapshotAfterManualClear(t *testing.T) {
+func TestRestoreAlwaysOnRespectsManualClear(t *testing.T) {
 	t.Parallel()
 
 	const modemID = "modem-1"
@@ -238,20 +250,15 @@ func TestRestoreAlwaysOnSkipsStaleSnapshotAfterManualClear(t *testing.T) {
 		t.Fatalf("NewConnector() error = %v", err)
 	}
 	prefs := Preferences{APN: "internet", DefaultRoute: true, AlwaysOn: true}
-	if err := c.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-		t.Fatalf("syncAlwaysOnState() error = %v", err)
+	if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+		t.Fatalf("saveInternetPreferences() error = %v", err)
 	}
-	states, err := c.loadAlwaysOnStates(t.Context())
-	if err != nil {
-		t.Fatalf("loadAlwaysOnStates() error = %v", err)
-	}
-	stale := states[profileID]
 	modem := &mmodem.Modem{EquipmentIdentifier: modemID, SIM: &mmodem.SIM{Identifier: profileID}}
 	if err := c.clearAlwaysOnState(t.Context(), modemAccess{modem: modem}); err != nil {
 		t.Fatalf("clearAlwaysOnState() error = %v", err)
 	}
 
-	if err := c.restoreAlwaysOn(t.Context(), modem, stale); err != nil {
+	if err := c.restoreAlwaysOn(t.Context(), modem); err != nil {
 		t.Fatalf("restoreAlwaysOn() error = %v", err)
 	}
 	_, ok, err := c.loadAlwaysOnStateForProfile(t.Context(), profileID)

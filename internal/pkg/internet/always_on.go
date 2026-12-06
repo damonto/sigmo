@@ -2,15 +2,11 @@ package internet
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
-	"github.com/damonto/sigmo/internal/pkg/storage"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
@@ -40,42 +36,13 @@ func (c *Connector) restoreAlwaysOnModems(ctx context.Context, registry *mmodem.
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	states, err := c.loadAlwaysOnStates(ctx)
-	if err != nil {
-		slog.Warn("load internet always on state", "error", err)
-		return
-	}
-	if len(states) == 0 {
-		return
-	}
-
 	modems, err := registry.Modems(ctx)
 	if err != nil {
 		slog.Warn("list modems for internet always on", "error", err)
 		return
 	}
 	for _, modem := range modems {
-		if modem == nil {
-			continue
-		}
-		airplaneMode, err := c.airplaneModeEnabled(ctx, modem)
-		if err != nil {
-			slog.Warn("read airplane mode preference for internet always on", "imei", modem.EquipmentIdentifier, "error", err)
-			continue
-		}
-		if airplaneMode {
-			continue
-		}
-		access := modemAccess{modem: modem}
-		profileID := access.profileID()
-		if profileID == "" {
-			continue
-		}
-		prefs, ok := states[profileID]
-		if !ok || !prefs.AlwaysOn {
-			continue
-		}
-		c.restoreAlwaysOnModemWithPreferences(ctx, modem, prefs)
+		c.restoreAlwaysOnModem(ctx, modem)
 	}
 }
 
@@ -92,58 +59,42 @@ func (c *Connector) requestAlwaysOnRestore(modem *mmodem.Modem) {
 }
 
 func (c *Connector) restoreAlwaysOnModem(ctx context.Context, modem *mmodem.Modem) {
-	c.restoreAlwaysOnModemWithPreferences(ctx, modem, Preferences{})
-}
-
-func (c *Connector) restoreAlwaysOnModemWithPreferences(ctx context.Context, modem *mmodem.Modem, prefs Preferences) {
-	if modem == nil {
+	if modem == nil || ctx.Err() != nil {
 		return
 	}
 	restoreCtx, cancel := context.WithTimeout(ctx, alwaysOnRestoreTimeout)
 	defer cancel()
-	if err := c.restoreAlwaysOn(restoreCtx, modem, prefs); err != nil {
+	if err := c.restoreAlwaysOn(restoreCtx, modem); err != nil {
 		slog.Warn("restore internet always on connection", "imei", modem.EquipmentIdentifier, "error", err)
 	}
 }
 
-func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem, prefs Preferences) error {
-	if modem == nil {
-		return ErrModemRequired
-	}
+func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) error {
 	access := modemAccess{modem: modem}
-	modemID := access.id()
-	unlock, lockErr := c.acquireModem(ctx, modemID)
-	if lockErr != nil {
-		return lockErr
-	}
-	defer unlock()
-	airplaneMode, err := c.airplaneModeEnabled(ctx, modem)
-	if err != nil {
-		return err
-	}
-	if airplaneMode {
+	lock := c.modemLock(access.id())
+	// A busy modem can wait for the next pass. Read the active card's settings
+	// under the same lock used by manual connect and disconnect.
+	if !lock.TryAcquire(1) {
 		return nil
 	}
-	return c.restoreAlwaysOnLocked(ctx, modem, prefs)
-}
-
-func (c *Connector) restoreAlwaysOnLocked(ctx context.Context, modem *mmodem.Modem, prefs Preferences) error {
-	access := modemAccess{modem: modem}
-	profileID := access.profileID()
-	if profileID == "" {
-		return nil
-	}
-	latest, ok, err := c.loadAlwaysOnStateForProfile(ctx, profileID)
+	defer lock.Release(1)
+	target := modem.SIMIdentity()
+	prefs, ok, err := c.loadAlwaysOnStateForProfile(ctx, target.ICCID)
 	if err != nil {
 		return fmt.Errorf("load always on state: %w", err)
 	}
-	if !ok || !latest.AlwaysOn {
+	if !ok || !modem.MatchesSIMActivation(target) {
 		return nil
 	}
-	prefs = latest
-	prefs.AlwaysOn = true
+	airplaneMode, err := c.airplaneModeEnabled(ctx, modem)
+	if err != nil || airplaneMode {
+		return err
+	}
+	if !modem.MatchesSIMActivation(target) {
+		return nil
+	}
 	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
-		if c.qmapConnectionFor(access.id(), access.generation()) != nil {
+		if c.qmapConnectionFor(access.id(), access.generation(), target.ICCID) != nil {
 			return nil
 		}
 		if _, err := c.connectQMAPLocked(ctx, access.modem, prefs); err != nil {
@@ -156,67 +107,37 @@ func (c *Connector) restoreAlwaysOnLocked(ctx context.Context, modem *mmodem.Mod
 		return err
 	}
 	if current.bearer != nil && current.connected {
-		return c.recoverAlwaysOn(ctx, access, current.bearer, prefs)
+		if !modem.MatchesSIMActivation(target) {
+			return nil
+		}
+		if tracked, ok := c.connection(access.id()); ok &&
+			tracked.modemGeneration == access.generation() && tracked.profileID == target.ICCID &&
+			tracked.bearerPath == current.bearer.Path() && tracked.prefs.AlwaysOn {
+			return nil
+		}
+		return c.recoverAlwaysOn(ctx, access, current.bearer, target.ICCID, prefs)
 	}
 
-	if _, err := c.connect(ctx, access, prefs, connectRestore); err != nil {
+	if !modem.MatchesSIMActivation(target) {
+		return nil
+	}
+	if _, err := c.connect(ctx, access, prefs, connectPersistent); err != nil {
 		return fmt.Errorf("connect always on bearer: %w", err)
 	}
 	return nil
 }
 
-const alwaysOnKVKey = "internet.always_on"
-const profileScopePrefix = "profile:"
-
-func profileScope(profileID string) string {
-	return profileScopePrefix + strings.TrimSpace(profileID)
-}
-
-func (c *Connector) loadAlwaysOnStates(ctx context.Context) (map[string]Preferences, error) {
-	raw, err := c.state.ListRaw(ctx, profileScopePrefix, alwaysOnKVKey)
-	if err != nil {
-		return nil, err
-	}
-	states := make(map[string]Preferences, len(raw))
-	for scope, value := range raw {
-		var prefs Preferences
-		if err := json.Unmarshal([]byte(value), &prefs); err != nil {
-			return nil, fmt.Errorf("decode always on state for %s: %w", scope, err)
-		}
-		if !prefs.AlwaysOn {
-			continue
-		}
-		profileID := strings.TrimPrefix(scope, profileScopePrefix)
-		if strings.TrimSpace(profileID) != "" {
-			states[profileID] = prefs
-		}
-	}
-	return states, nil
-}
-
 func (c *Connector) loadAlwaysOnStateForProfile(ctx context.Context, profileID string) (Preferences, bool, error) {
-	profileID = strings.TrimSpace(profileID)
-	if profileID == "" {
-		return Preferences{}, false, nil
-	}
-	var prefs Preferences
-	err := c.state.Get(ctx, profileScope(profileID), alwaysOnKVKey, &prefs)
-	if errors.Is(err, storage.ErrNotFound) {
-		return Preferences{}, false, nil
-	}
-	if err != nil {
+	prefs, ok, err := c.loadInternetPreferences(ctx, profileID)
+	if !ok || !prefs.AlwaysOn {
 		return Preferences{}, false, err
-	}
-	if !prefs.AlwaysOn {
-		return Preferences{}, false, nil
 	}
 	return prefs, true, nil
 }
 
-func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, bearer *mmodem.Bearer, prefs Preferences) error {
+func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, bearer *mmodem.Bearer, profileID string, prefs Preferences) error {
 	defer c.lockRoutes()()
 	modemID := modem.id()
-	profileID := modem.profileID()
 	tracked, _, ok, err := c.recoverConnectedBearer(ctx, modem, bearer, prefs)
 	if err != nil {
 		return err
@@ -229,7 +150,7 @@ func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, be
 	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.dns, tracked.prefs); err != nil {
 		return err
 	}
-	if err := c.syncAlwaysOnState(ctx, profileID, tracked.prefs); err != nil {
+	if err := c.saveInternetPreferences(ctx, profileID, tracked.prefs); err != nil {
 		return fmt.Errorf("sync always on state: %w", err)
 	}
 	c.setConnectionAndPreference(modemID, tracked, tracked.prefs)

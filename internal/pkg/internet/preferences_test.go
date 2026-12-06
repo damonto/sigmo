@@ -92,6 +92,7 @@ func TestUpdateTrackedPreferencesPersistsAlwaysOn(t *testing.T) {
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := trackedConnection{
 		interfaceName: "wwan0",
+		profileID:     "profile-1",
 		prefs:         Preferences{APN: "internet"},
 	}
 
@@ -127,6 +128,7 @@ func TestUpdateQMAPPreferencesPersistsAlwaysOn(t *testing.T) {
 	connection := &qmapConnection{
 		tracked: trackedConnection{
 			interfaceName: "qmimux0",
+			profileID:     "profile-1",
 			prefs:         Preferences{APN: "internet"},
 		},
 	}
@@ -138,7 +140,7 @@ func TestUpdateQMAPPreferencesPersistsAlwaysOn(t *testing.T) {
 	if !updated.tracked.prefs.AlwaysOn {
 		t.Fatalf("QMAP preferences = %+v, want Always On enabled", updated)
 	}
-	if got := connector.qmapConnectionFor("modem-1", 0); got != updated {
+	if got := connector.qmapConnectionFor("modem-1", 0, "profile-1"); got != updated {
 		t.Fatalf("stored QMAP connection = %p, want %p", got, updated)
 	}
 	if _, ok, err := connector.loadAlwaysOnStateForProfile(t.Context(), "profile-1"); err != nil || !ok {
@@ -213,7 +215,7 @@ func TestUpdateTrackedPreferencesLeavesRoutesUntouchedWhenProxyFails(t *testing.
 		t.Fatal("proxy failure should precede any route change")
 		return nil
 	}
-	_, err := connector.updateTrackedPreferences(t.Context(), fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"},
+	_, err := connector.updateTrackedPreferences(t.Context(), fakeInternetModem{modemID: "modem-1"},
 		dnsTestConnection(route, "10.0.0.53"),
 		ConnectionPreferences{DefaultRoute: true, ProxyEnabled: true},
 	)
@@ -234,8 +236,9 @@ func TestUpdateTrackedPreferencesRestoresAlwaysOnWhenDefaultRouteFails(t *testin
 	connector := newDNSConnector(t, resolver, &routes)
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := dnsTestConnection(route, "10.0.0.53")
+	tracked.profileID = modem.profileID()
 	tracked.prefs.AlwaysOn = true
-	if err := connector.syncAlwaysOnState(ctx, modem.profileID(), tracked.prefs); err != nil {
+	if err := connector.saveInternetPreferences(ctx, modem.profileID(), tracked.prefs); err != nil {
 		t.Fatal(err)
 	}
 	_, err := connector.updateTrackedPreferences(ctx, modem, tracked, ConnectionPreferences{DefaultRoute: true, AlwaysOn: true})

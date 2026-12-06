@@ -108,7 +108,7 @@ func (c *Connector) beginAirplaneModeChangeLocked(ctx context.Context, modem *mm
 
 	c.setAirplaneModeState(modem.EquipmentIdentifier, true)
 	access := modemAccess{modem: modem}
-	if c.qmapConnectionFor(access.id(), access.generation()) != nil {
+	if c.qmapConnectionFor(access.id(), access.generation(), access.profileID()) != nil {
 		return c.disconnectQMAPLocked(ctx, modem)
 	}
 	return c.disconnect(ctx, access, false)

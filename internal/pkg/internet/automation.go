@@ -43,7 +43,7 @@ func (c *Connector) WithAutomationConnection(ctx context.Context, modem *mmodem.
 		return use(current)
 	}
 
-	prefs := c.preferenceWithAlwaysOn(ctx, access)
+	prefs := c.savedPreference(ctx, access)
 	prefs.AlwaysOn = false
 	prefs.DefaultRoute = false
 	prefs.ProxyEnabled = false
@@ -96,7 +96,7 @@ func (c *Connector) RestoreAutomationConnection(ctx context.Context, modem *mmod
 	if current.Status == StatusConnected {
 		return nil
 	}
-	_, err = c.automationConnect(ctx, access, prefs, connectRestore)
+	_, err = c.automationConnect(ctx, access, prefs, connectPersistent)
 	return err
 }
 

@@ -17,7 +17,6 @@ import (
 const (
 	scopePrefix               = "profile:"
 	keyWiFiCallingSettings    = "wifi_calling.settings"
-	modemScopePrefix          = "modem:"
 	keyVoLTESettings          = "volte.settings"
 	keyVoLTESuspendedInternet = "volte.suspended_internet"
 	actionUSSDInitialize      = "initialize"
@@ -242,11 +241,11 @@ func newVoLTESettingsStore(store *storage.Store) *voLTESettingsStore {
 	return &voLTESettingsStore{store: store}
 }
 
-func (s *voLTESettingsStore) Get(ctx context.Context, modemID string) (VoLTESettings, error) {
-	if s == nil || s.store == nil {
+func (s *voLTESettingsStore) Get(ctx context.Context, profileID string) (VoLTESettings, error) {
+	if s == nil || s.store == nil || profileID == "" {
 		return VoLTESettings{DataPath: DataPathQMAP}, nil
 	}
-	scope, err := modemScope(modemID)
+	scope, err := profileScope(profileID)
 	if err != nil {
 		return VoLTESettings{}, err
 	}
@@ -260,11 +259,11 @@ func (s *voLTESettingsStore) Get(ctx context.Context, modemID string) (VoLTESett
 	return settings, nil
 }
 
-func (s *voLTESettingsStore) Put(ctx context.Context, modemID string, settings VoLTESettings) error {
+func (s *voLTESettingsStore) Put(ctx context.Context, profileID string, settings VoLTESettings) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	scope, err := modemScope(modemID)
+	scope, err := profileScope(profileID)
 	if err != nil {
 		return err
 	}
@@ -274,11 +273,11 @@ func (s *voLTESettingsStore) Put(ctx context.Context, modemID string, settings V
 	return nil
 }
 
-func (s *voLTESettingsStore) SuspendedInternet(ctx context.Context, modemID string) (pinternet.Preferences, bool, error) {
+func (s *voLTESettingsStore) SuspendedInternet(ctx context.Context, profileID string) (pinternet.Preferences, bool, error) {
 	if s == nil || s.store == nil {
 		return pinternet.Preferences{}, false, nil
 	}
-	scope, err := modemScope(modemID)
+	scope, err := profileScope(profileID)
 	if err != nil {
 		return pinternet.Preferences{}, false, err
 	}
@@ -292,11 +291,11 @@ func (s *voLTESettingsStore) SuspendedInternet(ctx context.Context, modemID stri
 	return prefs, true, nil
 }
 
-func (s *voLTESettingsStore) PutSuspendedInternet(ctx context.Context, modemID string, prefs pinternet.Preferences) error {
+func (s *voLTESettingsStore) PutSuspendedInternet(ctx context.Context, profileID string, prefs pinternet.Preferences) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	scope, err := modemScope(modemID)
+	scope, err := profileScope(profileID)
 	if err != nil {
 		return err
 	}
@@ -306,11 +305,11 @@ func (s *voLTESettingsStore) PutSuspendedInternet(ctx context.Context, modemID s
 	return nil
 }
 
-func (s *voLTESettingsStore) DeleteSuspendedInternet(ctx context.Context, modemID string) error {
+func (s *voLTESettingsStore) DeleteSuspendedInternet(ctx context.Context, profileID string) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	scope, err := modemScope(modemID)
+	scope, err := profileScope(profileID)
 	if err != nil {
 		return err
 	}
@@ -367,12 +366,4 @@ func profileScope(profileID string) (string, error) {
 		return "", mmodem.ErrProfileIDMissing
 	}
 	return scopePrefix + profileID, nil
-}
-
-func modemScope(modemID string) (string, error) {
-	modemID = strings.TrimSpace(modemID)
-	if modemID == "" {
-		return "", errors.New("modem identifier is required")
-	}
-	return modemScopePrefix + modemID, nil
 }

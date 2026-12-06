@@ -6,15 +6,52 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
 type ConnectionPreferences struct {
 	DefaultRoute bool
 	ProxyEnabled bool
 	AlwaysOn     bool
+}
+
+// Keep the original key so existing per-SIM always-on records remain readable.
+const internetPreferencesKey = "internet.always_on"
+const profileScopePrefix = "profile:"
+
+func profileScope(profileID string) string {
+	return profileScopePrefix + strings.TrimSpace(profileID)
+}
+
+func (c *Connector) loadInternetPreferences(ctx context.Context, profileID string) (Preferences, bool, error) {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		return Preferences{}, false, nil
+	}
+	var prefs Preferences
+	err := c.state.Get(ctx, profileScope(profileID), internetPreferencesKey, &prefs)
+	if errors.Is(err, storage.ErrNotFound) {
+		return Preferences{}, false, nil
+	}
+	if err != nil {
+		return Preferences{}, false, err
+	}
+	return normalizePreferences(prefs), true, nil
+}
+
+func (c *Connector) saveInternetPreferences(ctx context.Context, profileID string, prefs Preferences) error {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		if prefs.AlwaysOn {
+			return ErrProfileIDRequired
+		}
+		return nil
+	}
+	return c.state.Put(ctx, profileScope(profileID), internetPreferencesKey, normalizePreferences(prefs))
 }
 
 func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, next ConnectionPreferences) (*Connection, error) {
@@ -33,7 +70,7 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	}
 
 	unlockRoutes := c.lockRoutes()
-	if connection := c.qmapConnectionFor(modemID, access.generation()); connection != nil {
+	if connection := c.qmapConnectionFor(modemID, access.generation(), access.profileID()); connection != nil {
 		defer unlockRoutes()
 		updated, err := c.updateQMAPPreferences(ctx, access, connection, next)
 		if err != nil {
@@ -71,25 +108,28 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 }
 
 func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internetModem, tracked trackedConnection, next ConnectionPreferences) (_ trackedConnection, resultErr error) {
+	modemID, profileID := modem.id(), tracked.profileID
+	if profileID != modem.profileID() {
+		return tracked, mmodem.ErrSIMChanged
+	}
 	previous := tracked.prefs
 	wanted := previous
 	wanted.DefaultRoute = next.DefaultRoute
 	wanted.ProxyEnabled = next.ProxyEnabled
 	wanted.AlwaysOn = next.AlwaysOn
-	if wanted.AlwaysOn && modem.profileID() == "" {
+	if wanted.AlwaysOn && profileID == "" {
 		return tracked, ErrProfileIDRequired
 	}
 
-	modemID, profileID := modem.id(), modem.profileID()
-	var proxyChanged, alwaysOnChanged bool
+	var proxyChanged, preferencesSaved bool
 	defer func() {
-		if resultErr == nil || !proxyChanged && !alwaysOnChanged {
+		if resultErr == nil || !proxyChanged && !preferencesSaved {
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 		defer cancel()
-		if alwaysOnChanged {
-			resultErr = errors.Join(resultErr, c.syncAlwaysOnState(cleanupCtx, profileID, previous))
+		if preferencesSaved {
+			resultErr = errors.Join(resultErr, c.saveInternetPreferences(cleanupCtx, profileID, previous))
 		}
 		if proxyChanged {
 			resultErr = errors.Join(resultErr, c.applyProxyPreference(cleanupCtx, modemID, tracked.interfaceName, tracked.dns, previous.ProxyEnabled))
@@ -101,11 +141,11 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 		}
 		proxyChanged = true
 	}
-	if previous.AlwaysOn != wanted.AlwaysOn || wanted.AlwaysOn && previous != wanted {
-		if err := c.syncAlwaysOnState(ctx, profileID, wanted); err != nil {
-			return tracked, fmt.Errorf("update always on preference: %w", err)
+	if previous != wanted {
+		if err := c.saveInternetPreferences(ctx, profileID, wanted); err != nil {
+			return tracked, fmt.Errorf("save internet preferences: %w", err)
 		}
-		alwaysOnChanged = true
+		preferencesSaved = true
 	}
 
 	// Apply the host-wide change last so an unrelated preference failure
@@ -275,11 +315,11 @@ func (c *Connector) applyProxyPreference(ctx context.Context, modemID, interface
 	return nil
 }
 
-func (c *Connector) qmapConnectionFor(modemID string, generation uint64) *qmapConnection {
+func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profileID string) *qmapConnection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	connection := c.qmapConnections[modemID]
-	if connection == nil || connection.generation != generation {
+	if connection == nil || connection.generation != generation || connection.tracked.profileID != profileID {
 		return nil
 	}
 	return connection

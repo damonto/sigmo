@@ -700,7 +700,7 @@ func (r *fakeInternetRestorer) Current(context.Context, *mmodem.Modem) (*pintern
 	return r.connection, r.currentErr
 }
 
-func (r *fakeInternetRestorer) Connect(_ context.Context, _ *mmodem.Modem, prefs pinternet.Preferences) (*pinternet.Connection, error) {
+func (r *fakeInternetRestorer) ConnectForSIM(_ context.Context, _ *mmodem.Modem, _ mmodem.SIMIdentity, prefs pinternet.Preferences) (*pinternet.Connection, error) {
 	r.calls = append(r.calls, "connect")
 	r.prefs = prefs
 	if r.cancel != nil {
@@ -771,16 +771,16 @@ func TestSuspendLegacyInternet(t *testing.T) {
 				internet:      tt.internet,
 				volteSettings: newVoLTESettingsStore(store),
 			}
-			modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
+			modem := qmiTestModem("modem-1")
 
-			err = coordinator.suspendLegacyInternet(ctx, modem)
+			err = coordinator.suspendLegacyInternet(ctx, modem, modem.SIMIdentity())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("suspendLegacyInternet() error = %v, want %v", err, tt.wantErr)
 			}
 			if !slices.Equal(tt.internet.calls, tt.wantCalls) {
 				t.Fatalf("Internet calls = %v, want %v", tt.internet.calls, tt.wantCalls)
 			}
-			_, saved, err := coordinator.volteSettings.SuspendedInternet(ctx, modem.EquipmentIdentifier)
+			_, saved, err := coordinator.volteSettings.SuspendedInternet(ctx, modem.SIMIdentity().ICCID)
 			if err != nil {
 				t.Fatalf("SuspendedInternet() error = %v", err)
 			}
@@ -1406,6 +1406,23 @@ func TestStopFailsOpenCallsBeforeRemovingSession(t *testing.T) {
 	}
 	if events[0].Call.ID != "active" || events[0].Call.State != string(imsvoice.CallStateFailed) {
 		t.Fatalf("event = %+v, want failed active call", events[0])
+	}
+}
+
+func TestRetiredVoLTESessionSkipsModemPreparation(t *testing.T) {
+	modem := qmiTestModem("modem-1")
+	target := modem.SIMIdentity()
+	modem.InvalidateSIMActivation()
+	c := &coordinator{
+		access: AccessVoLTE,
+		managedVoLTE: managedVoLTEOps{openDevice: func(*mmodem.Modem) (managedVoLTEDevice, error) {
+			t.Fatal("retired VoLTE session opened the modem")
+			return nil, nil
+		}},
+	}
+	session := &sessionState{modem: modem, id: 1, profileID: target.ICCID, numberTarget: target}
+	if err := c.connectLoop(t.Context(), session); err != nil {
+		t.Fatalf("connectLoop() error = %v", err)
 	}
 }
 

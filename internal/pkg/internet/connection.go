@@ -84,7 +84,7 @@ type Connector struct {
 	qmap               qmapOps
 	qmapConnections    map[string]*qmapConnection
 	qmapEnabled        map[string]bool
-	qmapPendingNormal  map[string]Preferences
+	qmapPendingNormal  map[string]pendingInternet
 	qualcomm410States  map[string]qualcomm410State
 	airplaneModeStates map[string]bool
 	alwaysOnRestore    chan *mmodem.Modem
@@ -174,14 +174,7 @@ func (m modemAccess) profileID() string {
 }
 
 func (m modemAccess) iccid() string {
-	if m.modem == nil {
-		return ""
-	}
-	sim := m.modem.Snapshot().SIM
-	if sim == nil {
-		return ""
-	}
-	return strings.TrimSpace(sim.Identifier)
+	return m.modem.SIMIdentity().ICCID
 }
 
 func (m modemAccess) imsi() string {
@@ -254,7 +247,7 @@ func NewConnector(cfg ConnectorConfig) (*Connector, error) {
 		operations:         make(map[string]*semaphore.Weighted),
 		qmapConnections:    make(map[string]*qmapConnection),
 		qmapEnabled:        make(map[string]bool),
-		qmapPendingNormal:  make(map[string]Preferences),
+		qmapPendingNormal:  make(map[string]pendingInternet),
 		qualcomm410States:  make(map[string]qualcomm410State),
 		airplaneModeStates: make(map[string]bool),
 		alwaysOnRestore:    make(chan *mmodem.Modem, 16),
@@ -360,7 +353,7 @@ func (c *Connector) currentModemLocked(ctx context.Context, access modemAccess) 
 		return nil, err
 	}
 	if airplaneMode {
-		return disconnectedConnection(c.preferenceWithAlwaysOn(ctx, access)), nil
+		return disconnectedConnection(c.savedPreference(ctx, access)), nil
 	}
 	if connection := c.qmapConnection(access.modem); connection != nil {
 		return c.qmapConnectionResponse(access.id(), connection), nil
@@ -381,7 +374,7 @@ func (c *Connector) current(ctx context.Context, modem internetModem) (*Connecti
 func (c *Connector) currentLocked(ctx context.Context, modem internetModem) (*Connection, error) {
 	defer c.lockRoutes()()
 	modemID := modem.id()
-	prefs := c.preferenceWithAlwaysOn(ctx, modem)
+	prefs := c.savedPreference(ctx, modem)
 	var staleInterfaces []string
 	if tracked, ok := c.connection(modemID); ok {
 		if tracked.modemGeneration != modem.generation() || tracked.profileID != modem.profileID() {
@@ -465,7 +458,7 @@ func (c *Connector) recover(ctx context.Context, modem internetModem) error {
 	defer c.lockRoutes()()
 	modemID := modem.id()
 	profileID := modem.profileID()
-	prefs := c.preferenceWithAlwaysOn(ctx, modem)
+	prefs := c.savedPreference(ctx, modem)
 	current, err := currentBearer(ctx, modem)
 	if err != nil {
 		return err
@@ -502,6 +495,12 @@ func (c *Connector) recover(ctx context.Context, modem internetModem) error {
 }
 
 func (c *Connector) Connect(ctx context.Context, modem *mmodem.Modem, prefs Preferences) (*Connection, error) {
+	return c.ConnectForSIM(ctx, modem, modem.SIMIdentity(), prefs)
+}
+
+// ConnectForSIM connects the expected SIM activation. A queued recovery must
+// revalidate its target after acquiring the modem operation lock.
+func (c *Connector) ConnectForSIM(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, prefs Preferences) (*Connection, error) {
 	if modem == nil {
 		return nil, ErrModemRequired
 	}
@@ -516,20 +515,22 @@ func (c *Connector) Connect(ctx context.Context, modem *mmodem.Modem, prefs Pref
 		return nil, err
 	}
 	defer lock.Release(1)
+	if target != modem.SIMIdentity() || target.ICCID != "" && !modem.MatchesSIMActivation(target) {
+		return nil, mmodem.ErrSIMChanged
+	}
 	if err := c.rejectAirplaneMode(ctx, modem); err != nil {
 		return nil, err
 	}
 	if modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(modem.EquipmentIdentifier) {
 		return c.connectQMAPLocked(ctx, modem, prefs)
 	}
-	return c.connect(ctx, access, prefs, connectManual)
+	return c.connect(ctx, access, prefs, connectPersistent)
 }
 
 type connectionMode uint8
 
 const (
-	connectManual connectionMode = iota
-	connectRestore
+	connectPersistent connectionMode = iota
 	connectTemporary
 )
 
@@ -548,8 +549,8 @@ func (c *Connector) connect(ctx context.Context, modem internetModem, prefs Pref
 	if prefs.AlwaysOn && profileID == "" {
 		return nil, ErrProfileIDRequired
 	}
-	prefs = c.connectionPreferences(ctx, modem, prefs)
-	if err := c.disconnect(ctx, modem, mode == connectManual); err != nil {
+	prefs = c.connectionPreferences(ctx, modem, profileID, prefs)
+	if err := c.disconnect(ctx, modem, false); err != nil {
 		return nil, fmt.Errorf("disconnect previous bearer: %w", err)
 	}
 	if c.qualcomm410SelectedFor(modemID) {
@@ -625,9 +626,12 @@ func (c *Connector) connect(ctx context.Context, modem internetModem, prefs Pref
 	if err != nil {
 		return nil, err
 	}
+	if modem.profileID() != profileID {
+		return nil, mmodem.ErrSIMChanged
+	}
 	if mode != connectTemporary {
-		if err := c.syncAlwaysOnState(ctx, profileID, prefs); err != nil {
-			return nil, fmt.Errorf("sync always on state: %w", err)
+		if err := c.saveInternetPreferences(ctx, profileID, prefs); err != nil {
+			return nil, fmt.Errorf("save internet preferences: %w", err)
 		}
 	}
 	if mode == connectTemporary {
@@ -663,7 +667,7 @@ func (c *Connector) Disconnect(ctx context.Context, modem *mmodem.Modem) error {
 	if airplaneMode {
 		return c.clearAlwaysOnState(ctx, access)
 	}
-	if c.qmapConnectionFor(access.id(), access.generation()) != nil {
+	if c.qmapConnectionFor(access.id(), access.generation(), access.profileID()) != nil {
 		return errors.Join(c.clearAlwaysOnState(ctx, access), c.disconnectQMAPLocked(ctx, modem))
 	}
 	return c.disconnect(ctx, access, true)
@@ -736,7 +740,7 @@ func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAl
 		return nil
 	}
 	bearer := current.bearer
-	prefs := recoverPreferences(ctx, bearer, c.preference(modemID))
+	prefs := recoverPreferences(ctx, bearer, c.savedPreference(ctx, modem))
 	interfaceName, interfaceErr := bearer.Interface(ctx)
 	err = c.cleanupConnectedBearer(ctx, modem, bearer, prefs)
 	if err == nil && interfaceErr == nil {
@@ -808,10 +812,8 @@ func (c *Connector) syncDefaultRouteTakeover(ctx context.Context, modemID string
 	}
 	for ownerID := range affected {
 		owner := owners[ownerID]
-		if owner.prefs.AlwaysOn {
-			if err := c.syncAlwaysOnState(ctx, owner.profileID, owner.prefs); err != nil {
-				return fmt.Errorf("sync demoted always-on state for %s: %w", ownerID, err)
-			}
+		if err := c.saveInternetPreferences(ctx, owner.profileID, owner.prefs); err != nil {
+			return fmt.Errorf("save demoted internet preferences for %s: %w", ownerID, err)
 		}
 	}
 
@@ -855,9 +857,7 @@ func (c *Connector) syncDefaultRouteRestore(ctx context.Context, changes []defau
 	for ownerID, owner := range affected {
 		c.setRouteOwnerLocked(ownerID, owner)
 		c.preferences[ownerID] = owner.prefs
-		if owner.prefs.AlwaysOn {
-			result = errors.Join(result, c.syncAlwaysOnState(ctx, owner.profileID, owner.prefs))
-		}
+		result = errors.Join(result, c.saveInternetPreferences(ctx, owner.profileID, owner.prefs))
 	}
 	return result
 }
@@ -1037,9 +1037,11 @@ func (c *Connector) preference(modemID string) Preferences {
 	return Preferences{}
 }
 
-func (c *Connector) preferenceWithAlwaysOn(ctx context.Context, modem internetModem) Preferences {
-	modemID := modem.id()
-	profileID := modem.profileID()
+func (c *Connector) savedPreference(ctx context.Context, modem internetModem) Preferences {
+	return c.preferenceForProfile(ctx, modem.id(), modem.profileID())
+}
+
+func (c *Connector) preferenceForProfile(ctx context.Context, modemID, profileID string) Preferences {
 	c.mu.Lock()
 	prefs := normalizePreferences(c.preferences[modemID])
 	owner, known := c.preferenceProfiles[modemID]
@@ -1050,52 +1052,34 @@ func (c *Connector) preferenceWithAlwaysOn(ctx context.Context, modem internetMo
 	if profileID == "" {
 		return prefs
 	}
-	alwaysOn, ok, err := c.loadAlwaysOnStateForProfile(ctx, profileID)
+	saved, ok, err := c.loadInternetPreferences(ctx, profileID)
 	if err != nil || !ok {
 		return prefs
 	}
-	return alwaysOn
-}
-
-func (c *Connector) syncAlwaysOnState(ctx context.Context, profileID string, prefs Preferences) error {
-	profileID = strings.TrimSpace(profileID)
-	if prefs.AlwaysOn {
-		if profileID == "" {
-			return ErrProfileIDRequired
-		}
-		return c.state.Put(ctx, profileScope(profileID), alwaysOnKVKey, prefs)
-	}
-	if profileID == "" {
-		return nil
-	}
-	return c.state.Delete(ctx, profileScope(profileID), alwaysOnKVKey)
+	return saved
 }
 
 func (c *Connector) clearAlwaysOnState(ctx context.Context, modem internetModem) error {
 	modemID := modem.id()
 	profileID := modem.profileID()
-	prefs := c.preferenceWithAlwaysOn(ctx, modem)
+	prefs := c.preferenceForProfile(ctx, modemID, profileID)
 	prefs.AlwaysOn = false
-	if profileID == "" {
-		c.setAlwaysOnPreferenceInMemory(modemID, prefs)
-		return nil
-	}
-	if err := c.state.Delete(ctx, profileScope(profileID), alwaysOnKVKey); err != nil {
+	if err := c.saveInternetPreferences(ctx, profileID, prefs); err != nil {
 		return fmt.Errorf("clear always on state: %w", err)
 	}
-	c.setAlwaysOnPreferenceInMemory(modemID, prefs)
+	c.setAlwaysOnPreferenceInMemory(modemID, profileID, prefs)
 	return nil
 }
 
-func (c *Connector) setAlwaysOnPreferenceInMemory(modemID string, prefs Preferences) {
+func (c *Connector) setAlwaysOnPreferenceInMemory(modemID, profileID string, prefs Preferences) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if tracked, ok := c.connections[modemID]; ok {
+	if tracked, ok := c.connections[modemID]; ok && tracked.profileID == profileID {
 		tracked.prefs.AlwaysOn = false
 		c.connections[modemID] = tracked
 	}
-	if connection := c.qmapConnections[modemID]; connection != nil {
+	if connection := c.qmapConnections[modemID]; connection != nil && connection.tracked.profileID == profileID {
 		updated := cloneQMAPConnection(connection)
 		updated.tracked.prefs.AlwaysOn = false
 		c.qmapConnections[modemID] = updated
@@ -1104,9 +1088,14 @@ func (c *Connector) setAlwaysOnPreferenceInMemory(modemID string, prefs Preferen
 		if c.preferences == nil {
 			c.preferences = make(map[string]Preferences)
 		}
+		if c.preferenceProfiles == nil {
+			c.preferenceProfiles = make(map[string]string)
+		}
+		c.preferenceProfiles[modemID] = profileID
 		c.preferences[modemID] = normalizePreferences(prefs)
 	} else {
 		delete(c.preferences, modemID)
+		delete(c.preferenceProfiles, modemID)
 	}
 }
 
@@ -1191,6 +1180,7 @@ func (c *Connector) deleteConnectionAndPreference(modemID string) {
 	c.connections[modemID].diagnostics.retire()
 	delete(c.connections, modemID)
 	delete(c.preferences, modemID)
+	delete(c.preferenceProfiles, modemID)
 }
 
 func (c *Connector) proxyInstance() *Proxy {
@@ -1389,9 +1379,9 @@ func (c *Connector) deleteDisconnectedBearers(ctx context.Context, modem interne
 
 // connectionPreferences uses only the current profile's successful preferences
 // before falling back to the APN database, on both normal and QMAP data paths.
-func (c *Connector) connectionPreferences(ctx context.Context, modem internetModem, prefs Preferences) Preferences {
+func (c *Connector) connectionPreferences(ctx context.Context, modem internetModem, profileID string, prefs Preferences) Preferences {
 	if prefs.APN == "" {
-		remembered := c.preferenceWithAlwaysOn(ctx, modem)
+		remembered := c.preferenceForProfile(ctx, modem.id(), profileID)
 		prefs.APN = apnForModem(modem, "", "", remembered.APN)
 		if remembered.APN != "" && prefs.APNUsername == "" && prefs.APNPassword == "" && prefs.APNAuth == "" {
 			prefs.APNUsername = remembered.APNUsername

@@ -158,23 +158,16 @@ func (c *Connectivity) reloadAfterAirplaneMode(ctx context.Context, modem *mmode
 }
 
 func (c *Connectivity) resumeAfterAirplaneMode(ctx context.Context, modem *mmodem.Modem, transition airplaneModeTransition) error {
-	settings, err := c.volte.VoLTESettings(ctx, modem)
+	profileID := modem.SIMIdentity().ICCID
+	settings, err := c.volte.voLTESettingsForProfile(ctx, modem, profileID)
 	if err != nil {
 		err = fmt.Errorf("read VoLTE settings: %w", err)
 	}
-	var (
-		configureErr error
-		profileID    string
-	)
+	var configureErr error
 	if err == nil && settings.Enabled {
 		configureErr = c.volte.configureVoLTEDataPath(ctx, modem, settings.DataPath)
 		if configureErr != nil {
 			configureErr = fmt.Errorf("configure VoLTE data path: %w", configureErr)
-		} else {
-			profileID, configureErr = modem.ProfileID(ctx)
-			if configureErr != nil {
-				configureErr = fmt.Errorf("read VoLTE profile: %w", configureErr)
-			}
 		}
 	}
 	internetErr := c.completeInternetAirplaneModeChange(modem, transition)

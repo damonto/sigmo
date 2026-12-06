@@ -55,9 +55,9 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 		if !state.reconnectPending {
 			switch {
 			case tracked != nil:
-				state.scheduleReconnect(tracked.prefs)
+				state.scheduleReconnect(tracked.profileID, tracked.prefs)
 			case qmap != nil:
-				state.scheduleReconnect(qmap.tracked.prefs)
+				state.scheduleReconnect(qmap.tracked.profileID, qmap.tracked.prefs)
 			}
 		}
 		state.generation = generation

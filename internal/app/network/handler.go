@@ -102,6 +102,10 @@ func (h *Handler) SetRegistration(c *echo.Context) error {
 			return httpapi.BadRequest(c, "registration_mode_invalid", err)
 		case errors.Is(err, errOperatorCodeRequired):
 			return httpapi.BadRequest(c, "operator_code_required", err)
+		case errors.Is(err, mmodem.ErrProfileIDMissing):
+			return httpapi.NotFound(c, "sim_profile_not_found", err)
+		case errors.Is(err, mmodem.ErrSIMChanged):
+			return httpapi.Error(c, http.StatusConflict, "sim_target_changed", err.Error())
 		default:
 			return httpapi.Internal(c, "set_registration_failed", err)
 		}

@@ -10,6 +10,7 @@ import type {
 
 type Options = {
   modemId: ComputedRef<string>
+  simId?: ComputedRef<string | undefined>
   enabled?: ComputedRef<boolean>
   onSuccess?: (message: string) => void
   onError?: (message: string) => void
@@ -23,7 +24,7 @@ const pollIntervalMs = 5000
 const defaultAPNAuth = 'default'
 const defaultIPType = 'ipv4v6'
 
-export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Options) => {
+export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }: Options) => {
   const { t } = useI18n()
   const internetApi = useInternetApi()
   const isInternetEnabled = computed(() => enabled?.value ?? true)
@@ -108,17 +109,19 @@ export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Optio
       isInternetLoading.value = true
     }
     const requestEpoch = preferenceRequestEpoch.value
+    const targetSIM = simId?.value
     const preservePreferences = isInternetPreferencesUpdating.value
     try {
       const { data } = await internetApi.getCurrentConnection(targetId)
-      if (!isInternetEnabled.value || modemId.value !== targetId) return
+      if (!isInternetEnabled.value || modemId.value !== targetId || simId?.value !== targetSIM)
+        return
       if (requestEpoch !== preferenceRequestEpoch.value) return
       const connection = data.value ?? null
       applyConnection(connection, preservePreferences)
     } catch (err) {
       console.error('[useModemInternet] Failed to fetch connection:', err)
     } finally {
-      if (!options?.silent) {
+      if (!options?.silent && simId?.value === targetSIM && modemId.value === targetId) {
         isInternetLoading.value = false
       }
     }
@@ -128,8 +131,15 @@ export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Optio
     const targetId = modemId.value
     if (!targetId || !isInternetEnabled.value) return
     if (!canConnectInternet.value) return
+    const requestEpoch = preferenceRequestEpoch.value
+    const targetSIM = simId?.value
     isInternetConnecting.value = true
     try {
+      if (!internetConnection.value) {
+        await fetchInternetConnection()
+        if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
+        if (!internetConnection.value || isInternetConnected.value) return
+      }
       const { data } = await internetApi.connect(targetId, {
         apn: internetAPN.value.trim(),
         ipType: internetIPType.value.trim(),
@@ -140,13 +150,14 @@ export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Optio
         proxyEnabled: internetProxyEnabled.value,
         alwaysOn: internetAlwaysOn.value,
       })
+      if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
       const connection = data.value ?? null
       applyConnection(connection)
       onSuccess?.(t('modemDetail.settings.internetConnectSuccess'))
     } catch (err) {
       console.error('[useModemInternet] Failed to connect:', err)
     } finally {
-      isInternetConnecting.value = false
+      if (requestEpoch === preferenceRequestEpoch.value) isInternetConnecting.value = false
     }
   }
 
@@ -154,15 +165,18 @@ export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Optio
     const targetId = modemId.value
     if (!targetId || !isInternetEnabled.value) return
     if (isInternetDisconnecting.value || isInternetPreferencesUpdating.value) return
+    const requestEpoch = preferenceRequestEpoch.value
     isInternetDisconnecting.value = true
     try {
       await internetApi.disconnect(targetId)
+      if (requestEpoch !== preferenceRequestEpoch.value) return
       await fetchInternetConnection()
+      if (requestEpoch !== preferenceRequestEpoch.value) return
       onSuccess?.(t('modemDetail.settings.internetDisconnectSuccess'))
     } catch (err) {
       console.error('[useModemInternet] Failed to disconnect:', err)
     } finally {
-      isInternetDisconnecting.value = false
+      if (requestEpoch === preferenceRequestEpoch.value) isInternetDisconnecting.value = false
     }
   }
 
@@ -201,9 +215,12 @@ export const useModemInternet = ({ modemId, enabled, onSuccess, onError }: Optio
   }
 
   watch(
-    [modemId, isInternetEnabled],
+    [modemId, isInternetEnabled, () => simId?.value],
     async ([id, canUseInternet]) => {
       advancePreferenceRequestEpoch()
+      isInternetLoading.value = false
+      isInternetConnecting.value = false
+      isInternetDisconnecting.value = false
       isInternetPreferencesUpdating.value = false
       resetInternet()
       if (!id || !canUseInternet) {

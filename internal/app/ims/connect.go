@@ -74,7 +74,7 @@ func (d *voLTEDevice) SetAirplaneMode(ctx context.Context, enabled bool) error {
 
 type internetRestorer interface {
 	Current(ctx context.Context, modem *mmodem.Modem) (*pinternet.Connection, error)
-	Connect(ctx context.Context, modem *mmodem.Modem, prefs pinternet.Preferences) (*pinternet.Connection, error)
+	ConnectForSIM(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, prefs pinternet.Preferences) (*pinternet.Connection, error)
 	Restore(ctx context.Context, modem *mmodem.Modem) error
 	SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, enabled bool) error
 	SelectQualcomm410Mode(modem *mmodem.Modem) error
@@ -84,6 +84,7 @@ type internetRestorer interface {
 
 type connectAttempt struct {
 	sessionID         uint64
+	target            mmodem.SIMIdentity
 	imsProfile        wwan.IMSProfile
 	registrationGroup *registration.Group
 	wfcRecheck        bool
@@ -125,21 +126,18 @@ func (c *coordinator) startEnabled(ctx context.Context, registry *mmodem.Registr
 }
 
 func (c *coordinator) startIfEnabled(ctx context.Context, modem *mmodem.Modem) {
-	if modem.Snapshot().Status.SIM == wwanmodem.SIMStateAbsent {
+	target := modem.SIMIdentity()
+	if target.ICCID == "" {
 		return
 	}
+	profileID := target.ICCID
 	if c.access == AccessWiFiCalling {
-		settings, err := c.WiFiCallingSettings(ctx, modem)
+		settings, err := c.wifiCallingSettingsForProfile(ctx, modem, profileID)
 		if err != nil {
 			slog.Warn("read Wi-Fi Calling settings", "imei", modem.EquipmentIdentifier, "error", err)
 			return
 		}
 		if !settings.Enabled {
-			return
-		}
-		profileID, err := modem.ProfileID(ctx)
-		if err != nil {
-			slog.Debug("skip IMS start", "imei", modem.EquipmentIdentifier, "access", c.routeName(), "error", err)
 			return
 		}
 		c.start(ctx, modem, profileID)
@@ -155,41 +153,34 @@ func (c *coordinator) startIfEnabled(ctx context.Context, modem *mmodem.Modem) {
 		return
 	}
 
-	settings, err := c.VoLTESettings(ctx, modem)
+	settings, err := c.voLTESettingsForProfile(ctx, modem, profileID)
 	if err != nil {
 		slog.Warn("read VoLTE settings", "imei", modem.EquipmentIdentifier, "error", err)
 		return
 	}
-	if settings.Enabled {
-		profileID, err := modem.ProfileID(ctx)
-		if err != nil {
-			slog.Debug("skip IMS start", "imei", modem.EquipmentIdentifier, "access", c.routeName(), "error", err)
-			return
+	if !modem.MatchesSIMActivation(target) {
+		return
+	}
+	if c.internet != nil && settings.DataPath != DataPathMBIM {
+		// The outgoing profile can leave a modem-wide Internet data path active.
+		// Release paths the incoming profile does not use.
+		if !settings.Enabled || settings.DataPath != DataPathQMAP {
+			if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
+				slog.Warn("restore non-QMAP Internet mode", "imei", modem.EquipmentIdentifier, "error", err)
+			}
 		}
+		if !settings.Enabled || settings.DataPath != DataPathQualcomm410 {
+			if err := c.internet.SetQualcomm410Enabled(ctx, modem, false); err != nil {
+				slog.Warn("restore normal Internet mode after Qualcomm 410", "imei", modem.EquipmentIdentifier, "error", err)
+			}
+		}
+	}
+	if settings.Enabled {
 		c.start(ctx, modem, profileID)
 		return
 	}
-	switch settings.DataPath {
-	case DataPathMBIM:
-		return
-	case DataPathQMAP:
-		if c.internet != nil {
-			if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
-				slog.Warn("restore normal Internet after modem reload", "imei", modem.EquipmentIdentifier, "error", err)
-			}
-		}
-	case DataPathLegacyBAMDMUX:
-		if err := c.restoreLegacyInternet(ctx, modem); err != nil {
-			slog.Warn("restore suspended Internet after modem reload", "imei", modem.EquipmentIdentifier, "error", err)
-		}
-	case DataPathQualcomm410:
-		if c.internet != nil {
-			if err := c.internet.SetQualcomm410Enabled(ctx, modem, false); err != nil {
-				slog.Warn("restore normal Internet after modem reload", "imei", modem.EquipmentIdentifier, "error", err)
-			}
-		}
-	default:
-		slog.Warn("unsupported VoLTE data path", "imei", modem.EquipmentIdentifier, "dataPath", settings.DataPath)
+	if err := c.restoreLegacyInternet(ctx, modem); err != nil {
+		slog.Warn("restore suspended Internet", "imei", modem.EquipmentIdentifier, "error", err)
 	}
 }
 
@@ -304,6 +295,11 @@ func (c *coordinator) endAirplaneModeChange(ctx context.Context, modemID string)
 func (c *coordinator) connectLoop(ctx context.Context, session *sessionState) error {
 	modem, sessionID := session.modem, session.id
 	modemID := modem.EquipmentIdentifier
+	target := session.numberTarget
+	if target.ICCID != "" && (target.ICCID != session.profileID || !modem.MatchesSIMActivation(target)) {
+		c.markDisconnected(modemID, sessionID, nil)
+		return nil
+	}
 	c.beginProgress(modemID, sessionID)
 	var imsProfile wwan.IMSProfile
 	if c.access == AccessVoLTE {
@@ -322,6 +318,7 @@ func (c *coordinator) connectLoop(ctx context.Context, session *sessionState) er
 	}
 	attempt := connectAttempt{
 		sessionID:  sessionID,
+		target:     target,
 		imsProfile: imsProfile,
 	}
 	if c.registrationGroups != nil {
@@ -364,6 +361,9 @@ func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem,
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, mmodem.ErrSIMActivationChanged) || errors.Is(err, mmodem.ErrSIMChanged) {
+			return nil, err
 		}
 		c.recordSessionError(modemID, attempt.sessionID, err)
 		c.failProgress(modemID, attempt.sessionID, err)
@@ -425,6 +425,13 @@ func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem,
 }
 
 func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (*imsgo.Client, error) {
+	target := attempt.target
+	if target.ICCID == "" {
+		target = modem.SIMIdentity()
+	}
+	if target.ICCID != "" && !modem.MatchesSIMActivation(target) {
+		return nil, mmodem.ErrSIMActivationChanged
+	}
 	modemID := modem.EquipmentIdentifier
 	var dataPath DataPath
 	wwanConfig := WWANConfig{Access: c.access}
@@ -436,7 +443,7 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 		}
 		if port.PortType == wwanmodem.PortQMI {
 			wwanConfig.QMIProfileIndex = attempt.imsProfile.Index
-			settings, err := c.VoLTESettings(ctx, modem)
+			settings, err := c.voLTESettingsForProfile(ctx, modem, target.ICCID)
 			if err != nil {
 				return nil, fmt.Errorf("read VoLTE data path: %w", err)
 			}
@@ -474,7 +481,7 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 				wwanConfig.MuxDataPort = preparedQMAP.MuxDataPort
 				wwanConfig.InterfaceName = preparedQMAP.InterfaceName
 			case DataPathLegacyBAMDMUX:
-				if err := c.suspendLegacyInternet(ctx, modem); err != nil {
+				if err := c.suspendLegacyInternet(ctx, modem, target); err != nil {
 					return nil, err
 				}
 				wwanConfig.LegacyMuxDataPort = qcom.WDSSIOPortA2MuxRMNET0
@@ -568,20 +575,27 @@ func configureQualcomm410IMSPDNType(cfg *imsgo.Config, dataPath DataPath, profil
 	}
 }
 
-func (c *coordinator) suspendLegacyInternet(ctx context.Context, modem *mmodem.Modem) error {
+func (c *coordinator) suspendLegacyInternet(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity) error {
 	if c.internet == nil {
 		return nil
+	}
+	profileID := target.ICCID
+	if profileID == "" {
+		return mmodem.ErrProfileIDMissing
 	}
 	connection, err := c.internet.Current(ctx, modem)
 	if err != nil {
 		return fmt.Errorf("read Internet before legacy BAM-DMUX VoLTE: %w", err)
 	}
-	_, suspended, err := c.volteStore().SuspendedInternet(ctx, modem.EquipmentIdentifier)
+	if !modem.MatchesSIMActivation(target) {
+		return mmodem.ErrSIMActivationChanged
+	}
+	_, suspended, err := c.volteStore().SuspendedInternet(ctx, profileID)
 	if err != nil {
 		return err
 	}
 	if !suspended && connection != nil && connection.Status == pinternet.StatusConnected {
-		if err := c.volteStore().PutSuspendedInternet(ctx, modem.EquipmentIdentifier, pinternet.Preferences{
+		if err := c.volteStore().PutSuspendedInternet(ctx, profileID, pinternet.Preferences{
 			APN:          connection.APN,
 			IPType:       connection.IPType,
 			APNUsername:  connection.APNUsername,
@@ -731,6 +745,7 @@ func (ops managedVoLTEOps) release(ctx context.Context, modem *mmodem.Modem, int
 }
 
 func resetManagedVoLTE(ctx context.Context, modem *mmodem.Modem, device managedVoLTEDevice, internet internetRestorer, onPacketServiceWait func()) error {
+	before := modem.SIMIdentity()
 	prefs, reconnect, err := internetBeforeVoLTEReset(ctx, modem, internet)
 	if err != nil {
 		return err
@@ -746,7 +761,12 @@ func resetManagedVoLTE(ctx context.Context, modem *mmodem.Modem, device managedV
 	cancel()
 	var internetErr error
 	if reconnect {
-		internetErr = restoreInternet(context.WithoutCancel(ctx), modem, internet, prefs)
+		// The radio cycle can create a new activation of the same card.
+		after := modem.SIMIdentity()
+		if after.ICCID != before.ICCID || after.Slot != before.Slot {
+			return errors.Join(waitErr, mmodem.ErrSIMActivationChanged)
+		}
+		internetErr = restoreInternet(context.WithoutCancel(ctx), modem, after, internet, prefs)
 	}
 	return errors.Join(waitErr, internetErr)
 }
@@ -762,7 +782,7 @@ func (ops managedVoLTEOps) resetOccupied(ctx context.Context, modem *mmodem.Mode
 	return resetManagedVoLTE(ctx, modem, device, internet, ops.onPacketServiceWait)
 }
 
-func restoreInternet(ctx context.Context, modem *mmodem.Modem, internet internetRestorer, prefs pinternet.Preferences) error {
+func restoreInternet(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, internet internetRestorer, prefs pinternet.Preferences) error {
 	restoreCtx, cancel := context.WithTimeout(ctx, internetRestoreTimeout)
 	defer cancel()
 	ticker := time.NewTicker(internetRestoreInterval)
@@ -770,9 +790,9 @@ func restoreInternet(ctx context.Context, modem *mmodem.Modem, internet internet
 
 	var lastErr error
 	for {
-		_, err := internet.Connect(restoreCtx, modem, prefs)
-		if err == nil {
-			return nil
+		_, err := internet.ConnectForSIM(restoreCtx, modem, target, prefs)
+		if err == nil || errors.Is(err, mmodem.ErrSIMChanged) {
+			return err
 		}
 		lastErr = err
 

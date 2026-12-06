@@ -729,7 +729,7 @@ func TestSyncDefaultRouteTakeoverTransfersDemotedConnectionState(t *testing.T) {
 				routeChanges:  []defaultRouteChange{oldRouteChange},
 			}
 
-			if err := c.syncAlwaysOnState(t.Context(), oldProfileID, Preferences{DefaultRoute: true, AlwaysOn: true}); err != nil {
+			if err := c.saveInternetPreferences(t.Context(), oldProfileID, Preferences{DefaultRoute: true, AlwaysOn: true}); err != nil {
 				t.Fatalf("sync old always-on state: %v", err)
 			}
 			if err := c.syncDefaultRouteTakeover(t.Context(), "new-modem", &tracked); err != nil {
@@ -1862,6 +1862,19 @@ func TestConnectorRequiresModem(t *testing.T) {
 	}
 }
 
+func TestConnectForSIMRejectsRetiredActivation(t *testing.T) {
+	connector, err := NewConnector(ConnectorConfig{State: testStore(t)})
+	if err != nil {
+		t.Fatalf("NewConnector() error = %v", err)
+	}
+	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1", SIM: &mmodem.SIM{Identifier: "profile-1"}}
+	target := modem.SIMIdentity()
+	modem.InvalidateSIMActivation()
+	if _, err := connector.ConnectForSIM(t.Context(), modem, target, Preferences{APN: "old"}); !errors.Is(err, mmodem.ErrSIMChanged) {
+		t.Fatalf("ConnectForSIM() error = %v, want %v", err, mmodem.ErrSIMChanged)
+	}
+}
+
 func TestConnectRejectsInvalidPreferencesBeforeReadingBearers(t *testing.T) {
 	t.Parallel()
 
@@ -1882,7 +1895,7 @@ func TestConnectRejectsInvalidPreferencesBeforeReadingBearers(t *testing.T) {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
 			bearerReads := 0
-			_, err = connector.connect(t.Context(), fakeInternetModem{modemID: "modem-1", bearerReads: &bearerReads}, tt.prefs, connectManual)
+			_, err = connector.connect(t.Context(), fakeInternetModem{modemID: "modem-1", bearerReads: &bearerReads}, tt.prefs, connectPersistent)
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("connect() error = %v, want %v", err, tt.err)
 			}
@@ -1969,7 +1982,7 @@ func TestConnectPreparesBearerDataPath(t *testing.T) {
 				connectErr:   errConnect,
 				connectCalls: &connectCalls,
 			}
-			_, err = connector.connect(t.Context(), modem, Preferences{APN: "internet", IPType: "ipv4"}, connectManual)
+			_, err = connector.connect(t.Context(), modem, Preferences{APN: "internet", IPType: "ipv4"}, connectPersistent)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("connect() error = %v, want %v", err, tt.wantErr)
 			}

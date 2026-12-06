@@ -83,7 +83,7 @@ func TestSetQualcomm410EnabledDefersWDAUntilConnectStarts(t *testing.T) {
 		t.Fatal("Qualcomm 410 mode is disabled")
 	}
 	state := connector.qualcomm410StateFor(modem.EquipmentIdentifier)
-	state.scheduleReconnect(Preferences{APN: "stale"})
+	state.scheduleReconnect("", Preferences{APN: "stale"})
 	state.reloadPending = true
 	connector.setQualcomm410State(modem.EquipmentIdentifier, state)
 	if err := connector.prepareQualcomm410DataPathLocked(t.Context(), modem.EquipmentIdentifier); err != nil {

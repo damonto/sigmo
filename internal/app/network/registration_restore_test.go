@@ -23,6 +23,7 @@ type registrarProbe struct {
 	operatorCode string
 	registerErr  error
 	autoErr      error
+	onRegister   func(*mmodem.Modem)
 }
 
 func (p *registrarProbe) record(call string) {
@@ -41,8 +42,11 @@ func (p *registrarProbe) OperatorCode(context.Context, *mmodem.Modem) (string, e
 	return p.operatorCode, nil
 }
 
-func (p *registrarProbe) Register(_ context.Context, _ *mmodem.Modem, operatorCode string) error {
+func (p *registrarProbe) Register(_ context.Context, modem *mmodem.Modem, operatorCode string) error {
 	p.record("register:" + operatorCode)
+	if p.onRegister != nil {
+		p.onRegister(modem)
+	}
 	return p.registerErr
 }
 
@@ -79,6 +83,7 @@ func TestSetRegistrationSavesProfilePreference(t *testing.T) {
 	tests := []struct {
 		name        string
 		req         SetRegistrationRequest
+		noICCID     bool
 		registerErr error
 		wantCalls   []string
 		wantPref    *networkRegistrationPreference
@@ -107,6 +112,18 @@ func TestSetRegistrationSavesProfilePreference(t *testing.T) {
 			wantErr: errRegistrationModeInvalid,
 		},
 		{
+			name:    "manual without ICCID",
+			req:     SetRegistrationRequest{Mode: RegistrationModeManual, OperatorCode: "46001"},
+			noICCID: true,
+			wantErr: mmodem.ErrProfileIDMissing,
+		},
+		{
+			name:    "automatic without ICCID",
+			req:     SetRegistrationRequest{Mode: RegistrationModeAutomatic},
+			noICCID: true,
+			wantErr: mmodem.ErrProfileIDMissing,
+		},
+		{
 			name:        "modem rejects manual registration",
 			req:         SetRegistrationRequest{Mode: RegistrationModeManual, OperatorCode: "46001"},
 			registerErr: errRegister,
@@ -122,6 +139,9 @@ func TestSetRegistrationSavesProfilePreference(t *testing.T) {
 			probe := &registrarProbe{registerErr: tt.registerErr}
 			n, store := newRegistrationTestNetwork(t, probe)
 			modem := &mmodem.Modem{EquipmentIdentifier: "imei-1", SIM: &mmodem.SIM{Identifier: "iccid-1"}}
+			if tt.noICCID {
+				modem.SIM.Identifier = ""
+			}
 
 			err := n.SetRegistration(t.Context(), modem, tt.req)
 			if !errors.Is(err, tt.wantErr) {
@@ -131,6 +151,9 @@ func TestSetRegistrationSavesProfilePreference(t *testing.T) {
 				t.Fatalf("calls = %v, want %v", got, tt.wantCalls)
 			}
 			var pref networkRegistrationPreference
+			if err := store.Get(t.Context(), "modem:imei-1", networkRegistrationKey, &pref); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("modem-scoped preference = %+v, %v; want not found", pref, err)
+			}
 			getErr := store.Get(t.Context(), "profile:iccid-1", networkRegistrationKey, &pref)
 			if tt.wantPref == nil {
 				if !errors.Is(getErr, storage.ErrNotFound) {
@@ -145,6 +168,22 @@ func TestSetRegistrationSavesProfilePreference(t *testing.T) {
 				t.Fatalf("stored preference = %+v, want %+v", pref, *tt.wantPref)
 			}
 		})
+	}
+}
+
+func TestSetRegistrationDiscardsResultFromRetiredSIMActivation(t *testing.T) {
+	t.Parallel()
+	probe := &registrarProbe{onRegister: (*mmodem.Modem).InvalidateSIMActivation}
+	n, store := newRegistrationTestNetwork(t, probe)
+	modem := &mmodem.Modem{EquipmentIdentifier: "imei-1", SIM: &mmodem.SIM{Identifier: "iccid-1"}}
+	req := SetRegistrationRequest{Mode: RegistrationModeManual, OperatorCode: "46001"}
+
+	if err := n.SetRegistration(t.Context(), modem, req); !errors.Is(err, mmodem.ErrSIMChanged) {
+		t.Fatalf("SetRegistration() error = %v, want %v", err, mmodem.ErrSIMChanged)
+	}
+	var stored networkRegistrationPreference
+	if err := store.Get(t.Context(), "profile:iccid-1", networkRegistrationKey, &stored); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stored preference = %+v, %v; want not found", stored, err)
 	}
 }
 

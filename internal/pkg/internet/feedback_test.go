@@ -31,7 +31,7 @@ func TestConnectDoesNotHoldGlobalRoutesWhileWaitingForModem(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer c.lockModem("slow")()
-		_, err := c.connect(ctx, modem, Preferences{APN: "internet"}, connectRestore)
+		_, err := c.connect(ctx, modem, Preferences{APN: "internet"}, connectPersistent)
 		done <- err
 	}()
 	defer func() { cancel(); <-done }()
@@ -64,7 +64,7 @@ func TestRejectedConnectionKeepsSuccessfulPreference(t *testing.T) {
 	calls := 0
 	rejected := &qcom.WDSStartNetworkError{Err: qcom.QMIErrorCallFailed}
 	modem := fakeInternetModem{modemID: "modem", connectCalls: &calls, connectErr: rejected}
-	_, err = c.connect(t.Context(), modem, Preferences{APN: "bad", APNUsername: "user", APNPassword: "secret"}, connectRestore)
+	_, err = c.connect(t.Context(), modem, Preferences{APN: "bad", APNUsername: "user", APNPassword: "secret"}, connectPersistent)
 	if !errors.Is(err, rejected) {
 		t.Fatalf("connect() error = %v", err)
 	}
@@ -84,7 +84,7 @@ func TestConnectionPreferenceDoesNotCrossSIMProfiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.setConnectionAndPreference("modem", trackedConnection{profileID: "old-card"}, Preferences{APN: "old-apn", APNPassword: "old-password"})
-			got := c.preferenceWithAlwaysOn(t.Context(), fakeInternetModem{modemID: "modem", iccidValue: profile})
+			got := c.savedPreference(t.Context(), fakeInternetModem{modemID: "modem", iccidValue: profile})
 			if got.APN != "" || got.APNPassword != "" {
 				t.Fatalf("new profile inherits previous APN: %+v", got)
 			}

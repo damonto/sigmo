@@ -7,6 +7,7 @@ import ModemSettingsHeader from '@/components/modem/settings/ModemSettingsHeader
 import ModemSettingsShell from '@/components/modem/settings/ModemSettingsShell.vue'
 import { useFeedbackBanner } from '@/composables/useFeedbackBanner'
 import { useModemInternet } from '@/composables/useModemInternet'
+import { useModems } from '@/composables/useModems'
 import { useModemSpeedTest } from '@/composables/useModemSpeedTest'
 import InternetSettingsContent from '@/views/modem-settings/InternetSettingsContent.vue'
 import InternetSpeedTestPanel from '@/views/modem-settings/InternetSpeedTestPanel.vue'
@@ -15,6 +16,7 @@ const route = useRoute()
 const { t } = useI18n()
 
 const modemId = computed(() => route.params.id as string)
+const { getModemById } = useModems()
 const { showFeedback, showError } = useFeedbackBanner()
 
 const {
@@ -39,6 +41,7 @@ const {
   handleInternetPreferencesUpdate,
 } = useModemInternet({
   modemId,
+  simId: computed(() => getModemById(modemId.value)?.sim?.identifier),
   onSuccess: showFeedback,
   onError: showError,
 })

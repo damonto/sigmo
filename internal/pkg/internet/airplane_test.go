@@ -77,12 +77,12 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 			connector.qmapEnabled[modemID] = true
 			connector.qmapConnections[modemID] = &qmapConnection{
 				modem:   modem,
-				tracked: trackedConnection{prefs: prefs},
+				tracked: trackedConnection{profileID: profileID, prefs: prefs},
 			}
 			connector.preferences[modemID] = prefs
 			if tt.alwaysOn {
-				if err := connector.syncAlwaysOnState(t.Context(), profileID, prefs); err != nil {
-					t.Fatalf("syncAlwaysOnState() error = %v", err)
+				if err := connector.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
+					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
 			}
 
@@ -123,7 +123,7 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 				if restoreModem != modem {
 					t.Fatalf("queued modem = %p, want %p", restoreModem, modem)
 				}
-				if err := connector.restoreAlwaysOn(t.Context(), restoreModem, Preferences{}); err != nil {
+				if err := connector.restoreAlwaysOn(t.Context(), restoreModem); err != nil {
 					t.Fatalf("restoreAlwaysOn() error = %v", err)
 				}
 			default:
@@ -167,8 +167,8 @@ func TestAirplaneModeRejectsInternetChangesAndAllowsPolicyClear(t *testing.T) {
 	}
 	prefs := Preferences{APN: "internet", AlwaysOn: true}
 	connector.preferences[modemID] = prefs
-	if err := connector.syncAlwaysOnState(ctx, profileID, prefs); err != nil {
-		t.Fatalf("syncAlwaysOnState() error = %v", err)
+	if err := connector.saveInternetPreferences(ctx, profileID, prefs); err != nil {
+		t.Fatalf("saveInternetPreferences() error = %v", err)
 	}
 	if err := networkPreferences.SaveAirplaneMode(ctx, modemID, true); err != nil {
 		t.Fatalf("SaveAirplaneMode() error = %v", err)

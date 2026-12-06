@@ -49,10 +49,11 @@ func (c *Connectivity) Connect(ctx context.Context, modem *mmodem.Modem, prefere
 	if c == nil || c.internet == nil {
 		return nil, ErrUnavailable
 	}
+	target := modem.SIMIdentity()
 	var connection *pinternet.Connection
 	err := c.change(ctx, modem, func() error {
 		var err error
-		connection, err = c.internet.Connect(ctx, modem, preferences)
+		connection, err = c.internet.ConnectForSIM(ctx, modem, target, preferences)
 		return err
 	})
 	return connection, err

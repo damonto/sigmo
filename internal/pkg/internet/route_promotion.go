@@ -246,7 +246,7 @@ func (c *Connector) reconcileDefaultRouteOwners(ctx context.Context) error {
 		slog.Warn("released conflicting system default route", "interface", tracked.interfaceName)
 		// Demotion can restore another owner's routes. Refresh the snapshot on
 		// the next pass before deciding whether that owner should be demoted.
-		err = c.syncAlwaysOnState(ctx, updated.profileID, updated.prefs)
+		err = c.saveInternetPreferences(ctx, updated.profileID, updated.prefs)
 		c.releaseSystemDNS(ctx, tracked.interfaceName)
 		return err
 	}

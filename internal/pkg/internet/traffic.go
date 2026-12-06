@@ -99,7 +99,7 @@ func (c *Connector) Traffic(ctx context.Context, modem *mmodem.Modem) (TrafficSt
 
 func (c *Connector) trafficLocked(ctx context.Context, modem internetModem) (TrafficStatus, error) {
 	profileID := modem.profileID()
-	if qmap := c.qmapConnectionFor(modem.id(), modem.generation()); qmap != nil {
+	if qmap := c.qmapConnectionFor(modem.id(), modem.generation(), modem.profileID()); qmap != nil {
 		if qmap.tracked.profileID != profileID {
 			return TrafficStatus{}, nil
 		}

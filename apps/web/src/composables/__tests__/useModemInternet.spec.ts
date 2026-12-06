@@ -80,6 +80,34 @@ describe('useModemInternet', () => {
     }
   })
 
+  it('loads the new SIM preferences and ignores the previous SIM response', async () => {
+    let resolvePrevious:
+      ((response: { data: { value: InternetConnectionResponse } }) => void) | undefined
+    api.getCurrentConnection
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePrevious = resolve
+          }),
+      )
+      .mockResolvedValue({
+        data: { value: connected({ status: 'disconnected', apn: 'new-apn', defaultRoute: false }) },
+      })
+    const simId = ref('old-iccid')
+    const internet = useModemInternet({
+      modemId: computed(() => 'modem-1'),
+      simId: computed(() => simId.value),
+    })
+
+    simId.value = 'new-iccid'
+    await vi.waitFor(() => expect(internet.internetAPN.value).toBe('new-apn'))
+    resolvePrevious?.({ data: { value: connected({ apn: 'old-apn' }) } })
+    await Promise.resolve()
+
+    expect(internet.internetAPN.value).toBe('new-apn')
+    expect(internet.internetDefaultRoute.value).toBe(false)
+  })
+
   it('optimistically saves connected preferences and applies the response', async () => {
     let resolveUpdate:
       ((value: { data: { value: InternetConnectionResponse } }) => void) | undefined
