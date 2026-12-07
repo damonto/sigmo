@@ -34,7 +34,7 @@
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5",
     "vue": "^3.5.47",
-    "vue-i18n": "^11.4.25",
+    "vue-i18n": "^11.4.26",
     "vue-input-otp": "^0.4.0",
     "vue-qrcode-reader": "^5.7.3",
     "vue-router": "^5.6.1",
@@ -67,6 +67,6 @@
     "vite-plugin-pwa": "^2.0.0",
     "vite-plugin-vue-devtools": "^8.2.1",
     "vitest": "^5.1.2",
-    "vue-tsc": "^3.4.0"
+    "vue-tsc": "^3.4.1"
   }
 }
