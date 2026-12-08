@@ -140,6 +140,12 @@ func TestInternetError(t *testing.T) {
 			wantBody:   "internet_connection_unsupported_ip_method",
 		},
 		{
+			name:       "invalid custom DNS",
+			err:        internetcore.ErrInvalidCustomDNS,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantBody:   "internet_dns_invalid_config",
+		},
+		{
 			name:       "default route conflict",
 			err:        internetcore.ErrDefaultRouteConflict,
 			wantStatus: http.StatusConflict,
@@ -277,6 +283,7 @@ func TestResponseFromConnection(t *testing.T) {
 				IPv4Addresses:   []string{"10.0.0.2"},
 				IPv6Addresses:   []string{},
 				DNS:             []string{"1.1.1.1"},
+				CustomDNS:       []string{"1.1.1.1"},
 				DurationSeconds: 12,
 				TXBytes:         100,
 				RXBytes:         200,
@@ -299,6 +306,7 @@ func TestResponseFromConnection(t *testing.T) {
 				IPv4Addresses:   []string{"10.0.0.2"},
 				IPv6Addresses:   []string{},
 				DNS:             []string{"1.1.1.1"},
+				CustomDNS:       []string{"1.1.1.1"},
 				DurationSeconds: 12,
 				TXBytes:         100,
 				RXBytes:         200,
@@ -340,6 +348,9 @@ func TestResponseFromConnection(t *testing.T) {
 			}
 			if strings.Join(got.DNS, ",") != strings.Join(tt.want.DNS, ",") {
 				t.Fatalf("DNS = %#v, want %#v", got.DNS, tt.want.DNS)
+			}
+			if strings.Join(got.CustomDNS, ",") != strings.Join(tt.want.CustomDNS, ",") {
+				t.Fatalf("CustomDNS = %#v, want %#v", got.CustomDNS, tt.want.CustomDNS)
 			}
 		})
 	}

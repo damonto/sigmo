@@ -25,7 +25,7 @@ type trackedConnection struct {
 	interfaceName             string
 	profileID                 string
 	prefs                     Preferences
-	dns                       []string
+	carrierDNS                []string
 	routeMetric               int
 	addresses                 []netip.Prefix
 	peers                     map[netip.Prefix]netip.Addr
@@ -34,6 +34,10 @@ type trackedConnection struct {
 	qualcomm410InterfaceState qualcomm410InterfaceState
 	traffic                   *connectionTraffic
 	diagnostics               *connectionDiagnostics
+}
+
+func (t trackedConnection) connectionDNS() []string {
+	return connectionDNS(t.carrierDNS, t.prefs.CustomDNS)
 }
 
 func configureBearer(ctx context.Context, stateStore connectionStateStore, modemID string, bearer *mmodem.Bearer, prefs Preferences, routeOps defaultRouteOps) (trackedConnection, error) {
@@ -57,7 +61,7 @@ func configureBearer(ctx context.Context, stateStore connectionStateStore, modem
 	if err != nil {
 		return tracked, fmt.Errorf("read ipv6 config: %w", err)
 	}
-	tracked.dns = mergeDNS(ip4.DNS, ip6.DNS)
+	tracked.carrierDNS = mergeDNS(ip4.DNS, ip6.DNS)
 
 	addresses, routes, err := addressesAndRoutes(interfaceName, prefs, ip4, ip6)
 	if err != nil {
@@ -330,7 +334,8 @@ func connectionFromBearer(ctx context.Context, bearer *mmodem.Bearer, prefs Pref
 		Bearer:          bearer.Path(),
 		IPv4Addresses:   ipv4Addresses,
 		IPv6Addresses:   ipv6Addresses,
-		DNS:             mergeDNS(ip4.DNS, ip6.DNS),
+		DNS:             connectionDNS(mergeDNS(ip4.DNS, ip6.DNS), prefs.CustomDNS),
+		CustomDNS:       slices.Clone(prefs.CustomDNS),
 		DurationSeconds: stats.Duration,
 		TXBytes:         stats.TXBytes,
 		RXBytes:         stats.RXBytes,
@@ -433,6 +438,7 @@ func disconnectedConnection(prefs Preferences) *Connection {
 		IPv4Addresses:   []string{},
 		IPv6Addresses:   []string{},
 		DNS:             []string{},
+		CustomDNS:       slices.Clone(prefs.CustomDNS),
 		DurationSeconds: 0,
 		TXBytes:         0,
 		RXBytes:         0,
@@ -526,7 +532,7 @@ func recoverTrackedConnection(ctx context.Context, stateStore connectionStateSto
 		bearerPath:    bearer.Path(),
 		interfaceName: interfaceName,
 		prefs:         prefs,
-		dns:           mergeDNS(ip4.DNS, ip6.DNS),
+		carrierDNS:    mergeDNS(ip4.DNS, ip6.DNS),
 		routeMetric:   metric,
 		addresses:     addresses,
 		routes:        routes,

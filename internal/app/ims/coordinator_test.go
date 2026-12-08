@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -354,7 +355,7 @@ func TestRestoreLegacyInternetSurvivesCoordinatorRestart(t *testing.T) {
 			if !slices.Equal(internet.calls, []string{"connect"}) {
 				t.Fatalf("Internet calls = %v, want [connect]", internet.calls)
 			}
-			if internet.prefs != prefs {
+			if !reflect.DeepEqual(internet.prefs, prefs) {
 				t.Fatalf("Internet preferences = %+v, want %+v", internet.prefs, prefs)
 			}
 			if _, ok, err := settings.SuspendedInternet(ctx, "profile-1"); err != nil || ok {

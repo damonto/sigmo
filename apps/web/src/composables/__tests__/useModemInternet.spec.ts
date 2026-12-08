@@ -39,6 +39,7 @@ const connected = (
   ipv4Addresses: ['10.0.0.2/30'],
   ipv6Addresses: [],
   dns: ['1.1.1.1'],
+  customDNS: [],
   durationSeconds: 10,
   txBytes: 20,
   rxBytes: 30,
@@ -154,6 +155,39 @@ describe('useModemInternet', () => {
     expect(internet.internetConnection.value?.routeMetric).toBe(1000)
     expect(internet.isInternetPreferencesUpdating.value).toBe(false)
     expect(onSuccess).toHaveBeenCalledWith('modemDetail.settings.internetPreferencesSuccess')
+  })
+
+  it('retains the DNS edit on failure and shows the confirmed list after saving', async () => {
+    vi.useFakeTimers()
+    const scope = effectScope()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const internet = scope.run(() => useModemInternet({ modemId: computed(() => 'modem-1') }))!
+      await vi.advanceTimersByTimeAsync(0)
+      const entered = '9.9.9.9, 2001:0db8::53'
+      internet.internetCustomDNS.value = entered
+      const next = {
+        defaultRoute: true,
+        proxyEnabled: false,
+        alwaysOn: false,
+        customDNS: ['9.9.9.9', '2001:0db8::53'],
+      }
+      api.updatePreferences.mockRejectedValueOnce(new Error('offline'))
+      await internet.handleInternetPreferencesUpdate(next)
+      expect(internet.internetCustomDNS.value).toBe(entered)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(internet.internetCustomDNS.value).toBe(entered)
+
+      const confirmed = ['9.9.9.9', '2001:db8::53']
+      api.updatePreferences.mockResolvedValueOnce({
+        data: { value: connected({ customDNS: confirmed, dns: confirmed }) },
+      })
+      await internet.handleInternetPreferencesUpdate(next)
+      expect(internet.internetCustomDNS.value).toBe(confirmed.join(', '))
+    } finally {
+      consoleError.mockRestore()
+      scope.stop()
+    }
   })
 
   it('restores the previous preferences when saving fails', async () => {

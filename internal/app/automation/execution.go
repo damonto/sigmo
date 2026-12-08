@@ -271,6 +271,7 @@ func (e *Execution) prepareESIM(ctx context.Context, task storage.SIMAutomation,
 				APN: currentInternet.APN, IPType: currentInternet.IPType, APNUsername: currentInternet.APNUsername,
 				APNPassword: currentInternet.APNPassword, APNAuth: currentInternet.APNAuth, DefaultRoute: currentInternet.DefaultRoute,
 				ProxyEnabled: currentInternet.ProxyEnabled, AlwaysOn: currentInternet.AlwaysOn,
+				CustomDNS: currentInternet.CustomDNS,
 			}
 		}
 		return journal(ctx, state)

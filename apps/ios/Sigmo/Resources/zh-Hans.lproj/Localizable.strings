@@ -744,6 +744,7 @@
 "connection.internetConnection" = "互联网连接";
 "connection.internetDraftHint" = "所做更改将在下次连接时应用。";
 "connection.networkConfiguration" = "网络配置";
+"connection.customDNSHint" = "用逗号或空格分隔 IPv4 或 IPv6 地址。留空时使用运营商 DNS。";
 "connection.callSettings" = "通话设置";
 "connection.details" = "连接详情";
 "connection.optional" = "选填";
@@ -823,6 +824,7 @@
 "connection.wifiProxy.saveFailed" = "无法保存 SOCKS5 代理。";
 "connection.wifiProxy.checkFailed" = "无法测试 SOCKS5 代理。";
 "connection.wifiProxy.useProxy" = "使用 SOCKS5 代理";
+"connection.wifiProxy.useProxyHint" = "开启后，Wi-Fi 通话流量将通过所选的代理。代理需支持 UDP 中继。";
 "connection.wifiProxy.directUplinkHint" = "关闭 SOCKS5 代理后可选择直连出口。";
 "connection.wifiProxy.switchProxy" = "切换代理";
 "connection.wifiProxy.namePlaceholder" = "办公室代理";
@@ -874,6 +876,7 @@
 "apiError.connect_internet_failed" = "无法确认连接结果，请刷新状态后重试。";
 "apiError.disconnect_internet_failed" = "无法确认断开结果，请刷新状态。";
 "apiError.internet_connection_unsupported_ip_method" = "此设备不支持该连接的 IP 配置。";
+"apiError.internet_dns_invalid_config" = "请输入有效的 IPv4 或 IPv6 地址作为自定义 DNS。";
 "apiError.internet_default_route_conflict" = "已有其他连接占用默认路由。";
 "apiError.internet_proxy_invalid_config" = "请检查 Sigmo 设置中的代理凭据。";
 "apiError.internet_proxy_start_failed" = "无法启动代理服务。";

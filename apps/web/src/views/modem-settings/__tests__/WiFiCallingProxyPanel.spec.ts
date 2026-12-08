@@ -64,6 +64,10 @@ describe('WiFiCallingProxyPanel', () => {
     await flushPromises()
     const toggle = wrapper.get('#wifi-proxy-enabled')
     expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('aria-describedby')).toBe('wifi-proxy-enabled-hint')
+    expect(wrapper.get('#wifi-proxy-enabled-hint').text()).toBe(
+      'Routes Wi-Fi Calling through the selected proxy. The proxy must support UDP relay.',
+    )
     await wrapper.get('select').setValue('p-1')
     const button = (label: string) => wrapper.findAll('button').find((btn) => btn.text() === label)!
 
@@ -107,6 +111,9 @@ describe('WiFiCallingProxyPanel', () => {
     })
     const wrapper = mountPanel('zh')
     await flushPromises()
+    expect(wrapper.get('#wifi-proxy-enabled-hint').text()).toBe(
+      '开启后，Wi-Fi 通话流量将通过所选的代理。代理需支持 UDP 中继。',
+    )
     await wrapper
       .findAll('button')
       .find((button) => button.text() === '添加代理')

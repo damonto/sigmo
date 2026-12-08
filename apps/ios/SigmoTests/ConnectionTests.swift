@@ -526,10 +526,13 @@ final class ConnectionTests: XCTestCase {
         state.draft.apnPassword = " secret with spaces "
         state.draft.apnAuth = "default"
         state.draft.ipType = "ipv6"
+        state.customDNSText = "9.9.9.9"
+        XCTAssertNil(state.commitDNSEdit())
         await state.updateOptions(.init(defaultRoute: true, proxyEnabled: false, alwaysOn: true))
         let draft = state.draft
         await state.load()
         XCTAssertEqual(state.draft, draft)
+        XCTAssertEqual(state.customDNSServers, ["9.9.9.9"])
         let preferenceWrites = await writes(server, suffix: "/current/preferences")
         XCTAssertTrue(preferenceWrites.isEmpty)
         await state.setConnected(true)
@@ -538,7 +541,9 @@ final class ConnectionTests: XCTestCase {
         let requests = await writes(server, suffix: "/internet-connections")
         let request = try XCTUnwrap(requests.last)
         let sent = try JSONDecoder().decode(InternetPreferences.self, from: XCTUnwrap(request.httpBody))
-        XCTAssertEqual(sent, draft.submission)
+        var expected = draft.submission
+        expected.customDNS = ["9.9.9.9"]
+        XCTAssertEqual(sent, expected)
         XCTAssertEqual(sent.apnPassword, " secret with spaces ")
         XCTAssertEqual(sent.apnAuth, "")
         XCTAssertEqual(request.timeoutInterval, 600)
@@ -753,6 +758,69 @@ final class ConnectionTests: XCTestCase {
         let requests = await writes(server, suffix: "/current/preferences")
         let body = try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(requests.last?.httpBody))
         XCTAssertEqual(Set(body.keys), ["defaultRoute", "proxyEnabled", "alwaysOn"])
+    }
+
+    func testInternetCustomDNSSavesAndClearsOnTheSameSession() async throws {
+        let server = DetailFixtureServer()
+        let detail = try await make(server)
+        let state = InternetState(detail: detail, profileID: profileID)
+        await state.load()
+        let session = try XCTUnwrap(state.connection?.sessionID)
+        let custom = ["9.9.9.9", "2001:db8::53"]
+        state.customDNSText = "9.9.9.9， 2001:db8::53"
+        let save = try XCTUnwrap(state.commitDNSEdit())
+        let saved = await save.value
+        XCTAssertTrue(saved)
+        XCTAssertNil(state.failure)
+        XCTAssertEqual(state.connection?.dns, custom)
+        XCTAssertEqual(state.connection?.sessionID, session)
+        XCTAssertEqual(state.customDNSServers, custom)
+
+        state.customDNSText = ""
+        let clear = try XCTUnwrap(state.commitDNSEdit())
+        let cleared = await clear.value
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(state.connection?.dns, ["1.1.1.1"])
+        XCTAssertEqual(state.connection?.sessionID, session)
+        let requests = await writes(server, suffix: "/current/preferences")
+        let payloads = try requests.map {
+            try JSONDecoder().decode(InternetConnectionOptions.self, from: XCTUnwrap($0.httpBody))
+        }
+        XCTAssertEqual(payloads.compactMap(\.customDNS), [custom, []])
+    }
+
+    func testInternetDNSFailedSaveKeepsInputAndConcurrentCommitsShareRetry() async throws {
+        let server = DetailFixtureServer()
+        let detail = try await make(server)
+        let state = InternetState(detail: detail, profileID: profileID)
+        await state.load()
+        let suffix = "/internet-connections/current/preferences"
+        var fixture = await server.currentConnections()
+        fixture.statuses["PUT " + suffix] = 503
+        await server.setConnectionFixture(fixture)
+
+        state.customDNSText = "9.9.9.9"
+        let save = try XCTUnwrap(state.commitDNSEdit())
+        let saved = await save.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(state.failure?.status, 503)
+        XCTAssertEqual(state.customDNSText, "9.9.9.9")
+        XCTAssertEqual(state.connection?.dns, ["1.1.1.1"])
+
+        fixture.statuses = [:]
+        await server.setConnectionFixture(fixture)
+        await server.holdNext(suffix)
+        let retry = try XCTUnwrap(state.commitDNSEdit())
+        await server.waitForHeldRequest()
+        let concurrent = state.commitDNSEdit()
+        await server.release()
+        let retried = await retry.value
+        let sharedResult = await concurrent?.value
+        XCTAssertTrue(retried)
+        XCTAssertEqual(sharedResult, true)
+        XCTAssertEqual(state.connection?.dns, ["9.9.9.9"])
+        let requests = await writes(server, suffix: suffix)
+        XCTAssertEqual(requests.count, 2)
     }
 
     func testInternetTimeoutReconcilesWithoutConnectingAgain() async throws {

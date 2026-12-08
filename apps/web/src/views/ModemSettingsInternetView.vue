@@ -27,6 +27,7 @@ const {
   internetAPNUsername,
   internetAPNPassword,
   internetAPNAuth,
+  internetCustomDNS,
   internetDefaultRoute,
   internetProxyEnabled,
   internetAlwaysOn,
@@ -65,6 +66,7 @@ const { result, running, failure, readFailed, canRun, run } = useModemSpeedTest(
       v-model:apn-username="internetAPNUsername"
       v-model:apn-password="internetAPNPassword"
       v-model:apn-auth="internetAPNAuth"
+      v-model:custom-dns="internetCustomDNS"
       v-model:default-route="internetDefaultRoute"
       v-model:proxy-enabled="internetProxyEnabled"
       v-model:always-on="internetAlwaysOn"

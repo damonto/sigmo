@@ -16,11 +16,12 @@ import (
 )
 
 type testSystemDNS struct {
-	links            map[string]linkIdentity
-	configs          map[int32]linkDNS
-	checkErr         error
-	failDomains      bool
-	failClearServers bool
+	links                map[string]linkIdentity
+	configs              map[int32]linkDNS
+	checkErr             error
+	failDomains          bool
+	failClearServers     bool
+	failAfterServerWrite bool
 }
 
 func newTestSystemDNS(names ...string) *testSystemDNS {
@@ -57,6 +58,10 @@ func (r *testSystemDNS) setServers(ctx context.Context, index int32, servers []n
 	config := r.configs[index]
 	config.servers = slices.Clone(servers)
 	r.configs[index] = config
+	if r.failAfterServerWrite {
+		r.failAfterServerWrite = false
+		return errors.New("lost DNS server write response")
+	}
 	return nil
 }
 
@@ -78,7 +83,7 @@ func dnsTestRoute(name string, family, metric int) netlink.DefaultRoute {
 }
 
 func dnsTestConnection(route netlink.DefaultRoute, dns string) trackedConnection {
-	return trackedConnection{interfaceName: route.Interface, routes: []netlink.DefaultRoute{route}, dns: []string{dns}, routeMetric: route.Metric}
+	return trackedConnection{interfaceName: route.Interface, routes: []netlink.DefaultRoute{route}, carrierDNS: []string{dns}, routeMetric: route.Metric}
 }
 
 func newDNSConnector(t *testing.T, resolver *testSystemDNS, routes *[]netlink.DefaultRoute) *Connector {
@@ -125,6 +130,75 @@ func TestCorruptDNSStateDoesNotPreventDefaultRoute(t *testing.T) {
 	}
 }
 
+func TestSystemDNSUpdatesCurrentOwner(t *testing.T) {
+	ctx := t.Context()
+	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, defaultRouteMetric)
+	routes := []netlink.DefaultRoute{route}
+	resolver := newTestSystemDNS("wwan0", "vpn0")
+	c := newDNSConnector(t, resolver, &routes)
+	tracked := dnsTestConnection(route, "10.0.0.53")
+	tracked.prefs.DefaultRoute = true
+	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	assertServers := func(want ...netip.Addr) {
+		t.Helper()
+		if got := resolver.configs[1].servers; !slices.Equal(got, want) {
+			t.Fatalf("host DNS = %v, want %v", got, want)
+		}
+	}
+	carrier := netip.MustParseAddr("10.0.0.53")
+	custom := netip.MustParseAddr("9.9.9.9")
+	assertServers(carrier)
+	tracked.prefs.CustomDNS = []string{custom.String(), "2001:db8::53"}
+	resolver.failAfterServerWrite = true
+	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	assertServers(carrier)
+	state, err := c.loadSystemDNS(ctx)
+	if err != nil || state.Pending != nil || len(state.Owners) != 1 || !slices.Equal(state.Owners[0].Servers, []netip.Addr{carrier}) {
+		t.Fatalf("DNS state after rollback = %+v, %v", state, err)
+	}
+	c.setConnectionAndPreference("modem", tracked, tracked.prefs)
+	if err := c.recoverSystemDNS(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertServers(custom)
+	tracked.prefs.CustomDNS = []string{"2001:db8::53"}
+	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	assertServers()
+	tracked.prefs.CustomDNS = nil
+	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	assertServers(carrier)
+	vpn := linkDNS{servers: []netip.Addr{netip.MustParseAddr("192.0.2.53")}, domains: []dnsDomain{rootDNSDomain}}
+	resolver.configs[2] = vpn
+	tracked.prefs.CustomDNS = []string{custom.String()}
+	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	assertServers()
+	if got := resolver.configs[2]; !slices.Equal(got.servers, vpn.servers) || !slices.Equal(got.domains, vpn.domains) {
+		t.Fatalf("VPN DNS changed: %+v", got)
+	}
+}
+
+func TestSystemDNSUpdatesPreviousOwnerWithoutTakingOver(t *testing.T) {
+	ctx := t.Context()
+	ipv4 := dnsTestRoute("wwan0", netlink.FamilyIPv4, defaultRouteMetric)
+	ipv6 := dnsTestRoute("wwan1", netlink.FamilyIPv6, defaultRouteMetric)
+	routes := []netlink.DefaultRoute{ipv4, ipv6}
+	resolver := newTestSystemDNS(ipv4.Interface, ipv6.Interface)
+	c := newDNSConnector(t, resolver, &routes)
+	first := dnsTestConnection(ipv4, "10.0.0.53")
+	second := dnsTestConnection(ipv6, "2001:db8::53")
+	c.configureDefaultRouteDNS(ctx, "first", first)
+	c.configureDefaultRouteDNS(ctx, "second", second)
+	first.prefs.CustomDNS = []string{"9.9.9.9"}
+	c.refreshDefaultRouteDNS(ctx, "first", first)
+	if dnsConfigured(resolver.configs[1]) || !slices.Equal(resolver.configs[2].servers, []netip.Addr{netip.MustParseAddr("2001:db8::53")}) {
+		t.Fatalf("updating the previous owner took over host DNS: %+v", resolver.configs)
+	}
+	c.releaseSystemDNS(ctx, second.interfaceName)
+	if dnsConfigured(resolver.configs[2]) || !slices.Equal(resolver.configs[1].servers, []netip.Addr{netip.MustParseAddr("9.9.9.9")}) {
+		t.Fatalf("updated DNS was not restored: %+v", resolver.configs)
+	}
+}
+
 func updateTestDefaultRoute(ctx context.Context, c *Connector, modemID string, tracked trackedConnection, enabled bool) (trackedConnection, error) {
 	return c.updateTrackedPreferences(ctx, fakeInternetModem{modemID: modemID}, tracked, ConnectionPreferences{
 		DefaultRoute: enabled,
@@ -139,7 +213,7 @@ func TestDefaultRouteDoesNotRequireDNS(t *testing.T) {
 		setup func(*testSystemDNS, *trackedConnection)
 	}{
 		{"unsupported resolver", func(r *testSystemDNS, _ *trackedConnection) { r.checkErr = errSystemDNSUnavailable }},
-		{"no carrier DNS", func(_ *testSystemDNS, tracked *trackedConnection) { tracked.dns = nil }},
+		{"no carrier DNS", func(_ *testSystemDNS, tracked *trackedConnection) { tracked.carrierDNS = nil }},
 		{"external default DNS", func(r *testSystemDNS, _ *trackedConnection) {
 			r.configs[2] = linkDNS{servers: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, domains: []dnsDomain{rootDNSDomain}}
 		}},
@@ -427,6 +501,11 @@ func TestSystemDNSKeepsIPv6WhenIPv4RouteLosesPreference(t *testing.T) {
 	current, _ := c.connection("modem")
 	if !current.prefs.DefaultRoute || !dnsConfigured(resolver.configs[1]) {
 		t.Fatalf("reconciliation removed the IPv6 default and DNS: %+v, %+v", routes, resolver.configs[1])
+	}
+	current.prefs.CustomDNS = []string{"2001:db8::54"}
+	c.refreshDefaultRouteDNS(ctx, "modem", current)
+	if got := resolver.configs[1].servers; !slices.Equal(got, []netip.Addr{netip.MustParseAddr("2001:db8::54")}) {
+		t.Fatalf("host DNS = %v, want the IPv6 override", got)
 	}
 }
 

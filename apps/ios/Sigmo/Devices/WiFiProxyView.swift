@@ -102,6 +102,8 @@ struct WiFiProxyView: View {
                         .disabled(!connection.canChange || action != nil)
                 }
             }
+        } footer: {
+            if connection.settings != nil { Text("connection.wifiProxy.useProxyHint") }
         }
     }
 

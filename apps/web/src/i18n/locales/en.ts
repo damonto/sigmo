@@ -280,6 +280,7 @@ const en = {
     name: 'Sigmo',
   },
   errors: {
+    internet_dns_invalid_config: 'Enter valid IPv4 or IPv6 addresses for custom DNS.',
     internet_default_route_conflict: 'Another connection already controls the default route.',
     transfer_request_expired: 'This transfer request expired or was already answered.',
     authentication_failed: 'Sign-in was not accepted. Start again.',
@@ -1356,9 +1357,6 @@ const en = {
       internetTitle: 'Internet',
       internetAPNLabel: 'APN',
       internetAPNPlaceholder: 'APN',
-      internetAdvancedTitle: 'Advanced settings',
-      internetAdvancedDescription:
-        'Only change these when your carrier requires a specific IP family or APN credentials.',
       internetIPTypeLabel: 'IP Type',
       internetIPTypePlaceholder: 'Select IP type',
       internetAPNUsernameLabel: 'Username',
@@ -1383,8 +1381,11 @@ const en = {
       internetInterface: 'Interface',
       internetBandwidth: 'Bandwidth',
       internetIPv4IPv6: 'IPv4/IPv6',
-      internetAPNProfileTitle: 'APN Profile',
       internetPreferencesTitle: 'Connection Preferences',
+      internetCustomDNSLabel: 'Custom DNS',
+      internetCustomDNSDescription:
+        'Separate IPv4 or IPv6 addresses with commas or spaces. Leave blank to use carrier DNS.',
+      internetCustomDNSSave: 'Save DNS',
       internetIPInfoTitle: 'IP Information',
       internetPublicInfoTitle: 'Public Network',
       internetPublicIP: 'IP',
@@ -1457,6 +1458,8 @@ const en = {
         saveFailed: 'Could not save the SOCKS5 proxy.',
         checkFailed: 'Could not test the SOCKS5 proxy.',
         useProxy: 'Use SOCKS5 Proxy',
+        useProxyHint:
+          'Routes Wi-Fi Calling through the selected proxy. The proxy must support UDP relay.',
         switchProxy: 'Switch Proxy',
         namePlaceholder: 'Office proxy',
         hostPlaceholder: 'proxy.example.com',

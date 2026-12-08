@@ -825,15 +825,16 @@ func (t *coreTools) getPublicIP(ctx context.Context, _ *mcp.CallToolRequest, _ m
 }
 
 type connectInternetInput struct {
-	ModemID      string `json:"modemId"`
-	APN          string `json:"apn,omitempty"`
-	IPType       string `json:"ipType,omitempty"`
-	APNUsername  string `json:"apnUsername,omitempty"`
-	APNPassword  string `json:"apnPassword,omitempty"`
-	APNAuth      string `json:"apnAuth,omitempty"`
-	DefaultRoute bool   `json:"defaultRoute"`
-	ProxyEnabled bool   `json:"proxyEnabled"`
-	AlwaysOn     bool   `json:"alwaysOn"`
+	ModemID      string   `json:"modemId"`
+	APN          string   `json:"apn,omitempty"`
+	IPType       string   `json:"ipType,omitempty"`
+	APNUsername  string   `json:"apnUsername,omitempty"`
+	APNPassword  string   `json:"apnPassword,omitempty"`
+	APNAuth      string   `json:"apnAuth,omitempty"`
+	CustomDNS    []string `json:"customDNS,omitzero" jsonschema:"DNS server IP addresses. Omit to keep the saved list, or pass an empty list to use carrier DNS."`
+	DefaultRoute bool     `json:"defaultRoute"`
+	ProxyEnabled bool     `json:"proxyEnabled"`
+	AlwaysOn     bool     `json:"alwaysOn"`
 }
 
 func connectInternetModemIDs(input connectInternetInput) []string { return []string{input.ModemID} }
@@ -841,18 +842,22 @@ func connectPreferences(input connectInternetInput) internetcore.Preferences {
 	return internetcore.Preferences{
 		APN: input.APN, IPType: input.IPType, APNUsername: input.APNUsername, APNPassword: input.APNPassword,
 		APNAuth: input.APNAuth, DefaultRoute: input.DefaultRoute, ProxyEnabled: input.ProxyEnabled, AlwaysOn: input.AlwaysOn,
+		CustomDNS: input.CustomDNS,
 	}
 }
 func (t *coreTools) connectInternetPolicy() GuardedToolPolicy[connectInternetInput] {
 	return GuardedToolPolicy[connectInternetInput]{
 		Validate: func(ctx context.Context, input connectInternetInput) error {
 			if err := internetcore.ValidatePreferences(connectPreferences(input)); err != nil {
+				if errors.Is(err, internetcore.ErrInvalidCustomDNS) {
+					return NewToolError("invalid_request", err.Error(), err)
+				}
 				return NewToolError("invalid_request", "IP type or APN authentication method is unsupported", err)
 			}
 			return t.validateModem(ctx, input.ModemID)
 		},
 		Confirmation: func(input connectInternetInput) string {
-			return fmt.Sprintf("Connect modem %q to the Internet using APN %q (default route: %t, proxy: %t)?", input.ModemID, input.APN, input.DefaultRoute, input.ProxyEnabled)
+			return fmt.Sprintf("Connect modem %q to the Internet using APN %q (default route: %t, proxy: %t, DNS: %s)?", input.ModemID, input.APN, input.DefaultRoute, input.ProxyEnabled, dnsConfirmation(input.CustomDNS))
 		},
 	}
 }
@@ -889,10 +894,21 @@ func (t *coreTools) disconnectInternet(ctx context.Context, _ *mcp.CallToolReque
 }
 
 type internetPreferencesInput struct {
-	ModemID      string `json:"modemId"`
-	DefaultRoute bool   `json:"defaultRoute"`
-	ProxyEnabled bool   `json:"proxyEnabled"`
-	AlwaysOn     bool   `json:"alwaysOn"`
+	ModemID      string   `json:"modemId"`
+	DefaultRoute bool     `json:"defaultRoute"`
+	ProxyEnabled bool     `json:"proxyEnabled"`
+	AlwaysOn     bool     `json:"alwaysOn"`
+	CustomDNS    []string `json:"customDNS,omitzero" jsonschema:"DNS server IP addresses. Omit to keep the saved list, or pass an empty list to use carrier DNS."`
+}
+
+func dnsConfirmation(servers []string) string {
+	if servers == nil {
+		return "saved settings"
+	}
+	if len(servers) == 0 {
+		return "carrier DNS"
+	}
+	return strings.Join(servers, ", ")
 }
 
 func internetPreferencesModemIDs(input internetPreferencesInput) []string {
@@ -901,10 +917,13 @@ func internetPreferencesModemIDs(input internetPreferencesInput) []string {
 func (t *coreTools) internetPreferencesPolicy() GuardedToolPolicy[internetPreferencesInput] {
 	return GuardedToolPolicy[internetPreferencesInput]{
 		Validate: func(ctx context.Context, input internetPreferencesInput) error {
+			if _, err := internetcore.NormalizeCustomDNS(input.CustomDNS); err != nil {
+				return NewToolError("invalid_request", err.Error(), err)
+			}
 			return t.validateModem(ctx, input.ModemID)
 		},
 		Confirmation: func(input internetPreferencesInput) string {
-			return fmt.Sprintf("Update Internet preferences for modem %q (default route: %t, proxy: %t, always-on: %t)? This can affect host connectivity.", input.ModemID, input.DefaultRoute, input.ProxyEnabled, input.AlwaysOn)
+			return fmt.Sprintf("Update Internet preferences for modem %q (default route: %t, proxy: %t, always-on: %t, DNS: %s)? This can affect host connectivity.", input.ModemID, input.DefaultRoute, input.ProxyEnabled, input.AlwaysOn, dnsConfirmation(input.CustomDNS))
 		},
 	}
 }
@@ -913,7 +932,9 @@ func (t *coreTools) setInternetPreferences(ctx context.Context, _ *mcp.CallToolR
 	if err != nil {
 		return nil, OperationError("find modem", err)
 	}
-	value, err := t.internet.UpdatePreferences(ctx, device, internetcore.ConnectionPreferences{DefaultRoute: input.DefaultRoute, ProxyEnabled: input.ProxyEnabled, AlwaysOn: input.AlwaysOn})
+	value, err := t.internet.UpdatePreferences(ctx, device, internetcore.ConnectionPreferences{
+		DefaultRoute: input.DefaultRoute, ProxyEnabled: input.ProxyEnabled, AlwaysOn: input.AlwaysOn, CustomDNS: input.CustomDNS,
+	})
 	if err != nil {
 		return nil, OperationError("set Internet preferences", err)
 	}

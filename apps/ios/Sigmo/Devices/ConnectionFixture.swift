@@ -90,6 +90,7 @@ struct ConnectionFixture: Sendable {
             internet.preferences.defaultRoute = options.defaultRoute
             internet.preferences.proxyEnabled = options.proxyEnabled
             internet.preferences.alwaysOn = options.alwaysOn
+            if let customDNS = options.customDNS { internet.preferences.customDNS = customDNS }
             try interruptWriteIfNeeded()
             return try reply(internet)
         case ("GET", "/internet-connections/public"):
@@ -274,7 +275,8 @@ struct ConnectionFixtureInternet: Encodable, Sendable {
         try values.encode(connected ? bearer : 0, forKey: .bearer)
         try values.encode(connected ? ["10.0.0.2/24"] : [], forKey: .ipv4Addresses)
         try values.encode(connected ? ["2001:db8::2/64"] : [], forKey: .ipv6Addresses)
-        try values.encode(connected ? ["1.1.1.1"] : [], forKey: .dns)
+        let servers = preferences.customDNS.isEmpty ? ["1.1.1.1"] : preferences.customDNS
+        try values.encode(connected ? servers : [], forKey: .dns)
         try values.encode(connected ? 65 : 0, forKey: .durationSeconds)
         try values.encode(connected ? 4096 : 0, forKey: .txBytes)
         try values.encode(connected ? 8192 : 0, forKey: .rxBytes)

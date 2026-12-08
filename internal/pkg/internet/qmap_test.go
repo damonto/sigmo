@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestQMAPMigrationPreferencesKeepTrackedFrontendSettings(t *testing.T) {
 	}
 
 	got := connector.qmapMigrationPreferences(t.Context(), fakeInternetModem{modemID: "modem-1"}, nil)
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("qmapMigrationPreferences() = %+v, want %+v", got, want)
 	}
 }
@@ -390,7 +391,7 @@ func TestQMAPProxyLifecycle(t *testing.T) {
 			}}}, nil
 		},
 		configureNetwork: func(_ context.Context, _ connectionStateStore, _ string, prefs Preferences, _ qmapLinkConfig, _ defaultRouteOps) (trackedConnection, error) {
-			return trackedConnection{interfaceName: interfaceName, prefs: prefs, dns: slices.Clone(wantDNS)}, nil
+			return trackedConnection{interfaceName: interfaceName, prefs: prefs, carrierDNS: slices.Clone(wantDNS)}, nil
 		},
 		removeMuxes: func(_ *mmodem.Modem, muxIDs ...uint8) error {
 			removed = append(removed, muxIDs...)

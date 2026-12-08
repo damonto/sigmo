@@ -6,6 +6,9 @@ final class InternetState {
     let scope: ProfileConnectionScope
     private(set) var connection: DetailInternet?
     var draft = InternetPreferences.automatic
+    private var customDNSDraft: [String]?
+    private var dnsInput: String?
+    private var dnsSaveTask: Task<Bool, Never>?
     private(set) var loading = false
     private(set) var updating = false
     private(set) var loadFailure: BackendFailure?
@@ -38,6 +41,15 @@ final class InternetState {
         connected && canChange && speedTestStatus != nil && !speedTestReadFailed && !speedTestLoading && !speedTesting
     }
     var options: InternetConnectionOptions { connected ? connection?.preferences.connectionOptions ?? draft.connectionOptions : draft.connectionOptions }
+    var customDNSServers: [String] {
+        if !connected, let customDNSDraft { return customDNSDraft }
+        return connection?.preferences.customDNS ?? []
+    }
+    var customDNSText: String {
+        get { dnsInput ?? customDNSServers.joined(separator: ", ") }
+        set { dnsInput = newValue }
+    }
+    var savingDNS: Bool { dnsSaveTask != nil }
     var status: ConnectionStatus {
         guard let connection else { return loadFailure == nil ? .loading : .unknown }
         guard connection.knownStatus else { return .unknown }
@@ -156,14 +168,48 @@ final class InternetState {
         guard canChange, enabled != connected else { return }
         if enabled, !draft.valid { failure = .local("connection.invalidAPN"); return }
         let id = scope.modemID
-        let preferences = draft.submission
+        var preferences = draft.submission
+        preferences.customDNS = customDNSServers
+        let submitted = preferences
         await change(acceptPreferences: enabled) { api, token in
             if enabled {
-                _ = try await api.connectInternet(id, preferences: preferences, token: token)
+                _ = try await api.connectInternet(id, preferences: submitted, token: token)
             } else {
                 try await api.disconnectInternet(id, token: token)
             }
         }
+        if enabled, failure == nil, !Task.isCancelled { customDNSDraft = nil }
+    }
+
+    @discardableResult
+    func commitDNSEdit() -> Task<Bool, Never>? {
+        if let dnsSaveTask { return dnsSaveTask }
+        guard let input = dnsInput, canEditOptions else { return nil }
+        let servers = input.split { $0.isWhitespace || $0 == "," || $0 == "，" }.map(String.init)
+        if servers == customDNSServers {
+            dnsInput = nil
+            return nil
+        }
+        if !connected {
+            customDNSDraft = servers
+            dnsInput = nil
+            return nil
+        }
+
+        // A save triggered by leaving the page must outlive the view's tasks.
+        let save = Task {
+            defer { dnsSaveTask = nil }
+            guard connected, canChange else { return false }
+            var next = options
+            next.customDNS = servers
+            await updateOptions(next)
+            guard scope.available, failure == nil, !Task.isCancelled else { return false }
+            customDNSDraft = nil
+            if dnsInput == input { dnsInput = nil }
+            return true
+        }
+        dnsSaveTask = save
+        return save
     }
 
     func updateOptions(_ options: InternetConnectionOptions) async {
@@ -202,6 +248,8 @@ final class InternetState {
         publicRevision += 1
         connection = nil
         draft = .automatic
+        customDNSDraft = nil
+        dnsInput = nil
         draftBaseline = nil
         publicSessionID = nil
         publicInfo = nil

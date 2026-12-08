@@ -122,9 +122,18 @@ const udpAddress = (step: WiFiProxyCheckStep) => {
     </CardHeader>
     <CardContent class="space-y-4 px-4">
       <div class="flex items-center justify-between gap-3">
-        <Label for="wifi-proxy-enabled">{{ t(prefix + 'useProxy') }}</Label>
+        <div class="min-w-0 flex-1 space-y-1">
+          <Label for="wifi-proxy-enabled">{{ t(prefix + 'useProxy') }}</Label>
+          <p
+            id="wifi-proxy-enabled-hint"
+            class="text-xs leading-5 text-muted-foreground"
+          >
+            {{ t(prefix + 'useProxyHint') }}
+          </p>
+        </div>
         <Switch
           id="wifi-proxy-enabled"
+          aria-describedby="wifi-proxy-enabled-hint"
           :model-value="usingProxy"
           :disabled="toggleDisabled"
           @update:model-value="toggleProxy"

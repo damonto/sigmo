@@ -9,20 +9,22 @@ import (
 )
 
 type ConnectRequest struct {
-	APN          string `json:"apn" validate:"omitempty,max=100"`
-	IPType       string `json:"ipType" validate:"omitempty,max=20"`
-	APNUsername  string `json:"apnUsername" validate:"omitempty,max=100"`
-	APNPassword  string `json:"apnPassword" validate:"omitempty,max=100"`
-	APNAuth      string `json:"apnAuth" validate:"omitempty,max=50"`
-	DefaultRoute bool   `json:"defaultRoute"`
-	ProxyEnabled bool   `json:"proxyEnabled"`
-	AlwaysOn     bool   `json:"alwaysOn"`
+	APN          string   `json:"apn" validate:"omitempty,max=100"`
+	IPType       string   `json:"ipType" validate:"omitempty,max=20"`
+	APNUsername  string   `json:"apnUsername" validate:"omitempty,max=100"`
+	APNPassword  string   `json:"apnPassword" validate:"omitempty,max=100"`
+	APNAuth      string   `json:"apnAuth" validate:"omitempty,max=50"`
+	CustomDNS    []string `json:"customDNS"`
+	DefaultRoute bool     `json:"defaultRoute"`
+	ProxyEnabled bool     `json:"proxyEnabled"`
+	AlwaysOn     bool     `json:"alwaysOn"`
 }
 
 type UpdatePreferencesRequest struct {
-	DefaultRoute bool `json:"defaultRoute"`
-	ProxyEnabled bool `json:"proxyEnabled"`
-	AlwaysOn     bool `json:"alwaysOn"`
+	DefaultRoute bool     `json:"defaultRoute"`
+	ProxyEnabled bool     `json:"proxyEnabled"`
+	AlwaysOn     bool     `json:"alwaysOn"`
+	CustomDNS    []string `json:"customDNS"`
 }
 
 type ConnectionResponse struct {
@@ -41,7 +43,8 @@ type ConnectionResponse struct {
 	Bearer          uint64   `json:"bearer" jsonschema:"process-owned modem bearer identifier; zero while disconnected"`
 	IPv4Addresses   []string `json:"ipv4Addresses" jsonschema:"assigned IPv4 addresses in CIDR notation"`
 	IPv6Addresses   []string `json:"ipv6Addresses" jsonschema:"assigned IPv6 addresses in CIDR notation"`
-	DNS             []string `json:"dns" jsonschema:"DNS server addresses assigned to the connection"`
+	DNS             []string `json:"dns" jsonschema:"DNS server addresses selected for the active connection"`
+	CustomDNS       []string `json:"customDNS" jsonschema:"configured DNS override; empty selects carrier DNS"`
 	DurationSeconds uint32   `json:"durationSeconds" jsonschema:"elapsed connection duration in seconds"`
 	TXBytes         uint64   `json:"txBytes" jsonschema:"bytes transmitted through this connection"`
 	RXBytes         uint64   `json:"rxBytes" jsonschema:"bytes received through this connection"`

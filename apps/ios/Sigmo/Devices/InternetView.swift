@@ -3,7 +3,7 @@ import SwiftUI
 struct InternetView: View {
     private enum Action {
         case connect(Bool)
-        case options(InternetConnectionOptions, keyPath: WritableKeyPath<InternetConnectionOptions, Bool>)
+        case option(WritableKeyPath<InternetConnectionOptions, Bool>, Bool)
     }
     private struct PublicLookup: Equatable {
         let sessionID: String
@@ -13,6 +13,8 @@ struct InternetView: View {
     @State private var traffic = InternetTrafficState()
     @State private var action: ConnectionAction<Action>?
     @State private var publicRetry = 0
+    @State private var dnsFieldFrame = CGRect.zero
+    @FocusState private var dnsFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     init(detail: ModemDetailState, profileID: String?) {
@@ -28,15 +30,18 @@ struct InternetView: View {
         let target = trafficTarget
         let lookup = state.connection.flatMap(\.sessionID).map { PublicLookup(sessionID: $0, retry: publicRetry) }
         let action = action
+        // Reopening the page can overlap a DNS save started by the previous page.
+        let waitingForInitialRead = state.connection == nil && state.scope.detail.busy
         return Form {
             ConnectionRadioNotice(scope: state.scope)
             Section {
                 InternetTrafficCard(traffic: traffic, target: target, accent: .accentColor, status: state.status)
                     .listRowInsets(EdgeInsets())
             }
-            InternetSpeedTestSection(state: state, updatingConnection: action != nil)
+            InternetSpeedTestSection(state: state, updatingConnection: action != nil || state.savingDNS)
             if state.connection != nil {
                 connectionOptions
+                dnsSetting
                 configuration
             }
             if let connection = state.connection, connection.connected {
@@ -44,7 +49,12 @@ struct InternetView: View {
             }
         }
         .navigationTitle("connection.internet")
+        .scrollDismissesKeyboard(.interactively)
+        .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
+            if !dnsFieldFrame.contains(tap.location) { dnsFocused = false }
+        }, including: dnsFocused ? .all : .subviews)
         .modifier(ConnectionLifecycle(scope: state.scope,
+                                      refreshID: waitingForInitialRead ? 1 : 0,
                                       reload: { await state.reload() }, cancelAction: { self.action = nil }))
         .task(id: target) {
             if let target { await traffic.observe(state.scope.detail, target: target) }
@@ -62,6 +72,10 @@ struct InternetView: View {
             await state.reload()
             await state.loadSpeedTest()
         }
+        .onChange(of: dnsFocused) { _, focused in
+            if !focused { state.commitDNSEdit() }
+        }
+        .onDisappear { state.commitDNSEdit() }
         .detailErrorAlert($state.failure)
     }
 
@@ -73,7 +87,7 @@ struct InternetView: View {
                 )) {
                     InlineProgressLabel(isWorking: changingConnection) { Text("connection.internetConnection") }
                 }
-                .disabled(!state.canChange || action != nil)
+                .disabled(!state.canChange || action != nil || state.savingDNS)
                 .accessibilityIdentifier("internetConnected")
             } footer: {
                 if state.canEditAPN { Text("connection.internetDraftHint") }
@@ -89,16 +103,43 @@ struct InternetView: View {
 
     private var configuration: some View {
         let apn = state.draft.apn.isEmpty ? detailText("connection.automatic") : state.draft.apn
-        return Section("connection.networkConfiguration") {
+        return Section("connection.apn") {
             NavigationLink {
                 InternetAPNView(state: state)
             } label: {
                 LabeledContent("connection.apn", value: apn)
             }
-            .disabled(state.busy || action != nil)
+            .disabled(state.busy || action != nil || state.savingDNS)
             .accessibilityLabel(Text("connection.apnAccessibility"))
             .accessibilityValue(apn)
             .accessibilityIdentifier("internetAPN")
+        }
+    }
+
+    private var dnsSetting: some View {
+        @Bindable var state = state
+        let carrierDNS = state.customDNSServers.isEmpty ? state.connection?.dns ?? [] : []
+        let placeholder = carrierDNS.isEmpty ? detailText("connection.automatic") : carrierDNS.joined(separator: ", ")
+        return Section {
+            LabeledContent {
+                TextField("DNS", text: $state.customDNSText, prompt: Text(verbatim: placeholder))
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dnsFieldFrame = $0 }
+                    .focused($dnsFocused)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        dnsFocused = false
+                        state.commitDNSEdit()
+                    }
+                    .disabled(!state.canEditOptions || action != nil || state.savingDNS)
+                    .accessibilityIdentifier("internetCustomDNS")
+            } label: {
+                Text("DNS")
+            }
+        } footer: {
+            Text("connection.customDNSHint")
         }
     }
 
@@ -107,15 +148,11 @@ struct InternetView: View {
         Section {
             Toggle(isOn: Binding(
                 get: { state.options[keyPath: keyPath] },
-                set: { value in
-                    var options = state.options
-                    options[keyPath: keyPath] = value
-                    action = .init(value: .options(options, keyPath: keyPath))
-                }
+                set: { action = .init(value: .option(keyPath, $0)) }
             )) {
                 InlineProgressLabel(isWorking: changingOption(keyPath)) { Text(title) }
             }
-            .disabled(!state.canEditOptions || action != nil)
+            .disabled(!state.canEditOptions || action != nil || state.savingDNS)
             .accessibilityIdentifier(identifier)
         } footer: {
             Text(hint)
@@ -129,7 +166,7 @@ struct InternetView: View {
     }
 
     private func changingOption(_ keyPath: WritableKeyPath<InternetConnectionOptions, Bool>) -> Bool {
-        if case .options(_, let pendingKeyPath) = action?.value { return pendingKeyPath == keyPath }
+        if case .option(let pendingKeyPath, _) = action?.value { return pendingKeyPath == keyPath }
         return false
     }
 
@@ -208,11 +245,17 @@ struct InternetView: View {
 
     private func perform(_ action: ConnectionAction<Action>) async {
         guard self.action?.id == action.id, !Task.isCancelled else { return }
+        defer { if self.action?.id == action.id { self.action = nil } }
+        dnsFocused = false
+        if let save = state.commitDNSEdit(), !(await save.value) { return }
+        guard !Task.isCancelled else { return }
         switch action.value {
         case .connect(let enabled): await state.setConnected(enabled)
-        case .options(let options, _): await state.updateOptions(options)
+        case .option(let keyPath, let enabled):
+            var options = state.options
+            options[keyPath: keyPath] = enabled
+            await state.updateOptions(options)
         }
-        if self.action?.id == action.id, !Task.isCancelled { self.action = nil }
     }
 }
 

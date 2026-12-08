@@ -269,14 +269,14 @@ func (c *Connector) connectQMAPLocked(ctx context.Context, modem *mmodem.Modem, 
 func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.Modem, prefs Preferences, mode connectionMode) (_ *Connection, resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	prefs = normalizePreferences(prefs)
-	if err := ValidatePreferences(prefs); err != nil {
+	prefs, err := validatedPreferences(prefs)
+	if err != nil {
 		return nil, err
 	}
 	access := modemAccess{modem: modem}
 	profileID := access.profileID()
 	prefs = c.connectionPreferences(ctx, access, profileID, prefs)
-	if prefs.AlwaysOn && profileID == "" {
+	if profileID == "" && prefs.requiresProfile() {
 		return nil, ErrProfileIDRequired
 	}
 	if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
@@ -356,6 +356,7 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 	}
 	tracked.modemGeneration = modem.Generation()
 	tracked.profileID = profileID
+	tracked.prefs = networkPrefs
 	c.startConnectionMonitoring(&tracked)
 	connection.tracked = tracked
 	proxyConfigured := false
@@ -385,7 +386,7 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 			ctx,
 			modem.EquipmentIdentifier,
 			connection.tracked.interfaceName,
-			connection.tracked.dns,
+			connection.tracked.connectionDNS(),
 			true,
 		); err != nil {
 			return nil, fmt.Errorf("configure QMAP proxy: %w", err)
@@ -524,7 +525,7 @@ func (c *qmapConnection) response() *Connection {
 		Status: StatusConnected, APN: prefs.APN, IPType: ipType,
 		SessionID:    c.tracked.sessionID(),
 		DefaultRoute: prefs.DefaultRoute, ProxyEnabled: prefs.ProxyEnabled,
-		AlwaysOn: prefs.AlwaysOn, DNS: slices.Clone(c.tracked.dns),
+		AlwaysOn: prefs.AlwaysOn, DNS: c.tracked.connectionDNS(), CustomDNS: slices.Clone(prefs.CustomDNS),
 		InterfaceName: c.tracked.interfaceName, RouteMetric: c.tracked.routeMetric,
 	}
 	for _, prefix := range c.tracked.addresses {
@@ -582,7 +583,7 @@ type qmapLinkConfig struct {
 
 func configureQMAPNetwork(ctx context.Context, state connectionStateStore, modemID string, prefs Preferences, config qmapLinkConfig, routeOps defaultRouteOps) (tracked trackedConnection, err error) {
 	routeOps = routeOps.withDefaults()
-	tracked = trackedConnection{prefs: prefs, dns: slices.Clone(config.dns), routeMetric: routeMetric(prefs.DefaultRoute)}
+	tracked = trackedConnection{prefs: prefs, carrierDNS: slices.Clone(config.dns), routeMetric: routeMetric(prefs.DefaultRoute)}
 	if strings.TrimSpace(config.interfaceName) == "" {
 		return tracked, errors.New("QMAP interface is required")
 	}

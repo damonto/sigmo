@@ -55,7 +55,7 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 						interfaceName: "qmimux0",
 						addresses:     []netip.Prefix{netip.MustParsePrefix("10.0.0.2/30")},
 						prefs:         prefs,
-						dns:           []string{"1.1.1.1"},
+						carrierDNS:    []string{"1.1.1.1"},
 					}, nil
 				},
 				removeMuxes: func(*mmodem.Modem, ...uint8) error { return nil },

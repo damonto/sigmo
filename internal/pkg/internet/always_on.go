@@ -147,12 +147,13 @@ func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, be
 	}
 	tracked.profileID = profileID
 	tracked.prefs.AlwaysOn = true
-	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.dns, tracked.prefs); err != nil {
+	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), tracked.prefs); err != nil {
 		return err
 	}
 	if err := c.saveInternetPreferences(ctx, profileID, tracked.prefs); err != nil {
 		return fmt.Errorf("sync always on state: %w", err)
 	}
+	c.adoptSystemDNS(ctx, modemID, tracked)
 	c.setConnectionAndPreference(modemID, tracked, tracked.prefs)
 	return nil
 }

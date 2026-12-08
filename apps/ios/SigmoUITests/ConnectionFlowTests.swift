@@ -226,6 +226,32 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertFalse(button.isEnabled)
     }
 
+    func testInternetDNSSavesWhenEditingEndsOrLeavingPage() {
+        let app = launch()
+        tap(app.buttons["profileInternet"], in: app)
+        let field = app.textFields["internetCustomDNS"]
+        tap(field, in: app)
+        XCTAssertEqual(field.value as? String, "1.1.1.1")
+        field.typeText("9.9.9.9\n")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND value == %@", "9.9.9.9"), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+
+        replace(field, with: "9.9.9.9  149.112.112.112", in: app)
+        app.staticTexts.matching(identifier: "DNS").firstMatch.tap()
+        let savedAfterTap = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true AND value == %@", "9.9.9.9, 149.112.112.112"), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [savedAfterTap], timeout: 10), .completed)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+
+        replace(field, with: "8.8.8.8", in: app)
+        back(app)
+        tap(app.buttons["profileInternet"], in: app)
+        reveal(field, in: app)
+        XCTAssertEqual(field.value as? String, "8.8.8.8")
+    }
+
     func testConnectedPreferenceFailureKeepsConfirmedSwitch() {
         let app = launch("detail-connection-write-error")
         tap(app.buttons["profileInternet"], in: app)

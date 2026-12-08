@@ -62,6 +62,7 @@ struct InternetPreferences: Codable, Sendable, Equatable {
     var defaultRoute: Bool
     var proxyEnabled: Bool
     var alwaysOn: Bool
+    var customDNS: [String] = []
 
     static var automatic: Self {
         Self(apn: "", ipType: "ipv4v6", apnUsername: "", apnPassword: "", apnAuth: "",
@@ -90,6 +91,7 @@ struct InternetConnectionOptions: Codable, Sendable, Equatable {
     var defaultRoute: Bool
     var proxyEnabled: Bool
     var alwaysOn: Bool
+    var customDNS: [String]?
 }
 
 struct InternetProxy: Codable, Sendable, Equatable {

@@ -137,6 +137,7 @@ func (h *Handler) Connect(c *echo.Context) error {
 		APNUsername:  req.APNUsername,
 		APNPassword:  req.APNPassword,
 		APNAuth:      req.APNAuth,
+		CustomDNS:    req.CustomDNS,
 		DefaultRoute: req.DefaultRoute,
 		ProxyEnabled: req.ProxyEnabled,
 		AlwaysOn:     req.AlwaysOn,
@@ -167,6 +168,7 @@ func (h *Handler) UpdatePreferences(c *echo.Context) error {
 		DefaultRoute: req.DefaultRoute,
 		ProxyEnabled: req.ProxyEnabled,
 		AlwaysOn:     req.AlwaysOn,
+		CustomDNS:    req.CustomDNS,
 	})
 	if err != nil {
 		return internetError(c, err, "internet_preferences_update_failed")
@@ -205,6 +207,9 @@ func internetError(c *echo.Context, err error, internalErrorCode string) error {
 	if errors.Is(err, internetcore.ErrUnsupportedIPMethod) {
 		return httpapi.UnprocessableEntity(c, "internet_connection_unsupported_ip_method", internetcore.ErrUnsupportedIPMethod)
 	}
+	if errors.Is(err, internetcore.ErrInvalidCustomDNS) {
+		return httpapi.UnprocessableEntity(c, "internet_dns_invalid_config", err)
+	}
 	if errors.Is(err, internetcore.ErrProxyPasswordRequired) {
 		return httpapi.UnprocessableEntity(c, "internet_proxy_invalid_config", internetcore.ErrProxyPasswordRequired)
 	}
@@ -229,6 +234,7 @@ func ResponseFromConnection(connection *internetcore.Connection) ConnectionRespo
 			IPv4Addresses: []string{},
 			IPv6Addresses: []string{},
 			DNS:           []string{},
+			CustomDNS:     []string{},
 		}
 	}
 	return ConnectionResponse{
@@ -248,6 +254,7 @@ func ResponseFromConnection(connection *internetcore.Connection) ConnectionRespo
 		IPv4Addresses:   append([]string{}, connection.IPv4Addresses...),
 		IPv6Addresses:   append([]string{}, connection.IPv6Addresses...),
 		DNS:             append([]string{}, connection.DNS...),
+		CustomDNS:       append([]string{}, connection.CustomDNS...),
 		DurationSeconds: connection.DurationSeconds,
 		TXBytes:         connection.TXBytes,
 		RXBytes:         connection.RXBytes,

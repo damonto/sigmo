@@ -41,6 +41,7 @@ export type InternetConnectionResponse = {
   ipv4Addresses: string[]
   ipv6Addresses: string[]
   dns: string[]
+  customDNS: string[]
   durationSeconds: number
   txBytes: number
   rxBytes: number
@@ -102,6 +103,7 @@ export type ConnectInternetPayload = {
   apnUsername: string
   apnPassword: string
   apnAuth: string
+  customDNS?: string[]
   defaultRoute: boolean
   proxyEnabled: boolean
   alwaysOn: boolean
@@ -109,5 +111,8 @@ export type ConnectInternetPayload = {
 
 export type InternetConnectionPreferencesPayload = Pick<
   ConnectInternetPayload,
-  'defaultRoute' | 'proxyEnabled' | 'alwaysOn'
+  'defaultRoute' | 'proxyEnabled' | 'alwaysOn' | 'customDNS'
 >
+
+/** Splits the DNS editor without changing IP literals before server validation. */
+export const splitCustomDNS = (text: string): string[] => text.split(/[,，\s]+/u).filter(Boolean)

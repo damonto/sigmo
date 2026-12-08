@@ -34,6 +34,7 @@ const ipType = defineModel<string>('ipType', { required: true })
 const apnUsername = defineModel<string>('apnUsername', { required: true })
 const apnPassword = defineModel<string>('apnPassword', { required: true })
 const apnAuth = defineModel<string>('apnAuth', { required: true })
+const customDns = defineModel<string>('customDns', { required: true })
 const defaultRoute = defineModel<boolean>('defaultRoute', { required: true })
 const proxyEnabled = defineModel<boolean>('proxyEnabled', { required: true })
 const alwaysOn = defineModel<boolean>('alwaysOn', { required: true })
@@ -74,6 +75,7 @@ const handleAction = () => {
       v-model:apn-username="apnUsername"
       v-model:apn-password="apnPassword"
       v-model:apn-auth="apnAuth"
+      v-model:custom-dns="customDns"
       v-model:default-route="defaultRoute"
       v-model:proxy-enabled="proxyEnabled"
       v-model:always-on="alwaysOn"

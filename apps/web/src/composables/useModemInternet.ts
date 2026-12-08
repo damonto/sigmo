@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 
 import { useInternetApi } from '@/apis/internet'
 import { useModemPublicIP } from '@/composables/useModemPublicIP'
+import { splitCustomDNS } from '@/types/internet'
 import type {
   InternetConnectionPreferencesPayload,
   InternetConnectionResponse,
@@ -35,6 +36,11 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const internetAPNUsername = ref('')
   const internetAPNPassword = ref('')
   const internetAPNAuth = ref(defaultAPNAuth)
+  const customDNSDraft = ref<string | null>(null)
+  const internetCustomDNS = computed({
+    get: () => customDNSDraft.value ?? internetConnection.value?.customDNS?.join(', ') ?? '',
+    set: (value: string) => (customDNSDraft.value = value),
+  })
   const internetDefaultRoute = ref(false)
   const internetProxyEnabled = ref(false)
   const internetAlwaysOn = ref(false)
@@ -77,6 +83,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     internetAPNUsername.value = ''
     internetAPNPassword.value = ''
     internetAPNAuth.value = defaultAPNAuth
+    customDNSDraft.value = null
     internetDefaultRoute.value = false
     internetProxyEnabled.value = false
     internetAlwaysOn.value = false
@@ -146,6 +153,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
         apnUsername: internetAPNUsername.value.trim(),
         apnPassword: internetAPNPassword.value,
         apnAuth: internetAPNAuth.value === defaultAPNAuth ? '' : internetAPNAuth.value.trim(),
+        customDNS: splitCustomDNS(internetCustomDNS.value),
         defaultRoute: internetDefaultRoute.value,
         proxyEnabled: internetProxyEnabled.value,
         alwaysOn: internetAlwaysOn.value,
@@ -153,6 +161,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
       if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
       const connection = data.value ?? null
       applyConnection(connection)
+      customDNSDraft.value = null
       onSuccess?.(t('modemDetail.settings.internetConnectSuccess'))
     } catch (err) {
       console.error('[useModemInternet] Failed to connect:', err)
@@ -199,6 +208,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
       const { data } = await internetApi.updatePreferences(targetId, next)
       if (modemId.value !== targetId || preferenceRequestEpoch.value !== mutationEpoch) return
       applyConnection(data.value ?? null)
+      if (next.customDNS !== undefined) customDNSDraft.value = null
       onSuccess?.(t('modemDetail.settings.internetPreferencesSuccess'))
     } catch (err) {
       if (modemId.value !== targetId || preferenceRequestEpoch.value !== mutationEpoch) return
@@ -262,6 +272,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     internetAPNUsername,
     internetAPNPassword,
     internetAPNAuth,
+    internetCustomDNS,
     internetDefaultRoute,
     internetProxyEnabled,
     internetAlwaysOn,

@@ -2,6 +2,7 @@ package internet
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -87,14 +88,14 @@ func TestInvalidateModemGenerationReleasesMatchingResources(t *testing.T) {
 	if _, ok := connector.qmapConnections["modem-1"]; ok {
 		t.Fatal("matching QMAP connection was not removed")
 	}
-	if got := connector.preferences["modem-1"]; got != prefs {
+	if got := connector.preferences["modem-1"]; !reflect.DeepEqual(got, prefs) {
 		t.Fatalf("preferences = %+v, want %+v", got, prefs)
 	}
 	if lease.closeCalls != 1 {
 		t.Fatalf("Qualcomm 410 lease close calls after repeated invalidation = %d, want 1", lease.closeCalls)
 	}
 	state := connector.qualcomm410States["modem-1"]
-	if !state.selected || state.lease != nil || !state.reloadPending || !state.reconnectPending || state.reconnectPreferences != prefs {
+	if !state.selected || state.lease != nil || !state.reloadPending || !state.reconnectPending || !reflect.DeepEqual(state.reconnectPreferences, prefs) {
 		t.Fatalf("Qualcomm 410 replacement state = %+v", state)
 	}
 	if !slices.Equal(removed, []uint8{internetQMAPMuxID}) {

@@ -17,6 +17,7 @@ type ConnectionPreferences struct {
 	DefaultRoute bool
 	ProxyEnabled bool
 	AlwaysOn     bool
+	CustomDNS    []string
 }
 
 // Keep the original key so existing per-SIM always-on records remain readable.
@@ -40,13 +41,17 @@ func (c *Connector) loadInternetPreferences(ctx context.Context, profileID strin
 	if err != nil {
 		return Preferences{}, false, err
 	}
+	prefs.CustomDNS, err = NormalizeCustomDNS(prefs.CustomDNS)
+	if err != nil {
+		return Preferences{}, false, err
+	}
 	return normalizePreferences(prefs), true, nil
 }
 
 func (c *Connector) saveInternetPreferences(ctx context.Context, profileID string, prefs Preferences) error {
 	profileID = strings.TrimSpace(profileID)
 	if profileID == "" {
-		if prefs.AlwaysOn {
+		if prefs.requiresProfile() {
 			return ErrProfileIDRequired
 		}
 		return nil
@@ -99,6 +104,8 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	current.DefaultRoute = updated.prefs.DefaultRoute
 	current.ProxyEnabled = updated.prefs.ProxyEnabled
 	current.AlwaysOn = updated.prefs.AlwaysOn
+	current.CustomDNS = slices.Clone(updated.prefs.CustomDNS)
+	current.DNS = updated.connectionDNS()
 	current.RouteMetric = updated.routeMetric
 	current.Proxy = ProxyStatus{}
 	if proxy := c.proxyInstance(); proxy != nil && current.InterfaceName != "" {
@@ -117,13 +124,29 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 	wanted.DefaultRoute = next.DefaultRoute
 	wanted.ProxyEnabled = next.ProxyEnabled
 	wanted.AlwaysOn = next.AlwaysOn
-	if wanted.AlwaysOn && profileID == "" {
+	if next.CustomDNS != nil {
+		servers, err := NormalizeCustomDNS(next.CustomDNS)
+		if err != nil {
+			return tracked, err
+		}
+		wanted.CustomDNS = servers
+	}
+	if profileID == "" && wanted.requiresProfile() {
 		return tracked, ErrProfileIDRequired
 	}
 
-	var proxyChanged, preferencesSaved bool
+	dnsChanged := !slices.Equal(previous.CustomDNS, wanted.CustomDNS)
+	proxyToggled := previous.ProxyEnabled != wanted.ProxyEnabled
+	applyProxy := func(ctx context.Context, prefs Preferences) error {
+		servers := connectionDNS(tracked.carrierDNS, prefs.CustomDNS)
+		if proxyToggled {
+			return c.applyProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs.ProxyEnabled)
+		}
+		return c.syncProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs)
+	}
+	var proxyAttempted, preferencesSaved bool
 	defer func() {
-		if resultErr == nil || !proxyChanged && !preferencesSaved {
+		if resultErr == nil || !proxyAttempted && !preferencesSaved {
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
@@ -131,17 +154,18 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 		if preferencesSaved {
 			resultErr = errors.Join(resultErr, c.saveInternetPreferences(cleanupCtx, profileID, previous))
 		}
-		if proxyChanged {
-			resultErr = errors.Join(resultErr, c.applyProxyPreference(cleanupCtx, modemID, tracked.interfaceName, tracked.dns, previous.ProxyEnabled))
+		if proxyAttempted {
+			resultErr = errors.Join(resultErr, applyProxy(cleanupCtx, previous))
 		}
 	}()
-	if previous.ProxyEnabled != wanted.ProxyEnabled {
-		if err := c.applyProxyPreference(ctx, modemID, tracked.interfaceName, tracked.dns, wanted.ProxyEnabled); err != nil {
+	if proxyToggled || dnsChanged && wanted.ProxyEnabled {
+		// Unregister can remove the binding even when its persistent cleanup fails.
+		proxyAttempted = true
+		if err := applyProxy(ctx, wanted); err != nil {
 			return tracked, fmt.Errorf("update proxy preference: %w", err)
 		}
-		proxyChanged = true
 	}
-	if previous != wanted {
+	if dnsChanged || proxyToggled || previous.AlwaysOn != wanted.AlwaysOn || previous.DefaultRoute != wanted.DefaultRoute {
 		if err := c.saveInternetPreferences(ctx, profileID, wanted); err != nil {
 			return tracked, fmt.Errorf("save internet preferences: %w", err)
 		}
@@ -155,12 +179,12 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 		return tracked, fmt.Errorf("update default route preference: %w", err)
 	}
 	updated.prefs = wanted
-	if previous.DefaultRoute != wanted.DefaultRoute {
-		if wanted.DefaultRoute {
-			c.configureDefaultRouteDNS(ctx, modemID, updated)
-		} else {
-			c.releaseSystemDNS(ctx, tracked.interfaceName)
-		}
+	if wanted.DefaultRoute && !previous.DefaultRoute {
+		c.configureDefaultRouteDNS(ctx, modemID, updated)
+	} else if wanted.DefaultRoute && next.CustomDNS != nil {
+		c.refreshDefaultRouteDNS(ctx, modemID, updated)
+	} else if previous.DefaultRoute && !wanted.DefaultRoute {
+		c.releaseSystemDNS(ctx, tracked.interfaceName)
 	}
 	return updated, nil
 }
@@ -335,7 +359,7 @@ func (c *Connector) qmapConnectionResponse(modemID string, connection *qmapConne
 
 func cloneTrackedConnection(tracked trackedConnection) trackedConnection {
 	tracked.addresses = slices.Clone(tracked.addresses)
-	tracked.dns = slices.Clone(tracked.dns)
+	tracked.carrierDNS = slices.Clone(tracked.carrierDNS)
 	tracked.peers = maps.Clone(tracked.peers)
 	tracked.routes = slices.Clone(tracked.routes)
 	tracked.routeChanges = slices.Clone(tracked.routeChanges)

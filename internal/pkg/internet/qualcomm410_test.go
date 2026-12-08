@@ -5,6 +5,7 @@ import (
 	"errors"
 	"golang.org/x/sync/semaphore"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestSetQualcomm410EnabledDefersWDAUntilConnectStarts(t *testing.T) {
 	}
 	connector.completeQualcomm410ConnectLocked(modem.EquipmentIdentifier)
 	state = connector.qualcomm410StateFor(modem.EquipmentIdentifier)
-	if state.reconnectPending || state.reconnectPreferences != (Preferences{}) || state.reloadPending {
+	if state.reconnectPending || !reflect.DeepEqual(state.reconnectPreferences, Preferences{}) || state.reloadPending {
 		t.Fatalf("Qualcomm 410 pending state after connect completed = %+v", state)
 	}
 	if lease.closeCalls != 0 {
@@ -189,7 +190,7 @@ func TestEnableQualcomm410MigratesConnectedBearer(t *testing.T) {
 			}
 			ops.reconnectBearer = func(_ context.Context, _ *Connector, _ internetModem, got Preferences) error {
 				calls = append(calls, "connect")
-				if got != prefs {
+				if !reflect.DeepEqual(got, prefs) {
 					t.Fatalf("reconnect preferences = %+v, want %+v", got, prefs)
 				}
 				return nil
@@ -249,7 +250,7 @@ func TestEnableQualcomm410UsesModeForPendingReconnect(t *testing.T) {
 		if !state.selected || state.lease != lease {
 			t.Fatalf("Qualcomm 410 state during reconnect = %+v", state)
 		}
-		if got != prefs {
+		if !reflect.DeepEqual(got, prefs) {
 			t.Fatalf("reconnect preferences = %+v, want %+v", got, prefs)
 		}
 		return nil
@@ -325,7 +326,7 @@ func TestDisableQualcomm410KeepsReconnectPendingAfterNormalBearerFailure(t *test
 	reconnectCalls := 0
 	ops.reconnectBearer = func(_ context.Context, _ *Connector, _ internetModem, got Preferences) error {
 		reconnectCalls++
-		if got != prefs {
+		if !reflect.DeepEqual(got, prefs) {
 			t.Fatalf("reconnect preferences = %+v, want %+v", got, prefs)
 		}
 		if reconnectCalls == 1 {
@@ -350,7 +351,7 @@ func TestDisableQualcomm410KeepsReconnectPendingAfterNormalBearerFailure(t *test
 		t.Fatalf("first SetQualcomm410Enabled(false) error = %v, want %v", err, wantErr)
 	}
 	state := connector.qualcomm410StateFor("modem-1")
-	if state.selected || state.lease != nil || !state.reconnectPending || state.reconnectPreferences != prefs {
+	if state.selected || state.lease != nil || !state.reconnectPending || !reflect.DeepEqual(state.reconnectPreferences, prefs) {
 		t.Fatalf("state after failed normal restore = %+v", state)
 	}
 	if lease.closeCalls != 1 || disconnectCalls != 1 {
@@ -473,7 +474,7 @@ func TestCompleteQualcomm410ConnectClearsPendingState(t *testing.T) {
 	}
 	connector.completeQualcomm410ConnectLocked("modem-1")
 	state := connector.qualcomm410StateFor("modem-1")
-	if !state.selected || state.lease != lease || state.reconnectPending || state.reconnectPreferences != (Preferences{}) || state.reloadPending {
+	if !state.selected || state.lease != lease || state.reconnectPending || !reflect.DeepEqual(state.reconnectPreferences, Preferences{}) || state.reloadPending {
 		t.Fatalf("Qualcomm 410 state after connect completed = %+v", state)
 	}
 }
@@ -680,8 +681,8 @@ func TestConfigureQualcomm410BearerAppliesPeerAddresses(t *testing.T) {
 	if len(tracked.peers) != 2 {
 		t.Fatalf("tracked peers = %v", tracked.peers)
 	}
-	if !slices.Equal(tracked.dns, []string{"10.51.190.5"}) {
-		t.Fatalf("tracked DNS = %v, want carrier DNS", tracked.dns)
+	if !slices.Equal(tracked.carrierDNS, []string{"10.51.190.5"}) {
+		t.Fatalf("tracked DNS = %v, want carrier DNS", tracked.carrierDNS)
 	}
 	if probe.addedRoutes[1].Gateway.IsValid() {
 		t.Fatalf("IPv6 route gateway = %v, want none", probe.addedRoutes[1].Gateway)

@@ -1,8 +1,11 @@
 package internet
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -55,7 +58,7 @@ func TestUpdateTrackedDefaultRoute(t *testing.T) {
 	connector.routes.linkID = resolver.linkID
 	tracked := trackedConnection{
 		interfaceName: "wwan0",
-		dns:           []string{"10.0.0.53"},
+		carrierDNS:    []string{"10.0.0.53"},
 		prefs:         Preferences{APN: "internet", DefaultRoute: false},
 		routes:        []netlink.DefaultRoute{cellular},
 		routeMetric:   secondaryRouteMetric,
@@ -245,7 +248,110 @@ func TestUpdateTrackedPreferencesRestoresAlwaysOnWhenDefaultRouteFails(t *testin
 	if !errors.Is(err, ErrDefaultRouteConflict) {
 		t.Fatalf("update preferences error = %v, want %v", err, ErrDefaultRouteConflict)
 	}
-	if got, ok, err := connector.loadAlwaysOnStateForProfile(ctx, modem.profileID()); err != nil || !ok || got != tracked.prefs {
+	if got, ok, err := connector.loadAlwaysOnStateForProfile(ctx, modem.profileID()); err != nil || !ok || !reflect.DeepEqual(got, tracked.prefs) {
 		t.Fatalf("stored preferences = %+v, %t, %v; want %+v", got, ok, err, tracked.prefs)
 	}
+}
+
+func TestUpdateCustomDNSKeepsSessionAndPerSIMPreferences(t *testing.T) {
+	ctx := t.Context()
+	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, secondaryRouteMetric)
+	routes := []netlink.DefaultRoute{route}
+	c := newDNSConnector(t, newTestSystemDNS(route.Interface), &routes)
+	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
+	tracked := dnsTestConnection(route, "10.0.0.53")
+	tracked.profileID = modem.profileID()
+	c.preferenceProfiles = map[string]string{modem.id(): modem.profileID()}
+	c.startConnectionMonitoring(&tracked)
+	connection := &qmapConnection{tracked: tracked}
+	sessionID := connection.response().SessionID
+	want := []string{"9.9.9.9", "2001:db8::53"}
+	updated, err := c.updateQMAPPreferences(ctx, modem, connection, ConnectionPreferences{
+		CustomDNS: []string{" 9.9.9.9 ", "2001:0db8::53", "::ffff:9.9.9.9"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := updated.response(); got.SessionID != sessionID || !slices.Equal(got.DNS, want) || !slices.Equal(got.CustomDNS, want) {
+		t.Fatalf("updated connection = %+v", got)
+	}
+	if saved := c.connectionPreferences(ctx, modem, modem.profileID(), Preferences{APN: "internet"}); !slices.Equal(saved.CustomDNS, want) {
+		t.Fatalf("reconnect DNS = %v, want %v", saved.CustomDNS, want)
+	}
+	if other := c.connectionPreferences(ctx, modem, "profile-2", Preferences{APN: "internet"}); len(other.CustomDNS) != 0 {
+		t.Fatalf("other SIM DNS = %v", other.CustomDNS)
+	}
+	updated, err = c.updateQMAPPreferences(ctx, modem, updated, ConnectionPreferences{AlwaysOn: true})
+	if err != nil || !slices.Equal(updated.response().DNS, want) {
+		t.Fatalf("omitted DNS did not keep configuration: %v, %v", updated.response().DNS, err)
+	}
+	for _, invalid := range []string{"dns.example", "9.9.9.9:53", "[2001:db8::53]:53", "::", "fe80::53%wwan0", "127.0.0.1"} {
+		_, err := c.updateQMAPPreferences(ctx, modem, updated, ConnectionPreferences{CustomDNS: []string{"9.9.9.9", invalid}})
+		if !errors.Is(err, ErrInvalidCustomDNS) {
+			t.Errorf("DNS %q: got %v, want %v", invalid, err, ErrInvalidCustomDNS)
+		}
+	}
+	saved, _, err := c.loadInternetPreferences(ctx, modem.profileID())
+	if err != nil || !slices.Equal(saved.CustomDNS, want) || !saved.AlwaysOn {
+		t.Fatalf("invalid DNS changed saved preferences: %+v, %v", saved, err)
+	}
+	updated, err = c.updateQMAPPreferences(ctx, modem, updated, ConnectionPreferences{AlwaysOn: true, CustomDNS: []string{}})
+	if err != nil || !slices.Equal(updated.response().DNS, tracked.carrierDNS) || updated.response().SessionID != sessionID {
+		t.Fatalf("cleared DNS = %v, error = %v", updated.response().DNS, err)
+	}
+}
+
+func TestUpdateCustomDNSRefreshesProxyBinding(t *testing.T) {
+	ctx := t.Context()
+	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
+	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, secondaryRouteMetric)
+	routes := []netlink.DefaultRoute{route}
+	c := newDNSConnector(t, newTestSystemDNS(route.Interface), &routes)
+	tracked := dnsTestConnection(route, "10.0.0.53")
+	tracked.profileID = modem.profileID()
+	var dialDNS []string
+	dialErr := errors.New("fake proxy dial")
+	c.proxy = newProxyWithDial(ProxyConfig{ListenAddress: "127.0.0.1", Password: "secret"},
+		func(_ context.Context, _ string, servers []string, _, _ string) (net.Conn, error) {
+			dialDNS = servers
+			return nil, dialErr
+		})
+	t.Cleanup(func() {
+		if err := c.proxy.Unregister(modem.id()); err != nil {
+			t.Error(err)
+		}
+	})
+	var err error
+	for _, servers := range [][]string{nil, {"9.9.9.9"}, {}} {
+		tracked, err = c.updateTrackedPreferences(ctx, modem, tracked, ConnectionPreferences{ProxyEnabled: true, CustomDNS: servers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := servers
+		if len(servers) == 0 {
+			want = []string{"10.0.0.53"}
+		}
+		if _, err := c.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, want) {
+			t.Fatalf("proxy dial DNS = %v, error = %v; want %v, %v", dialDNS, err, want, dialErr)
+		}
+	}
+
+	cleanupErr := errors.New("cannot persist proxy removal")
+	c.persistence = proxyCleanupErrorStore{connectionStateStore: c.persistence, err: cleanupErr}
+	_, err = c.updateTrackedPreferences(ctx, modem, tracked, ConnectionPreferences{CustomDNS: []string{"9.9.9.9"}})
+	if !errors.Is(err, cleanupErr) {
+		t.Fatalf("disable proxy error = %v, want %v", err, cleanupErr)
+	}
+	if _, err := c.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, []string{"10.0.0.53"}) {
+		t.Fatalf("proxy was not restored after failed cleanup: DNS = %v, error = %v", dialDNS, err)
+	}
+}
+
+type proxyCleanupErrorStore struct {
+	connectionStateStore
+	err error
+}
+
+func (s proxyCleanupErrorStore) deleteProxyState(context.Context, string) error {
+	return s.err
 }

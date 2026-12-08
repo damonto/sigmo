@@ -23,6 +23,7 @@ const connection: InternetConnectionResponse = {
   ipv4Addresses: ['10.0.0.2/30'],
   ipv6Addresses: [],
   dns: ['1.1.1.1'],
+  customDNS: ['1.1.1.1'],
   durationSeconds: 10,
   txBytes: 20,
   rxBytes: 30,
@@ -34,9 +35,6 @@ const stubs = {
   CardContent: { template: '<div><slot /></div>' },
   CardHeader: { template: '<header><slot /></header>' },
   CardTitle: { template: '<h2><slot /></h2>' },
-  Collapsible: { template: '<div><slot /></div>' },
-  CollapsibleContent: { template: '<div><slot /></div>' },
-  CollapsibleTrigger: { template: '<button><slot /></button>' },
   Input: {
     props: ['id', 'modelValue', 'disabled', 'type'],
     emits: ['update:modelValue'],
@@ -69,6 +67,7 @@ const mountPanel = () => {
       apnUsername: '',
       apnPassword: '',
       apnAuth: 'default',
+      customDns: '1.1.1.1',
       defaultRoute: true,
       proxyEnabled: false,
       alwaysOn: true,
@@ -85,6 +84,20 @@ const mountPanel = () => {
 }
 
 describe('InternetConnectionPanel', () => {
+  it('shows all APN options immediately and groups custom DNS with connection preferences', () => {
+    const wrapper = mountPanel()
+    const apnCard = wrapper.get('#modem-internet-apn').element.closest('section')
+    const dnsCard = wrapper.get('#modem-internet-custom-dns').element.closest('section')
+
+    expect(apnCard?.querySelector('h2')?.textContent).toBe('APN')
+    for (const id of ['ip-type', 'apn-auth', 'apn-username', 'apn-password']) {
+      const field = wrapper.get(`#modem-internet-${id}`)
+      expect(field.isVisible()).toBe(true)
+      expect(field.element.closest('section')).toBe(apnCard)
+    }
+    expect(dnsCard?.querySelector('h2')?.textContent).toBe('Connection Preferences')
+  })
+
   it('only offers authentication modes supported by the direct backends', () => {
     const wrapper = mountPanel()
 
@@ -104,6 +117,32 @@ describe('InternetConnectionPanel', () => {
 
     expect(wrapper.emitted('update-preferences')).toEqual([
       [{ defaultRoute: false, proxyEnabled: false, alwaysOn: true }],
+    ])
+  })
+
+  it('submits custom DNS and sends an empty array when cleared', async () => {
+    const wrapper = mountPanel()
+    await wrapper.setProps({ customDns: '9.9.9.9，2001:db8::53' })
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Save DNS')
+      ?.trigger('click')
+    await wrapper.setProps({ customDns: '' })
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Save DNS')
+      ?.trigger('click')
+
+    expect(wrapper.emitted('update-preferences')).toEqual([
+      [
+        {
+          defaultRoute: true,
+          proxyEnabled: false,
+          alwaysOn: true,
+          customDNS: ['9.9.9.9', '2001:db8::53'],
+        },
+      ],
+      [{ defaultRoute: true, proxyEnabled: false, alwaysOn: true, customDNS: [] }],
     ])
   })
 })

@@ -2,6 +2,7 @@ package internet
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
@@ -90,14 +91,14 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				t.Fatalf("restart connector: %v", err)
 			}
 			active := fakeInternetModem{modemID: modemID, iccidValue: profileID}
-			if got := restarted.savedPreference(t.Context(), active); got != tt.wantPrefs {
+			if got := restarted.savedPreference(t.Context(), active); !reflect.DeepEqual(got, tt.wantPrefs) {
 				t.Fatalf("preferences after restart = %+v, want %+v", got, tt.wantPrefs)
 			}
 			active.iccidValue = "8901000000000000001"
-			if got := restarted.savedPreference(t.Context(), active); got != (Preferences{}) {
+			if got := restarted.savedPreference(t.Context(), active); !reflect.DeepEqual(got, Preferences{}) {
 				t.Fatalf("other SIM preferences = %+v, want defaults", got)
 			}
-			if got := c.preference(modemID); got != tt.wantPrefs {
+			if got := c.preference(modemID); !reflect.DeepEqual(got, tt.wantPrefs) {
 				t.Fatalf("preference() = %#v, want %#v", got, tt.wantPrefs)
 			}
 		})
@@ -168,7 +169,7 @@ func TestAlwaysOnStateUsesCurrentProfile(t *testing.T) {
 	}
 }
 
-func TestAlwaysOnRequiresProfileID(t *testing.T) {
+func TestConnectPreferencesRequireProfileID(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -177,6 +178,8 @@ func TestAlwaysOnRequiresProfileID(t *testing.T) {
 		wantProfileErr bool
 	}{
 		{name: "always on requires profile", prefs: Preferences{APN: "internet", AlwaysOn: true}, wantProfileErr: true},
+		{name: "custom DNS requires profile", prefs: Preferences{APN: "internet", CustomDNS: []string{"9.9.9.9"}}, wantProfileErr: true},
+		{name: "carrier DNS does not require profile", prefs: Preferences{APN: "internet", CustomDNS: []string{}}},
 		{name: "manual connection does not require profile", prefs: Preferences{APN: "internet"}},
 	}
 

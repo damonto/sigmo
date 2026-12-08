@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -15,6 +16,41 @@ import (
 )
 
 const fallbackDNSServer = "1.1.1.1:53"
+
+// ErrInvalidCustomDNS indicates that a custom DNS server is not a usable IP literal.
+var ErrInvalidCustomDNS = errors.New("custom DNS servers must be IPv4 or IPv6 addresses")
+
+// NormalizeCustomDNS validates the configured addresses and preserves their order.
+// A nil list means no change, while an empty list explicitly selects carrier DNS.
+func NormalizeCustomDNS(servers []string) ([]string, error) {
+	if servers == nil {
+		return nil, nil
+	}
+	result := make([]string, 0, len(servers))
+	seen := make(map[netip.Addr]struct{}, len(servers))
+	for _, server := range servers {
+		addr, err := netip.ParseAddr(strings.TrimSpace(server))
+		if err != nil || addr.Zone() != "" {
+			return nil, ErrInvalidCustomDNS
+		}
+		addr = addr.Unmap()
+		if !addr.IsGlobalUnicast() {
+			return nil, ErrInvalidCustomDNS
+		}
+		if _, ok := seen[addr]; !ok {
+			seen[addr] = struct{}{}
+			result = append(result, addr.String())
+		}
+	}
+	return result, nil
+}
+
+func connectionDNS(carrier, custom []string) []string {
+	if len(custom) > 0 {
+		return slices.Clone(custom)
+	}
+	return slices.Clone(carrier)
+}
 
 // BoundUnderlay opens DNS, stream, and packet sockets through one Linux
 // network interface without changing the process or system default route.

@@ -3,6 +3,7 @@ package internet
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -71,7 +72,7 @@ func TestRejectedConnectionKeepsSuccessfulPreference(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("connection attempted %d times after network rejection", calls)
 	}
-	if got := c.preference("modem"); got != want {
+	if got := c.preference("modem"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("preference = %+v, want %+v", got, want)
 	}
 }

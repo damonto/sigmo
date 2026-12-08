@@ -744,6 +744,7 @@
 "connection.internetConnection" = "Internet Connection";
 "connection.internetDraftHint" = "Changes apply the next time you connect.";
 "connection.networkConfiguration" = "Network Configuration";
+"connection.customDNSHint" = "Separate IPv4 or IPv6 addresses with commas or spaces. Leave blank to use carrier DNS.";
 "connection.callSettings" = "Calling Settings";
 "connection.details" = "Connection Details";
 "connection.optional" = "Optional";
@@ -823,6 +824,7 @@
 "connection.wifiProxy.saveFailed" = "Could not save the SOCKS5 proxy.";
 "connection.wifiProxy.checkFailed" = "Could not test the SOCKS5 proxy.";
 "connection.wifiProxy.useProxy" = "Use SOCKS5 Proxy";
+"connection.wifiProxy.useProxyHint" = "Routes Wi-Fi Calling through the selected proxy. The proxy must support UDP relay.";
 "connection.wifiProxy.directUplinkHint" = "Turn off the SOCKS5 proxy to select a direct network connection.";
 "connection.wifiProxy.switchProxy" = "Switch Proxy";
 "connection.wifiProxy.namePlaceholder" = "Office proxy";
@@ -874,6 +876,7 @@
 "apiError.connect_internet_failed" = "The connection could not be confirmed. Refresh its status before trying again.";
 "apiError.disconnect_internet_failed" = "The disconnection could not be confirmed. Refresh its status.";
 "apiError.internet_connection_unsupported_ip_method" = "This device does not support the connection’s IP configuration.";
+"apiError.internet_dns_invalid_config" = "Enter valid IPv4 or IPv6 addresses for custom DNS.";
 "apiError.internet_default_route_conflict" = "Another connection already controls the default route.";
 "apiError.internet_proxy_invalid_config" = "Check the proxy credentials in the Sigmo settings.";
 "apiError.internet_proxy_start_failed" = "The proxy service could not be started.";

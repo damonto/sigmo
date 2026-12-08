@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -930,7 +931,7 @@ func TestResetManagedVoLTERestoresInternet(t *testing.T) {
 			if !slices.Equal(device.calls, tt.wantDevice) {
 				t.Fatalf("device calls = %v, want %v", device.calls, tt.wantDevice)
 			}
-			if tt.internet.prefs != tt.wantPrefs {
+			if !reflect.DeepEqual(tt.internet.prefs, tt.wantPrefs) {
 				t.Fatalf("internet preferences = %+v, want %+v", tt.internet.prefs, tt.wantPrefs)
 			}
 		})

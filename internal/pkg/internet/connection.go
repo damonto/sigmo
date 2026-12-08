@@ -39,6 +39,7 @@ type Preferences struct {
 	APNUsername  string
 	APNPassword  string
 	APNAuth      string
+	CustomDNS    []string `json:"customDNS,omitzero"`
 	DefaultRoute bool
 	ProxyEnabled bool
 	AlwaysOn     bool
@@ -61,6 +62,7 @@ type Connection struct {
 	IPv4Addresses   []string
 	IPv6Addresses   []string
 	DNS             []string
+	CustomDNS       []string
 	DurationSeconds uint32
 	TXBytes         uint64
 	RXBytes         uint64
@@ -486,7 +488,7 @@ func (c *Connector) recover(ctx context.Context, modem internetModem) error {
 	}
 	tracked.prefs = preferencesWithDefaultAPNCredentials(modem, tracked.prefs)
 	tracked.profileID = profileID
-	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.dns, tracked.prefs); err != nil {
+	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), tracked.prefs); err != nil {
 		return err
 	}
 	c.adoptSystemDNS(ctx, modemID, tracked)
@@ -537,19 +539,19 @@ const (
 func (c *Connector) connect(ctx context.Context, modem internetModem, prefs Preferences, mode connectionMode) (result *Connection, resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := ValidatePreferences(prefs); err != nil {
+	prefs, err := validatedPreferences(prefs)
+	if err != nil {
 		return nil, err
+	}
+	profileID := modem.profileID()
+	prefs = c.connectionPreferences(ctx, modem, profileID, prefs)
+	if profileID == "" && prefs.requiresProfile() {
+		return nil, ErrProfileIDRequired
 	}
 	modemID := modem.id()
 	if err := c.bindQualcomm410Generation(modemID, modem.generation()); err != nil {
 		return nil, err
 	}
-	profileID := modem.profileID()
-	prefs = normalizePreferences(prefs)
-	if prefs.AlwaysOn && profileID == "" {
-		return nil, ErrProfileIDRequired
-	}
-	prefs = c.connectionPreferences(ctx, modem, profileID, prefs)
 	if err := c.disconnect(ctx, modem, false); err != nil {
 		return nil, fmt.Errorf("disconnect previous bearer: %w", err)
 	}
@@ -605,6 +607,7 @@ func (c *Connector) connect(ctx context.Context, modem internetModem, prefs Pref
 	tracked.bearerPath = bearer.Path()
 	tracked.modemGeneration = modem.generation()
 	tracked.profileID = profileID
+	tracked.prefs = networkPrefs
 	c.startConnectionMonitoring(&tracked)
 	if prefs.DefaultRoute {
 		tracked, err = c.updateTrackedDefaultRoute(ctx, modemID, tracked, true)
@@ -613,7 +616,7 @@ func (c *Connector) connect(ctx context.Context, modem internetModem, prefs Pref
 		}
 	}
 
-	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.dns, prefs); err != nil {
+	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), prefs); err != nil {
 		return nil, err
 	}
 	if prefs.ProxyEnabled {
@@ -1198,15 +1201,30 @@ func normalizePreferences(prefs Preferences) Preferences {
 	return prefs
 }
 
+// ValidatePreferences checks the submitted Internet settings before a connection is opened.
 func ValidatePreferences(prefs Preferences) error {
+	_, err := validatedPreferences(prefs)
+	return err
+}
+
+func validatedPreferences(prefs Preferences) (Preferences, error) {
 	prefs = normalizePreferences(prefs)
 	if _, err := mmodem.BearerAllowedAuth(prefs.APNAuth); err != nil {
-		return err
+		return Preferences{}, err
 	}
 	if _, err := mmodem.BearerIPFamily(prefs.IPType); err != nil {
-		return err
+		return Preferences{}, err
 	}
-	return nil
+	servers, err := NormalizeCustomDNS(prefs.CustomDNS)
+	if err != nil {
+		return Preferences{}, err
+	}
+	prefs.CustomDNS = servers
+	return prefs, nil
+}
+
+func (p Preferences) requiresProfile() bool {
+	return p.AlwaysOn || len(p.CustomDNS) > 0
 }
 
 func hasInternetPreference(prefs Preferences) bool {
@@ -1216,6 +1234,7 @@ func hasInternetPreference(prefs Preferences) bool {
 		prefs.APNUsername != "" ||
 		prefs.APNPassword != "" ||
 		prefs.APNAuth != "" ||
+		len(prefs.CustomDNS) != 0 ||
 		prefs.DefaultRoute ||
 		prefs.ProxyEnabled
 }
@@ -1380,13 +1399,18 @@ func (c *Connector) deleteDisconnectedBearers(ctx context.Context, modem interne
 // connectionPreferences uses only the current profile's successful preferences
 // before falling back to the APN database, on both normal and QMAP data paths.
 func (c *Connector) connectionPreferences(ctx context.Context, modem internetModem, profileID string, prefs Preferences) Preferences {
-	if prefs.APN == "" {
+	if prefs.APN == "" || prefs.CustomDNS == nil {
 		remembered := c.preferenceForProfile(ctx, modem.id(), profileID)
-		prefs.APN = apnForModem(modem, "", "", remembered.APN)
-		if remembered.APN != "" && prefs.APNUsername == "" && prefs.APNPassword == "" && prefs.APNAuth == "" {
-			prefs.APNUsername = remembered.APNUsername
-			prefs.APNPassword = remembered.APNPassword
-			prefs.APNAuth = remembered.APNAuth
+		if prefs.APN == "" {
+			prefs.APN = apnForModem(modem, "", "", remembered.APN)
+			if remembered.APN != "" && prefs.APNUsername == "" && prefs.APNPassword == "" && prefs.APNAuth == "" {
+				prefs.APNUsername = remembered.APNUsername
+				prefs.APNPassword = remembered.APNPassword
+				prefs.APNAuth = remembered.APNAuth
+			}
+		}
+		if prefs.CustomDNS == nil {
+			prefs.CustomDNS = remembered.CustomDNS
 		}
 	}
 	return preferencesWithDefaultAPNCredentials(modem, prefs)

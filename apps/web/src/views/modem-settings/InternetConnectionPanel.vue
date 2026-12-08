@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { CheckCircle2, ChevronDown, CircleX, Globe2 } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { CheckCircle2, CircleX, Globe2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { splitCustomDNS } from '@/types/internet'
 import type {
   InternetConnectionPreferencesPayload,
   InternetConnectionResponse,
@@ -37,12 +38,12 @@ const ipType = defineModel<string>('ipType', { required: true })
 const apnUsername = defineModel<string>('apnUsername', { required: true })
 const apnPassword = defineModel<string>('apnPassword', { required: true })
 const apnAuth = defineModel<string>('apnAuth', { required: true })
+const customDns = defineModel<string>('customDns', { required: true })
 const defaultRoute = defineModel<boolean>('defaultRoute', { required: true })
 const proxyEnabled = defineModel<boolean>('proxyEnabled', { required: true })
 const alwaysOn = defineModel<boolean>('alwaysOn', { required: true })
 
 const { t } = useI18n()
-const advancedOpen = ref(false)
 
 const isConnectionInputDisabled = computed(
   () => props.isLoading || props.isConnecting || props.isConnected,
@@ -61,6 +62,10 @@ const interfaceLabel = computed(
 const ipv4Label = computed(() => formatList(props.connection?.ipv4Addresses))
 const ipv6Label = computed(() => formatList(props.connection?.ipv6Addresses))
 const dnsLabel = computed(() => formatList(props.connection?.dns))
+const customDNSServers = computed(() => splitCustomDNS(customDns.value))
+const customDNSChanged = computed(
+  () => customDNSServers.value.join(',') !== props.connection?.customDNS?.join(','),
+)
 const durationLabel = computed(() => formatDuration(props.connection?.durationSeconds ?? 0))
 const txLabel = computed(() => formatBytes(props.connection?.txBytes ?? 0))
 const rxLabel = computed(() => formatBytes(props.connection?.rxBytes ?? 0))
@@ -88,7 +93,9 @@ const routeMetricLabel = computed(() => {
   return String(metric)
 })
 
-const updatePreference = (name: keyof InternetConnectionPreferencesPayload, value: boolean) => {
+type TogglePreference = Exclude<keyof InternetConnectionPreferencesPayload, 'customDNS'>
+
+const updatePreference = (name: TogglePreference, value: boolean) => {
   if (!props.isConnected) {
     if (name === 'defaultRoute') defaultRoute.value = value
     if (name === 'proxyEnabled') proxyEnabled.value = value
@@ -99,6 +106,15 @@ const updatePreference = (name: keyof InternetConnectionPreferencesPayload, valu
     defaultRoute: name === 'defaultRoute' ? value : defaultRoute.value,
     proxyEnabled: name === 'proxyEnabled' ? value : proxyEnabled.value,
     alwaysOn: name === 'alwaysOn' ? value : alwaysOn.value,
+  })
+}
+
+const saveCustomDNS = () => {
+  emit('update-preferences', {
+    defaultRoute: defaultRoute.value,
+    proxyEnabled: proxyEnabled.value,
+    alwaysOn: alwaysOn.value,
+    customDNS: customDNSServers.value,
   })
 }
 
@@ -210,7 +226,7 @@ const formatBytes = (bytes: number) => {
     <Card class="gap-4 border-0 py-4 shadow-sm">
       <CardHeader class="px-4">
         <CardTitle class="text-base">
-          {{ t('modemDetail.settings.internetAPNProfileTitle') }}
+          {{ t('modemDetail.settings.internetAPNLabel') }}
         </CardTitle>
       </CardHeader>
       <CardContent class="space-y-4 px-4">
@@ -223,103 +239,77 @@ const formatBytes = (bytes: number) => {
             :placeholder="t('modemDetail.settings.internetAPNPlaceholder')"
           />
         </div>
-      </CardContent>
-    </Card>
 
-    <Card class="gap-4 border-0 py-4 shadow-sm">
-      <CardContent class="space-y-4 px-4">
-        <Collapsible v-model:open="advancedOpen" class="space-y-3">
-          <CollapsibleTrigger
-            class="flex w-full items-center justify-between gap-3 rounded-md text-left outline-none transition-colors hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          >
-            <span class="min-w-0 space-y-1">
-              <span class="block text-base font-semibold text-foreground">
-                {{ t('modemDetail.settings.internetAdvancedTitle') }}
-              </span>
-              <span class="block text-xs leading-5 text-muted-foreground">
-                {{ t('modemDetail.settings.internetAdvancedDescription') }}
-              </span>
-            </span>
-            <ChevronDown
-              class="size-4 shrink-0 transition-transform"
-              :class="advancedOpen ? 'rotate-180' : ''"
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div class="space-y-2">
+            <Label for="modem-internet-ip-type">
+              {{ t('modemDetail.settings.internetIPTypeLabel') }}
+            </Label>
+            <Select v-model="ipType" :disabled="isConnectionInputDisabled">
+              <SelectTrigger id="modem-internet-ip-type" class="w-full">
+                <SelectValue
+                  :placeholder="t('modemDetail.settings.internetIPTypePlaceholder')"
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="option in ipTypeOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div class="space-y-2">
+            <Label for="modem-internet-apn-auth">
+              {{ t('modemDetail.settings.internetAPNAuthLabel') }}
+            </Label>
+            <Select v-model="apnAuth" :disabled="isConnectionInputDisabled">
+              <SelectTrigger id="modem-internet-apn-auth" class="w-full">
+                <SelectValue
+                  :placeholder="t('modemDetail.settings.internetAPNAuthPlaceholder')"
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="option in authOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div class="space-y-2">
+            <Label for="modem-internet-apn-username">
+              {{ t('modemDetail.settings.internetAPNUsernameLabel') }}
+            </Label>
+            <Input
+              id="modem-internet-apn-username"
+              v-model="apnUsername"
+              :disabled="isConnectionInputDisabled"
+              :placeholder="t('modemDetail.settings.internetAPNUsernamePlaceholder')"
             />
-          </CollapsibleTrigger>
-          <CollapsibleContent class="space-y-3">
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="space-y-2">
-                <Label for="modem-internet-ip-type">
-                  {{ t('modemDetail.settings.internetIPTypeLabel') }}
-                </Label>
-                <Select v-model="ipType" :disabled="isConnectionInputDisabled">
-                  <SelectTrigger id="modem-internet-ip-type" class="w-full">
-                    <SelectValue
-                      :placeholder="t('modemDetail.settings.internetIPTypePlaceholder')"
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem
-                      v-for="option in ipTypeOptions"
-                      :key="option.value"
-                      :value="option.value"
-                    >
-                      {{ option.label }}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+          </div>
 
-              <div class="space-y-2">
-                <Label for="modem-internet-apn-auth">
-                  {{ t('modemDetail.settings.internetAPNAuthLabel') }}
-                </Label>
-                <Select v-model="apnAuth" :disabled="isConnectionInputDisabled">
-                  <SelectTrigger id="modem-internet-apn-auth" class="w-full">
-                    <SelectValue
-                      :placeholder="t('modemDetail.settings.internetAPNAuthPlaceholder')"
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem
-                      v-for="option in authOptions"
-                      :key="option.value"
-                      :value="option.value"
-                    >
-                      {{ option.label }}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="space-y-2">
-                <Label for="modem-internet-apn-username">
-                  {{ t('modemDetail.settings.internetAPNUsernameLabel') }}
-                </Label>
-                <Input
-                  id="modem-internet-apn-username"
-                  v-model="apnUsername"
-                  :disabled="isConnectionInputDisabled"
-                  :placeholder="t('modemDetail.settings.internetAPNUsernamePlaceholder')"
-                />
-              </div>
-
-              <div class="space-y-2">
-                <Label for="modem-internet-apn-password">
-                  {{ t('modemDetail.settings.internetAPNPasswordLabel') }}
-                </Label>
-                <Input
-                  id="modem-internet-apn-password"
-                  v-model="apnPassword"
-                  type="password"
-                  :disabled="isConnectionInputDisabled"
-                  :placeholder="t('modemDetail.settings.internetAPNPasswordPlaceholder')"
-                />
-              </div>
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
+          <div class="space-y-2">
+            <Label for="modem-internet-apn-password">
+              {{ t('modemDetail.settings.internetAPNPasswordLabel') }}
+            </Label>
+            <Input
+              id="modem-internet-apn-password"
+              v-model="apnPassword"
+              type="password"
+              :disabled="isConnectionInputDisabled"
+              :placeholder="t('modemDetail.settings.internetAPNPasswordPlaceholder')"
+            />
+          </div>
+        </div>
       </CardContent>
     </Card>
 
@@ -385,6 +375,40 @@ const formatBytes = (bytes: number) => {
               @update:model-value="updatePreference('alwaysOn', $event === true)"
             />
           </div>
+        </div>
+        <div class="space-y-2">
+          <Label for="modem-internet-custom-dns">
+            {{ t('modemDetail.settings.internetCustomDNSLabel') }}
+          </Label>
+          <div class="flex items-center gap-2">
+            <Input
+              id="modem-internet-custom-dns"
+              v-model="customDns"
+              class="min-w-0"
+              :disabled="isPreferenceInputDisabled"
+              autocapitalize="none"
+              autocomplete="off"
+              :spellcheck="false"
+              placeholder="1.1.1.1, 2606:4700:4700::1111"
+              aria-describedby="modem-internet-custom-dns-hint"
+            />
+            <Button
+              v-if="props.isConnected"
+              type="button"
+              variant="outline"
+              size="sm"
+              :disabled="isPreferenceInputDisabled || !customDNSChanged"
+              @click="saveCustomDNS"
+            >
+              {{ t('modemDetail.settings.internetCustomDNSSave') }}
+            </Button>
+          </div>
+          <p
+            id="modem-internet-custom-dns-hint"
+            class="text-xs leading-5 text-muted-foreground"
+          >
+            {{ t('modemDetail.settings.internetCustomDNSDescription') }}
+          </p>
         </div>
       </CardContent>
     </Card>
