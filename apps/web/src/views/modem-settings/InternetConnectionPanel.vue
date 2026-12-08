@@ -396,7 +396,6 @@ const formatBytes = (bytes: number) => {
               v-if="props.isConnected"
               type="button"
               variant="outline"
-              size="sm"
               :disabled="isPreferenceInputDisabled || !customDNSChanged"
               @click="saveCustomDNS"
             >
