@@ -7,8 +7,30 @@ import (
 	"os"
 	"strings"
 
+	wwanmodem "github.com/damonto/wwan-go/modem"
 	"golang.org/x/sys/unix"
 )
+
+func (m *Modem) qualcomm410Interface(control ModemPort) string {
+	if m.deviceInfo.Bus != wwanmodem.BusPlatform || control.PortType != wwanmodem.PortQMI {
+		return ""
+	}
+	device := strings.TrimSpace(control.Device)
+	switch device {
+	case Qualcomm410InternetQMI:
+		return Qualcomm410InternetInterface
+	case Qualcomm410IMSQMI:
+		return Qualcomm410IMSInterface
+	}
+	// Discovery may return kernel nodes while the installation uses aliases.
+	if same, _ := sameDeviceNode(device, Qualcomm410InternetQMI); same {
+		return Qualcomm410InternetInterface
+	}
+	if same, _ := sameDeviceNode(device, Qualcomm410IMSQMI); same {
+		return Qualcomm410IMSInterface
+	}
+	return ""
+}
 
 const (
 	Qualcomm410InternetQMI       = "/dev/qmi_rmnet0"

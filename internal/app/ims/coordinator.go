@@ -195,11 +195,6 @@ func (c *coordinator) processModemEvent(ctx context.Context, event mmodem.ModemE
 		}
 	case mmodem.ModemEventChanged:
 		if event.Previous != nil {
-			if c.internet != nil {
-				if err := c.internet.InvalidateModem(ctx, event.Previous); err != nil {
-					slog.Warn("invalidate Internet after modem replacement", "imei", event.Previous.EquipmentIdentifier, "generation", event.Previous.Generation(), "error", err)
-				}
-			}
 			previousPath := event.PreviousPath
 			if previousPath == "" {
 				previousPath = event.Previous.Path()
@@ -211,19 +206,9 @@ func (c *coordinator) processModemEvent(ctx context.Context, event mmodem.ModemE
 		}
 	case mmodem.ModemEventRemoved:
 		c.stopByDevice(ctx, event.Path, event.Generation)
-		if c.internet != nil && event.Modem != nil {
-			if err := c.internet.InvalidateModem(ctx, event.Modem); err != nil {
-				slog.Warn("invalidate Internet after modem removal", "imei", event.Modem.EquipmentIdentifier, "generation", event.Generation, "error", err)
-			}
-		}
 	case mmodem.ModemEventSIMChanged:
 		if event.Modem == nil {
 			return
-		}
-		if c.internet != nil {
-			if err := c.internet.InvalidateModem(ctx, event.Modem); err != nil {
-				slog.Warn("invalidate Internet after SIM profile change", "imei", event.Modem.EquipmentIdentifier, "generation", event.Generation, "error", err)
-			}
 		}
 		c.stop(ctx, event.Modem.EquipmentIdentifier)
 		c.startIfEnabled(ctx, event.Modem)
@@ -249,27 +234,8 @@ func (c *coordinator) releaseManagedVoLTEOnShutdown(ctx context.Context, modems 
 			result = errors.Join(result, fmt.Errorf("read modem %s VoLTE data path: %w", modem.EquipmentIdentifier, err))
 			continue
 		}
-		switch settings.DataPath {
-		case DataPathMBIM:
-			continue
-		case DataPathQMAP:
-			if c.internet != nil {
-				if err := c.internet.SetQMAPEnabled(cleanupCtx, modem, false); err != nil {
-					result = errors.Join(result, fmt.Errorf("restore modem %s normal Internet bearer: %w", modem.EquipmentIdentifier, err))
-				}
-			}
-		case DataPathLegacyBAMDMUX:
-			if err := c.restoreLegacyInternet(cleanupCtx, modem); err != nil {
-				result = errors.Join(result, err)
-			}
-		case DataPathQualcomm410:
-			if c.internet != nil {
-				if err := c.internet.SetQualcomm410Enabled(cleanupCtx, modem, false); err != nil {
-					result = errors.Join(result, fmt.Errorf("restore modem %s Qualcomm 410 Internet: %w", modem.EquipmentIdentifier, err))
-				}
-			}
-		default:
-			result = errors.Join(result, fmt.Errorf("modem %s has unsupported VoLTE data path %q", modem.EquipmentIdentifier, settings.DataPath))
+		if err := c.restoreVoLTEDataPath(cleanupCtx, modem, settings.DataPath); err != nil {
+			result = errors.Join(result, fmt.Errorf("restore modem %s Internet after VoLTE: %w", modem.EquipmentIdentifier, err))
 		}
 	}
 	return result
@@ -314,23 +280,8 @@ func (c *coordinator) voLTESettingsForProfile(ctx context.Context, modem *mmodem
 	return settings, nil
 }
 
-func (c *coordinator) UpdateVoLTESettings(ctx context.Context, modem *mmodem.Modem, settings VoLTESettings) error {
-	port, err := voLTEPort(modem)
-	if err != nil {
-		return err
-	}
-	switch port.PortType {
-	case wwanmodem.PortMBIM:
-		settings.DataPath = DataPathMBIM
-	case wwanmodem.PortQMI:
-		switch settings.DataPath {
-		case DataPathQMAP, DataPathLegacyBAMDMUX, DataPathQualcomm410:
-		default:
-			return fmt.Errorf("unsupported QMI VoLTE data path %q", settings.DataPath)
-		}
-	default:
-		return ErrUnavailable
-	}
+// applyVoLTESettings applies settings resolved for this modem by Connectivity.
+func (c *coordinator) applyVoLTESettings(ctx context.Context, modem *mmodem.Modem, settings VoLTESettings) error {
 	profileID := modem.SIMIdentity().ICCID
 	if profileID == "" {
 		return mmodem.ErrProfileIDMissing
@@ -363,19 +314,18 @@ func (c *coordinator) UpdateVoLTESettings(ctx context.Context, modem *mmodem.Mod
 			}
 		}
 		configuredNewPath := !current.Enabled || switching
-		if err := c.configureVoLTEDataPath(ctx, modem, settings.DataPath); err != nil {
+		rollback := func(err error) error {
 			var cleanupErr error
 			if configuredNewPath {
 				cleanupErr = c.restoreVoLTEDataPath(recoveryCtx, modem, settings.DataPath)
 			}
 			return errors.Join(err, cleanupErr, rollbackCurrent())
 		}
+		if err := c.configureVoLTEDataPath(ctx, modem, settings.DataPath); err != nil {
+			return rollback(err)
+		}
 		if err := c.volteStore().Put(ctx, profileID, settings); err != nil {
-			var cleanupErr error
-			if configuredNewPath {
-				cleanupErr = c.restoreVoLTEDataPath(recoveryCtx, modem, settings.DataPath)
-			}
-			return errors.Join(err, cleanupErr, rollbackCurrent())
+			return rollback(err)
 		}
 		c.restart(ctx, modem, profileID)
 		return nil
@@ -440,82 +390,6 @@ func (c *coordinator) updateDisabledVoLTEDataPath(ctx context.Context, modem *mm
 		}
 	}
 	return c.volteStore().Put(ctx, profileID, next)
-}
-
-func (c *coordinator) configureVoLTEDataPath(ctx context.Context, modem *mmodem.Modem, dataPath DataPath) error {
-	switch dataPath {
-	case DataPathMBIM:
-		return nil
-	case DataPathQMAP:
-		if c.internet == nil {
-			return nil
-		}
-		if err := c.internet.SetQMAPEnabled(ctx, modem, true); err != nil {
-			return fmt.Errorf("enable QMAP Internet for VoLTE: %w", err)
-		}
-	case DataPathLegacyBAMDMUX:
-		if c.internet == nil {
-			return nil
-		}
-		if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
-			return fmt.Errorf("restore non-QMAP data format for legacy BAM-DMUX: %w", err)
-		}
-	case DataPathQualcomm410:
-		if c.internet == nil {
-			return nil
-		}
-		if err := c.internet.SetQualcomm410Enabled(ctx, modem, true); err != nil {
-			return fmt.Errorf("enable Qualcomm 410 Internet: %w", err)
-		}
-	default:
-		return fmt.Errorf("unsupported VoLTE data path %q", dataPath)
-	}
-	return nil
-}
-
-func (c *coordinator) restoreVoLTEDataPath(ctx context.Context, modem *mmodem.Modem, dataPath DataPath) error {
-	switch dataPath {
-	case DataPathMBIM:
-		return nil
-	case DataPathQMAP:
-		if c.internet != nil {
-			if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
-				return fmt.Errorf("restore normal Internet bearer: %w", err)
-			}
-		}
-	case DataPathLegacyBAMDMUX:
-		return c.restoreLegacyInternet(ctx, modem)
-	case DataPathQualcomm410:
-		if c.internet != nil {
-			if err := c.internet.SetQualcomm410Enabled(ctx, modem, false); err != nil {
-				return fmt.Errorf("restore Qualcomm 410 Internet: %w", err)
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported VoLTE data path %q", dataPath)
-	}
-	return nil
-}
-
-func (c *coordinator) restoreLegacyInternet(ctx context.Context, modem *mmodem.Modem) error {
-	if c.internet == nil || modem == nil {
-		return nil
-	}
-	target := modem.SIMIdentity()
-	if target.ICCID == "" {
-		return nil
-	}
-	prefs, ok, err := c.volteStore().SuspendedInternet(ctx, target.ICCID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return nil
-	}
-	if err := restoreInternet(ctx, modem, target, c.internet, prefs); err != nil {
-		return fmt.Errorf("restore modem %s Internet after legacy BAM-DMUX VoLTE: %w", modem.EquipmentIdentifier, err)
-	}
-	return c.volteStore().DeleteSuspendedInternet(ctx, target.ICCID)
 }
 
 func (c *coordinator) ReconnectWiFiCalling(ctx context.Context, modem *mmodem.Modem) error {

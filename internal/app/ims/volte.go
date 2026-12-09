@@ -11,7 +11,7 @@ import (
 	"github.com/damonto/wwan-go/qcom"
 )
 
-func (ops managedVoLTEOps) readStatus(ctx context.Context, modem *mmodem.Modem) (status wwan.VoLTEStatus, err error) {
+func (ops managedVoLTEOps) readStatus(ctx context.Context, modem *mmodem.Modem) (wwan.VoLTEStatus, error) {
 	device, err := ops.withDefaults().openDevice(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return wwan.VoLTEStatus{}, nil
@@ -19,10 +19,7 @@ func (ops managedVoLTEOps) readStatus(ctx context.Context, modem *mmodem.Modem) 
 	if err != nil {
 		return wwan.VoLTEStatus{}, fmt.Errorf("open VoLTE status device: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, device.Close())
-	}()
-	status, err = managedVoLTEStatus(ctx, device)
+	status, err := managedVoLTEStatus(ctx, device)
 	if errors.Is(err, qcom.QMIErrorInvalidOperation) {
 		return wwan.VoLTEStatus{}, nil
 	}
@@ -32,7 +29,7 @@ func (ops managedVoLTEOps) readStatus(ctx context.Context, modem *mmodem.Modem) 
 	return status, nil
 }
 
-func (ops managedVoLTEOps) validate(ctx context.Context, modem *mmodem.Modem) (err error) {
+func (ops managedVoLTEOps) validate(ctx context.Context, modem *mmodem.Modem) error {
 	device, err := ops.withDefaults().openDevice(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return ErrUnavailable
@@ -40,9 +37,6 @@ func (ops managedVoLTEOps) validate(ctx context.Context, modem *mmodem.Modem) (e
 	if err != nil {
 		return fmt.Errorf("open VoLTE validation device: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, device.Close())
-	}()
 
 	status, err := managedVoLTEStatus(ctx, device)
 	if err != nil {
@@ -93,25 +87,4 @@ func ResolveVoLTESettings(modem *mmodem.Modem, settings VoLTESettings) (VoLTESet
 		return VoLTESettings{}, ErrUnavailable
 	}
 	return settings, nil
-}
-
-type voLTESettingsUpdater interface {
-	UpdateVoLTESettings(context.Context, *mmodem.Modem, VoLTESettings) error
-}
-
-func (ops managedVoLTEOps) updateSettings(ctx context.Context, modem *mmodem.Modem, updater voLTESettingsUpdater, settings VoLTESettings) error {
-	settings, err := ResolveVoLTESettings(modem, settings)
-	if err != nil {
-		return err
-	}
-	return ops.updateResolvedSettings(ctx, modem, updater, settings)
-}
-
-func (ops managedVoLTEOps) updateResolvedSettings(ctx context.Context, modem *mmodem.Modem, updater voLTESettingsUpdater, settings VoLTESettings) error {
-	if settings.Enabled {
-		if err := ops.validate(ctx, modem); err != nil {
-			return err
-		}
-	}
-	return updater.UpdateVoLTESettings(ctx, modem, settings)
 }

@@ -10,35 +10,22 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	wwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	"github.com/damonto/wwan-go/at"
-	"github.com/damonto/wwan-go/mbim"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
 	usim "github.com/damonto/wwan-go/sim"
 	usimcard "github.com/damonto/wwan-go/sim/card"
 )
 
-// WWANConfig selects the modem access used by an IMS client.
-type WWANConfig struct {
-	Access            Access
-	QMIControlPort    string
-	MuxDataPort       *qcom.WDSMuxDataPort
-	LegacyMuxDataPort qcom.WDSSIOPort
-	InterfaceName     string
-	QMIProfileIndex   uint8
+type volteWWANConfig struct {
+	muxDataPort       *qcom.WDSMuxDataPort
+	legacyMuxDataPort qcom.WDSSIOPort
+	interfaceName     string
+	profileIndex      uint8
+	dedicatedQMI      bool
 }
 
-// OpenWWAN opens the SIM reader and, for VoLTE, prepares its IMS PDN provider.
-// The caller owns the reader. The provider uses the same modem client for PDN setup.
-func OpenWWAN(ctx context.Context, modem *mmodem.Modem, cfg WWANConfig) (usimcard.Reader, lte.IMSPDNProvider, error) {
-	switch cfg.Access {
-	case AccessVoLTE:
-		return openVoLTEWWAN(ctx, modem, cfg)
-	case AccessWiFiCalling:
-		reader, err := openWiFiCallingWWANWith(ctx, modem, openDeviceWWAN, openATWWAN)
-		return reader, nil, err
-	default:
-		return nil, nil, fmt.Errorf("open WWAN: unsupported IMS access %q", cfg.Access)
-	}
+func openWiFiCallingWWAN(ctx context.Context, modem *mmodem.Modem) (usimcard.Reader, error) {
+	return openWiFiCallingWWANWith(ctx, modem, openDeviceWWAN, openATWWAN)
 }
 
 type deviceWWANOpener func(context.Context, *mmodem.Modem) (usimcard.Reader, error)
@@ -109,74 +96,20 @@ func openDeviceWWAN(ctx context.Context, modem *mmodem.Modem) (usimcard.Reader, 
 	return device.USIM(ctx)
 }
 
-func openVoLTEWWAN(ctx context.Context, modem *mmodem.Modem, cfg WWANConfig) (usimcard.Reader, lte.IMSPDNProvider, error) {
+func openVoLTEWWAN(ctx context.Context, modem *mmodem.Modem, cfg volteWWANConfig) (usimcard.Reader, lte.IMSPDNProvider, error) {
 	endpoint, err := voLTEEndpoint(modem)
 	if err != nil {
 		return nil, nil, err
 	}
-	port := endpoint.Port
-	if strings.TrimSpace(cfg.QMIControlPort) != "" {
-		if port.PortType != wwanmodem.PortQMI {
-			return nil, nil, errors.New("dedicated QMI control port requires a QMI VoLTE modem")
-		}
-		port.Device = strings.TrimSpace(cfg.QMIControlPort)
-	}
-	dedicatedQMI := strings.TrimSpace(cfg.QMIControlPort) != ""
-	slot := endpoint.SIMSlot
-	switch port.PortType {
+	switch endpoint.Port.PortType {
 	case wwanmodem.PortQMI:
-		if dedicatedQMI {
-			if cfg.MuxDataPort != nil || cfg.LegacyMuxDataPort != 0 {
-				return nil, nil, errors.New("dedicated QMI cannot bind a data port")
-			}
-			if err := validateDedicatedQMIWWANConfig(cfg, mmodem.ValidateQualcomm410Layout); err != nil {
-				return nil, nil, err
-			}
-		} else {
-			if cfg.MuxDataPort == nil && cfg.LegacyMuxDataPort == 0 {
-				return nil, nil, errors.New("QMI VoLTE data path is required")
-			}
-			if cfg.MuxDataPort != nil && cfg.LegacyMuxDataPort != 0 {
-				return nil, nil, errors.New("QMAP and legacy BAM-DMUX data ports are mutually exclusive")
-			}
-		}
-		clientConfig := wwan.QMIClientConfig{Device: port.Device, Slot: slot}
-		client, err := wwan.OpenQMIClient(ctx, clientConfig)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open QMI client: %w", err)
-		}
-		if err := client.ActivateSlot(ctx); err != nil {
-			return nil, nil, errors.Join(fmt.Errorf("activate QMI SIM slot: %w", err), client.Close())
-		}
-		if dedicatedQMI {
-			if err := ensureVoLTEQMIDataFormat(ctx, client); err != nil {
-				return nil, nil, errors.Join(fmt.Errorf("set dedicated QMI raw IP: %w", err), client.Close())
-			}
-		}
-		network := newPDNNetwork(cfg.InterfaceName, false)
-		if dedicatedQMI {
-			network = newDedicatedPDNNetwork(cfg.InterfaceName)
-		}
-		reader, err := usim.NewQCOM(client)
-		if err != nil {
-			return nil, nil, errors.Join(err, client.Close())
-		}
-		pdn := &qcomIMSPDN{
-			client:  client,
-			network: network,
-			config: qcom.IMSPDNConfig{
-				ProfileIndex:      cfg.QMIProfileIndex,
-				MuxDataPort:       cloneIMSMuxDataPort(cfg.MuxDataPort),
-				LegacyMuxDataPort: cfg.LegacyMuxDataPort,
-			},
-		}
-		return reader, pdn, nil
+		return openQMIWWAN(ctx, modem, endpoint.SIMSlot, cfg)
 	case wwanmodem.PortMBIM:
-		interfaceName, err := voLTEInterfaceName(modem)
+		interfaceName, err := modem.NetworkInterface(endpoint.Port)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("select MBIM IMS network interface: %w", err)
 		}
-		client, err := mbim.Open(ctx, mbim.WithAutoDetect(port.Device), mbim.WithSlot(int(slot)))
+		client, err := modem.OpenMBIMClient(ctx, endpoint.SIMSlot)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open MBIM transport: %w", err)
 		}
@@ -184,27 +117,63 @@ func openVoLTEWWAN(ctx context.Context, modem *mmodem.Modem, cfg WWANConfig) (us
 		if err != nil {
 			return nil, nil, errors.Join(err, client.Close())
 		}
-		return reader, &mbimIMSPDN{client: client, network: newPDNNetwork(interfaceName, true)}, nil
+		return reader, &mbimIMSPDN{modem: modem, network: newPDNNetwork(interfaceName, true)}, nil
 	default:
 		return nil, nil, ErrUnavailable
 	}
 }
 
-func validateDedicatedQMIWWANConfig(cfg WWANConfig, validateLayout func() error) error {
-	controlPort := strings.TrimSpace(cfg.QMIControlPort)
-	if controlPort == "" {
-		return nil
+func openQMIWWAN(ctx context.Context, modem *mmodem.Modem, slot uint8, cfg volteWWANConfig) (usimcard.Reader, lte.IMSPDNProvider, error) {
+	client, err := openVoLTEQMIClient(ctx, modem, slot, cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open QMI IMS client: %w", err)
 	}
-	if controlPort != mmodem.Qualcomm410IMSQMI {
-		return fmt.Errorf("unsupported dedicated QMI control port %q", controlPort)
+	if err := client.ActivateSlot(ctx); err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("activate QMI SIM slot: %w", err), client.Close())
 	}
-	if strings.TrimSpace(cfg.InterfaceName) != mmodem.Qualcomm410IMSInterface {
-		return fmt.Errorf("invalid Qualcomm 410 IMS interface: must be %s", mmodem.Qualcomm410IMSInterface)
+
+	var network *pdnNetwork
+	if cfg.dedicatedQMI {
+		if err := ensureVoLTEQMIDataFormat(ctx, client); err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("set dedicated QMI raw IP: %w", err), client.Close())
+		}
+		network = newDedicatedPDNNetwork(mmodem.Qualcomm410IMSInterface)
+	} else {
+		network = newPDNNetwork(cfg.interfaceName, false)
 	}
-	if err := validateLayout(); err != nil {
-		return fmt.Errorf("validate Qualcomm 410 layout: %w", err)
+	reader, err := usim.NewQCOM(client)
+	if err != nil {
+		return nil, nil, errors.Join(err, client.Close())
 	}
-	return nil
+	return reader, &qcomIMSPDN{
+		client:  client,
+		network: network,
+		config: qcom.IMSPDNConfig{
+			ProfileIndex:      cfg.profileIndex,
+			MuxDataPort:       cloneIMSMuxDataPort(cfg.muxDataPort),
+			LegacyMuxDataPort: cfg.legacyMuxDataPort,
+		},
+	}, nil
+}
+
+func openVoLTEQMIClient(ctx context.Context, modem *mmodem.Modem, slot uint8, cfg volteWWANConfig) (*qcom.Client, error) {
+	hasQMAP := cfg.muxDataPort != nil
+	hasLegacy := cfg.legacyMuxDataPort != 0
+	switch {
+	case cfg.dedicatedQMI && (hasQMAP || hasLegacy):
+		return nil, errors.New("dedicated QMI cannot bind a data port")
+	case cfg.dedicatedQMI:
+		if err := mmodem.ValidateQualcomm410ModemLayout(modem); err != nil {
+			return nil, fmt.Errorf("validate Qualcomm 410 layout: %w", err)
+		}
+		return wwan.OpenQMIClient(ctx, wwan.QMIClientConfig{Device: mmodem.Qualcomm410IMSQMI, Slot: slot})
+	case hasQMAP && hasLegacy:
+		return nil, errors.New("QMAP and legacy BAM-DMUX data ports are mutually exclusive")
+	case !hasQMAP && !hasLegacy:
+		return nil, errors.New("QMI VoLTE data path is required")
+	default:
+		return modem.OpenQMIClient(ctx, slot)
+	}
 }
 
 func ensureVoLTEQMIDataFormat(ctx context.Context, client *qcom.Client) error {
@@ -231,7 +200,7 @@ func isIMSCallAlreadyPresent(err error) bool {
 }
 
 func voLTEEndpoint(modem *mmodem.Modem) (mmodem.DeviceEndpoint, error) {
-	endpoint, err := mmodem.ResolveVoLTEEndpoint(modem)
+	endpoint, err := mmodem.ResolveDeviceEndpoint(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return mmodem.DeviceEndpoint{}, ErrUnavailable
 	}
@@ -239,7 +208,7 @@ func voLTEEndpoint(modem *mmodem.Modem) (mmodem.DeviceEndpoint, error) {
 }
 
 func voLTEPort(modem *mmodem.Modem) (mmodem.ModemPort, error) {
-	port, err := mmodem.ResolveVoLTEPort(modem)
+	port, err := mmodem.ResolveControlPort(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return mmodem.ModemPort{}, ErrUnavailable
 	}

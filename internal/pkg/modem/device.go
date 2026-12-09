@@ -8,7 +8,10 @@ import (
 	"sync"
 
 	wwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
+	"github.com/damonto/wwan-go/mbim"
 	wwanmodem "github.com/damonto/wwan-go/modem"
+	modemmbim "github.com/damonto/wwan-go/modem/mbim"
+	"github.com/damonto/wwan-go/qcom"
 	usimcard "github.com/damonto/wwan-go/sim/card"
 )
 
@@ -28,8 +31,8 @@ type deviceControl interface {
 }
 
 // Device exposes modem operations without transferring ownership of the
-// generation-scoped protocol session. Readers returned by USIM methods own
-// their independent protocol clients and must still be closed by callers.
+// generation-scoped protocol session. Callers must close USIM readers when
+// finished. QMI readers own a client, while MBIM readers borrow the session's.
 type Device interface {
 	deviceControl
 	USIM(ctx context.Context) (usimcard.Reader, error)
@@ -73,26 +76,75 @@ func (s *deviceSessionStore) open(m *Modem, cfg wwan.Config) (Device, error) {
 }
 
 func openDeviceSession(m *Modem, cfg wwan.Config) (*wwan.Session, error) {
-	if m == nil || m.core == nil {
-		return wwan.OpenSession(cfg)
-	}
-	if strings.TrimSpace(m.core.Port().Path) != strings.TrimSpace(cfg.Device) {
-		return wwan.OpenSession(cfg)
-	}
 	switch cfg.PortType {
 	case wwan.PortTypeQMI:
-		if m.core.Protocol() != wwanmodem.ProtocolQMI {
-			return wwan.OpenSession(cfg)
+		if core := m.coreForPort(cfg.Device, wwanmodem.PortQMI); core != nil {
+			return wwan.OpenQMISession(cfg, core)
 		}
-		return wwan.OpenQMISession(cfg, m.core)
 	case wwan.PortTypeMBIM:
-		if m.core.Protocol() != wwanmodem.ProtocolMBIM {
-			return wwan.OpenSession(cfg)
+		if core := m.coreForPort(cfg.Device, wwanmodem.PortMBIM); core != nil {
+			return wwan.OpenMBIMSession(cfg, core)
 		}
-		return wwan.OpenMBIMSession(cfg, m.core)
-	default:
-		return wwan.OpenSession(cfg)
 	}
+	return wwan.OpenSession(cfg)
+}
+
+func (m *Modem) coreForPort(device string, portType wwanmodem.PortType) *wwanmodem.Modem {
+	if m == nil || m.core == nil {
+		return nil
+	}
+	port := m.core.Port()
+	if port.Type == portType && strings.TrimSpace(port.Path) == strings.TrimSpace(device) {
+		return m.core
+	}
+	return nil
+}
+
+// OpenQMIClient opens a caller-owned client on the active QMI control port.
+// A zero slot selects the first slot.
+func (m *Modem) OpenQMIClient(ctx context.Context, slot uint8) (*qcom.Client, error) {
+	core, err := m.activeCore(wwanmodem.PortQMI)
+	if err != nil {
+		return nil, err
+	}
+	if slot == 0 {
+		slot = 1
+	}
+	return core.QMIClient(ctx, slot)
+}
+
+// OpenMBIMClient opens a caller-owned client on the active MBIM control port.
+func (m *Modem) OpenMBIMClient(ctx context.Context, slot uint8) (*mbim.Client, error) {
+	core, err := m.activeCore(wwanmodem.PortMBIM)
+	if err != nil {
+		return nil, err
+	}
+	return core.MBIMClient(ctx, slot)
+}
+
+// OpenMBIMIMSPDN opens a caller-owned IMS session on the same backend as
+// Internet bearers. Close the session when its host network is torn down.
+func (m *Modem) OpenMBIMIMSPDN(ctx context.Context, cfg mbim.IMSPDNConfig) (*modemmbim.IMSPDNSession, error) {
+	core, err := m.activeCore(wwanmodem.PortMBIM)
+	if err != nil {
+		return nil, err
+	}
+	return core.OpenMBIMIMSPDN(ctx, cfg)
+}
+
+func (m *Modem) activeCore(portType wwanmodem.PortType) (*wwanmodem.Modem, error) {
+	if m == nil {
+		return nil, errModemRequired
+	}
+	select {
+	case <-m.Done():
+		return nil, wwanmodem.ErrClosed
+	default:
+	}
+	if m.core == nil || m.core.Port().Type != portType {
+		return nil, wwan.ErrUnsupported
+	}
+	return m.core, nil
 }
 
 func (s *deviceSessionStore) close() error {
@@ -120,34 +172,6 @@ func OpenDevice(m *Modem) (Device, error) {
 		return nil, err
 	}
 	return m.deviceSessions.open(m, cfg)
-}
-
-// OpenVoLTEDevice returns the generation-scoped device selected for managed
-// VoLTE control. QMI clients are shared with other device operations using the
-// same control port and SIM slot.
-func OpenVoLTEDevice(m *Modem) (Device, error) {
-	cfg, err := voLTEDeviceConfig(m)
-	if err != nil {
-		return nil, err
-	}
-	return m.deviceSessions.open(m, cfg)
-}
-
-func voLTEDeviceConfig(m *Modem) (wwan.Config, error) {
-	endpoint, err := ResolveVoLTEEndpoint(m)
-	if err != nil {
-		return wwan.Config{}, err
-	}
-	portType, ok := devicePortType(endpoint.Port.PortType)
-	if !ok {
-		return wwan.Config{}, wwan.ErrUnsupported
-	}
-	return wwan.Config{
-		PortType: portType,
-		Device:   endpoint.Port.Device,
-		Slot:     endpoint.SIMSlot,
-		IMEI:     m.EquipmentIdentifier,
-	}, nil
 }
 
 func openQMIDeviceForSlot(m *Modem, slot uint8, open deviceControlOpener) (deviceControl, error) {
@@ -188,7 +212,7 @@ func deviceConfigForSlot(m *Modem, slot uint8) (wwan.Config, error) {
 	if slot == 0 || slot > maxSIMSlot {
 		return wwan.Config{}, fmt.Errorf("sim slot %d is out of range", slot)
 	}
-	port, err := selectDevicePort(m)
+	port, err := ResolveControlPort(m)
 	if err != nil {
 		return wwan.Config{}, err
 	}
@@ -234,51 +258,21 @@ func ResolveDeviceEndpoint(m *Modem) (DeviceEndpoint, error) {
 	if err != nil {
 		return DeviceEndpoint{}, err
 	}
-	port, err := selectDevicePort(m)
+	port, err := ResolveControlPort(m)
 	if err != nil {
 		return DeviceEndpoint{}, err
 	}
 	return DeviceEndpoint{Port: port, SIMSlot: slot}, nil
 }
 
-// ResolveVoLTEPort prefers QMI because modem IMS takeover requires QMI
-// services, then falls back to the regular MBIM device port.
-func ResolveVoLTEPort(m *Modem) (ModemPort, error) {
+// ResolveControlPort returns the primary QMI or MBIM port. When a device has
+// no active primary, it falls back to a discovered QMI port, then MBIM.
+func ResolveControlPort(m *Modem) (ModemPort, error) {
 	if m == nil {
 		return ModemPort{}, errModemRequired
 	}
-	port, err := selectQMIDevicePort(m)
-	if errors.Is(err, wwan.ErrUnsupported) {
-		port, err = selectDevicePort(m)
-	}
-	return port, err
-}
-
-// ResolveVoLTEEndpoint prefers QMI because modem IMS takeover requires QMI
-// services, then falls back to the regular MBIM device endpoint.
-func ResolveVoLTEEndpoint(m *Modem) (DeviceEndpoint, error) {
-	if m == nil {
-		return DeviceEndpoint{}, errModemRequired
-	}
-	slot, err := ActiveSIMSlot(m)
-	if err != nil {
-		return DeviceEndpoint{}, err
-	}
-	port, err := ResolveVoLTEPort(m)
-	if err != nil {
-		return DeviceEndpoint{}, err
-	}
-	return DeviceEndpoint{Port: port, SIMSlot: slot}, nil
-}
-
-func selectDevicePort(m *Modem) (ModemPort, error) {
-	primaryPort := strings.TrimSpace(m.PrimaryPort)
-	if primaryPort != "" {
-		for _, port := range m.Ports {
-			if port.Device == primaryPort && isDevicePortType(port.PortType) {
-				return port, nil
-			}
-		}
+	if primary, err := m.PrimaryControlPort(); err == nil {
+		return primary, nil
 	}
 
 	for _, want := range []wwanmodem.PortType{wwanmodem.PortQMI, wwanmodem.PortMBIM} {
@@ -293,6 +287,9 @@ func selectDevicePort(m *Modem) (ModemPort, error) {
 }
 
 func selectQMIDevicePort(m *Modem) (ModemPort, error) {
+	if primary, err := m.PrimaryControlPort(); err == nil && primary.PortType == wwanmodem.PortQMI {
+		return primary, nil
+	}
 	for _, port := range m.Ports {
 		if port.PortType != wwanmodem.PortQMI || strings.TrimSpace(port.Device) == "" {
 			continue

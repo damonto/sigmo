@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	wwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 	appvalidator "github.com/damonto/sigmo/internal/pkg/validator"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
@@ -25,11 +27,6 @@ func (f fakeModemFinder) Find(context.Context, string) (*mmodem.Modem, error) {
 	return f.modem, nil
 }
 
-type voLTESettingsProbe struct {
-	updated  bool
-	settings VoLTESettings
-}
-
 type voLTEStatusReaderStub struct {
 	status VoLTEStatus
 	err    error
@@ -39,19 +36,11 @@ func (s voLTEStatusReaderStub) VoLTEStatus(context.Context, *mmodem.Modem) (VoLT
 	return s.status, s.err
 }
 
-func (p *voLTESettingsProbe) UpdateVoLTESettings(_ context.Context, _ *mmodem.Modem, settings VoLTESettings) error {
-	p.updated = true
-	p.settings = settings
-	return nil
-}
-
 type handlerConnectivityProbe struct {
 	connectivityHTTP
 	wifiUpdated  bool
 	wifiSettings WiFiCallingSettings
-	volte        *voLTESettingsProbe
 	volteErr     error
-	managedVoLTE managedVoLTEOps
 }
 
 func (p *handlerConnectivityProbe) ReplaceWiFiCallingSettings(_ context.Context, modem *mmodem.Modem, settings WiFiCallingSettings) error {
@@ -64,11 +53,8 @@ func (p *handlerConnectivityProbe) ReplaceWiFiCallingSettings(_ context.Context,
 	return nil
 }
 
-func (p *handlerConnectivityProbe) ReplaceVoLTESettings(ctx context.Context, modem *mmodem.Modem, settings VoLTESettings) error {
-	if p.volteErr != nil {
-		return p.volteErr
-	}
-	return p.managedVoLTE.updateSettings(ctx, modem, p.volte, settings)
+func (p *handlerConnectivityProbe) ReplaceVoLTESettings(context.Context, *mmodem.Modem, VoLTESettings) error {
+	return p.volteErr
 }
 
 func TestReadVoLTESettingsSkipsModemStatusInAirplaneMode(t *testing.T) {
@@ -115,9 +101,6 @@ func TestReadVoLTEStatusTreatsInvalidOperationAsUnavailable(t *testing.T) {
 	}
 	if !slices.Equal(device.calls, []string{"status"}) {
 		t.Fatalf("device calls = %v, want [status]", device.calls)
-	}
-	if !device.closed {
-		t.Fatal("readVoLTEStatus() did not close device")
 	}
 }
 
@@ -268,10 +251,23 @@ func TestUpdateVoLTESettingsValidatesManagedDevice(t *testing.T) {
 				return tt.device, tt.openErr
 			}}
 
-			volte := &voLTESettingsProbe{}
-			connectivity := &handlerConnectivityProbe{volte: volte, managedVoLTE: managedVoLTE}
+			store, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "sigmo.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			connectivity := NewConnectivity(ConnectivityConfig{Store: store})
+			connectivity.volte.managedVoLTE = managedVoLTE
+			// The request tests settings validation and persistence. Session
+			// startup is covered by the coordinator tests.
+			connectivity.volte.closing = true
 			modem := &mmodem.Modem{
 				EquipmentIdentifier: "modem-1",
+				SIM:                 &mmodem.SIM{Identifier: "profile-1"},
 				Ports: []mmodem.ModemPort{{
 					Device:   "cdc-wdm0",
 					PortType: tt.portType,
@@ -297,11 +293,16 @@ func TestUpdateVoLTESettingsValidatesManagedDevice(t *testing.T) {
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d; body = %s", rec.Code, tt.wantStatus, rec.Body.String())
 			}
-			if volte.updated != tt.wantUpdated {
-				t.Fatalf("UpdateSettings called = %v, want %v", volte.updated, tt.wantUpdated)
+			stored, err := connectivity.volte.volteStore().Get(t.Context(), "profile-1")
+			if err != nil {
+				t.Fatal(err)
 			}
-			if volte.settings != tt.wantSettings {
-				t.Fatalf("UpdateSettings settings = %+v, want %+v", volte.settings, tt.wantSettings)
+			wantSettings := tt.wantSettings
+			if !tt.wantUpdated {
+				wantSettings = VoLTESettings{DataPath: DataPathQMAP}
+			}
+			if stored != wantSettings {
+				t.Fatalf("stored VoLTE settings = %+v, want %+v", stored, wantSettings)
 			}
 			if opened != tt.wantOpened {
 				t.Fatalf("openManagedVoLTEDevice called = %v, want %v", opened, tt.wantOpened)

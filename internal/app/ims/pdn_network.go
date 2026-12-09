@@ -7,16 +7,12 @@ import (
 	"maps"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
 var imsInterfacePollInterval = time.Second
@@ -188,6 +184,10 @@ func (n *pdnNetwork) sessionInterface(sessionID uint32) (string, error) {
 	name, err := mbimSessionInterfaceName(n.parent, sessionID, interfaceByName)
 	if err != nil {
 		return "", err
+	}
+	// cdc_mbim requires the parent interface to be up before bringing up a VLAN.
+	if err := n.links.SetUp(n.parent); err != nil {
+		return "", fmt.Errorf("set MBIM parent interface up: %w", err)
 	}
 	if err := n.links.AddVLAN(n.parent, name, uint16(sessionID)); err != nil {
 		if !errors.Is(err, syscall.EEXIST) {
@@ -546,16 +546,4 @@ func imsPDNPrefix(ip net.IP) (netip.Prefix, bool) {
 func imsPDNAddress(ip net.IP) (netip.Addr, bool) {
 	address, ok := netip.AddrFromSlice(ip)
 	return address.Unmap(), ok
-}
-
-func voLTEInterfaceName(modem *mmodem.Modem) (string, error) {
-	if modem == nil {
-		return "", errors.New("modem is required")
-	}
-	for _, port := range modem.Ports {
-		if port.PortType == wwanmodem.PortNetwork && strings.TrimSpace(port.Device) != "" {
-			return filepath.Base(strings.TrimSpace(port.Device)), nil
-		}
-	}
-	return "", errors.New("VoLTE network interface is unavailable")
 }

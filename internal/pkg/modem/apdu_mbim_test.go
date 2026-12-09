@@ -1,4 +1,4 @@
-package lpa
+package modem
 
 import (
 	"context"
@@ -26,7 +26,7 @@ func (f *fakeMBIMLPAReader) TransmitAPDU(ctx context.Context, _ uint32, _ []byte
 func (f *fakeMBIMLPAReader) CloseChannel(context.Context, uint32) error { return nil }
 func (f *fakeMBIMLPAReader) Close() error                               { return nil }
 
-func TestMBIMLPAChannelUsesLeaseContext(t *testing.T) {
+func TestMBIMLPAChannelUsesContext(t *testing.T) {
 	reader := &fakeMBIMLPAReader{transmit: func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
@@ -35,13 +35,12 @@ func TestMBIMLPAChannelUsesLeaseContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newMBIMLPAChannel() error = %v", err)
 	}
-	operation := newOperationContext(t.Context())
-	wrapped := &contextSmartCardChannel{operation: operation, SmartCardChannel: channel}
 	ctx, cancel := context.WithCancel(t.Context())
-	operation.use(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, err := wrapped.Transmit([]byte{0x00})
+		_, err := channel.(interface {
+			TransmitContext(context.Context, []byte) ([]byte, error)
+		}).TransmitContext(ctx, []byte{0x00})
 		done <- err
 	}()
 	cancel()

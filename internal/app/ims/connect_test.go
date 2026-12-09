@@ -188,12 +188,6 @@ type fakeManagedVoLTEDevice struct {
 	packetErrors     []error
 	profile          wwan.IMSProfile
 	profileErr       error
-	closed           bool
-}
-
-func (d *fakeManagedVoLTEDevice) Close() error {
-	d.closed = true
-	return nil
 }
 
 func (d *fakeManagedVoLTEDevice) VoLTEStatus(context.Context) (wwan.VoLTEStatus, error) {
@@ -254,12 +248,11 @@ func TestValidateManagedVoLTE(t *testing.T) {
 	errTestMode := errors.New("test mode rejected")
 	errPacket := errors.New("packet service rejected")
 	tests := []struct {
-		name       string
-		device     *fakeManagedVoLTEDevice
-		openErr    error
-		wantCalls  []string
-		wantErr    error
-		wantClosed bool
+		name      string
+		device    *fakeManagedVoLTEDevice
+		openErr   error
+		wantCalls []string
+		wantErr   error
 	}{
 		{
 			name:    "device unavailable",
@@ -272,44 +265,38 @@ func TestValidateManagedVoLTE(t *testing.T) {
 			wantErr: errOpen,
 		},
 		{
-			name:       "IMSA unavailable continues with WDS",
-			device:     &fakeManagedVoLTEDevice{statusErr: wwan.ErrUnsupported},
-			wantCalls:  []string{"status", "ims-profile", "packet-service"},
-			wantClosed: true,
+			name:      "IMSA unavailable continues with WDS",
+			device:    &fakeManagedVoLTEDevice{statusErr: wwan.ErrUnsupported},
+			wantCalls: []string{"status", "ims-profile", "packet-service"},
 		},
 		{
-			name:       "occupied IMS checks test mode",
-			device:     &fakeManagedVoLTEDevice{status: wwan.VoLTEStatus{Occupied: true}},
-			wantCalls:  []string{"status", "ims-profile", "test-mode", "packet-service"},
-			wantClosed: true,
+			name:      "occupied IMS checks test mode",
+			device:    &fakeManagedVoLTEDevice{status: wwan.VoLTEStatus{Occupied: true}},
+			wantCalls: []string{"status", "ims-profile", "test-mode", "packet-service"},
 		},
 		{
-			name:       "status rejected",
-			device:     &fakeManagedVoLTEDevice{statusErr: errStatus},
-			wantCalls:  []string{"status"},
-			wantErr:    errStatus,
-			wantClosed: true,
+			name:      "status rejected",
+			device:    &fakeManagedVoLTEDevice{statusErr: errStatus},
+			wantCalls: []string{"status"},
+			wantErr:   errStatus,
 		},
 		{
-			name:       "IMS profile unavailable",
-			device:     &fakeManagedVoLTEDevice{profileErr: errProfile},
-			wantCalls:  []string{"status", "ims-profile"},
-			wantErr:    errProfile,
-			wantClosed: true,
+			name:      "IMS profile unavailable",
+			device:    &fakeManagedVoLTEDevice{profileErr: errProfile},
+			wantCalls: []string{"status", "ims-profile"},
+			wantErr:   errProfile,
 		},
 		{
-			name:       "test mode rejected",
-			device:     &fakeManagedVoLTEDevice{status: wwan.VoLTEStatus{Occupied: true}, testModeErr: errTestMode},
-			wantCalls:  []string{"status", "ims-profile", "test-mode"},
-			wantErr:    errTestMode,
-			wantClosed: true,
+			name:      "test mode rejected",
+			device:    &fakeManagedVoLTEDevice{status: wwan.VoLTEStatus{Occupied: true}, testModeErr: errTestMode},
+			wantCalls: []string{"status", "ims-profile", "test-mode"},
+			wantErr:   errTestMode,
 		},
 		{
-			name:       "packet service rejected",
-			device:     &fakeManagedVoLTEDevice{packetErrors: []error{errPacket}},
-			wantCalls:  []string{"status", "ims-profile", "packet-service"},
-			wantErr:    errPacket,
-			wantClosed: true,
+			name:      "packet service rejected",
+			device:    &fakeManagedVoLTEDevice{packetErrors: []error{errPacket}},
+			wantCalls: []string{"status", "ims-profile", "packet-service"},
+			wantErr:   errPacket,
 		},
 	}
 
@@ -324,16 +311,11 @@ func TestValidateManagedVoLTE(t *testing.T) {
 				t.Fatalf("validateManagedVoLTE() error = %v, want %v", err, tt.wantErr)
 			}
 			var calls []string
-			closed := false
 			if tt.device != nil {
 				calls = tt.device.calls
-				closed = tt.device.closed
 			}
 			if !slices.Equal(calls, tt.wantCalls) {
 				t.Fatalf("calls = %v, want %v", calls, tt.wantCalls)
-			}
-			if closed != tt.wantClosed {
-				t.Fatalf("device closed = %v, want %v", closed, tt.wantClosed)
 			}
 		})
 	}
@@ -469,9 +451,6 @@ func TestPrepareManagedVoLTE(t *testing.T) {
 			if !slices.Equal(tt.device.calls, tt.wantCalls) {
 				t.Fatalf("calls = %v, want %v", tt.device.calls, tt.wantCalls)
 			}
-			if !tt.device.closed {
-				t.Fatal("device was not closed")
-			}
 			if tt.cancel && tt.device.restoreCtxErr != nil {
 				t.Fatalf("restore context error = %v, want nil", tt.device.restoreCtxErr)
 			}
@@ -573,9 +552,6 @@ func TestReleaseManagedVoLTE(t *testing.T) {
 				if !slices.Equal(tt.device.calls, tt.wantCalls) {
 					t.Fatalf("calls = %v, want %v", tt.device.calls, tt.wantCalls)
 				}
-				if !tt.device.closed {
-					t.Fatal("device was not closed")
-				}
 				if tt.cancel && tt.device.restoreCtxErr != nil {
 					t.Fatalf("restore context error = %v, want nil", tt.device.restoreCtxErr)
 				}
@@ -676,11 +652,6 @@ func (r *fakeInternetRestorer) SetQMAPEnabled(_ context.Context, _ *mmodem.Modem
 	return r.qmapErr
 }
 
-func (r *fakeInternetRestorer) SelectQualcomm410Mode(*mmodem.Modem) error {
-	r.calls = append(r.calls, "qualcomm410:select")
-	return r.qualcomm410Err
-}
-
 func (r *fakeInternetRestorer) SetQualcomm410Enabled(_ context.Context, _ *mmodem.Modem, enabled bool) error {
 	r.calls = append(r.calls, fmt.Sprintf("qualcomm410:%t", enabled))
 	if len(r.qualcomm410Errors) > 0 {
@@ -689,11 +660,6 @@ func (r *fakeInternetRestorer) SetQualcomm410Enabled(_ context.Context, _ *mmode
 		return err
 	}
 	return r.qualcomm410Err
-}
-
-func (r *fakeInternetRestorer) InvalidateModem(context.Context, *mmodem.Modem) error {
-	r.calls = append(r.calls, "internet:invalidate")
-	return nil
 }
 
 func (r *fakeInternetRestorer) Current(context.Context, *mmodem.Modem) (*pinternet.Connection, error) {
@@ -774,7 +740,7 @@ func TestSuspendLegacyInternet(t *testing.T) {
 			}
 			modem := qmiTestModem("modem-1")
 
-			err = coordinator.suspendLegacyInternet(ctx, modem, modem.SIMIdentity())
+			suspended, err := coordinator.suspendLegacyInternet(ctx, modem, modem.SIMIdentity())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("suspendLegacyInternet() error = %v, want %v", err, tt.wantErr)
 			}
@@ -785,8 +751,8 @@ func TestSuspendLegacyInternet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SuspendedInternet() error = %v", err)
 			}
-			if saved != tt.wantSaved {
-				t.Fatalf("saved Internet = %v, want %v", saved, tt.wantSaved)
+			if saved != tt.wantSaved || suspended != tt.wantSaved {
+				t.Fatalf("saved Internet = %v, suspended = %v, want both %v", saved, suspended, tt.wantSaved)
 			}
 		})
 	}
@@ -827,6 +793,42 @@ func TestConnectOnceEnablesQMAPBeforeVoLTE(t *testing.T) {
 				t.Fatalf("Internet calls = %v, want %v", tt.internet.calls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestConnectOnceRestoresLegacyInternetAfterFailedPreparation(t *testing.T) {
+	ctx := t.Context()
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "sigmo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	modem := qmiTestModem("modem-1")
+	target := modem.SIMIdentity()
+	settings := newVoLTESettingsStore(store)
+	if err := settings.Put(ctx, target.ICCID, VoLTESettings{Enabled: true, DataPath: DataPathLegacyBAMDMUX}); err != nil {
+		t.Fatal(err)
+	}
+	disconnectErr := errors.New("disconnect partially failed")
+	internet := &fakeInternetRestorer{
+		connection: &pinternet.Connection{Status: pinternet.StatusConnected, APN: "internet"},
+		restoreErr: disconnectErr,
+	}
+	c := &coordinator{access: AccessVoLTE, internet: internet, volteSettings: settings}
+
+	if _, err := c.connectOnce(ctx, modem, connectAttempt{target: target}); !errors.Is(err, disconnectErr) {
+		t.Fatalf("connectOnce() error = %v, want %v", err, disconnectErr)
+	}
+	if want := []string{"qmap:false", "current", "restore", "connect"}; !slices.Equal(internet.calls, want) {
+		t.Fatalf("Internet calls = %v, want %v", internet.calls, want)
+	}
+	if _, saved, err := settings.SuspendedInternet(ctx, target.ICCID); saved || err != nil {
+		t.Fatalf("SuspendedInternet() saved = %v, error = %v", saved, err)
 	}
 }
 

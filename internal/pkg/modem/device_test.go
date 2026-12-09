@@ -208,40 +208,6 @@ func TestOpenDeviceReusesMBIMSessionForModemGeneration(t *testing.T) {
 	}
 }
 
-func TestOpenVoLTEDeviceReusesGenerationQMISession(t *testing.T) {
-	modem := &Modem{
-		EquipmentIdentifier: "123456789012345",
-		PrimaryPort:         "/dev/cdc-wdm1",
-		PrimarySIMSlot:      1,
-		Ports: []ModemPort{
-			{PortType: wwanmodem.PortQMI, Device: "/dev/cdc-wdm1"},
-			{PortType: wwanmodem.PortMBIM, Device: "/dev/cdc-wdm0"},
-		},
-	}
-	device, err := OpenDevice(modem)
-	if err != nil {
-		t.Fatalf("OpenDevice() error = %v", err)
-	}
-	volte, err := OpenVoLTEDevice(modem)
-	if err != nil {
-		t.Fatalf("OpenVoLTEDevice() error = %v", err)
-	}
-	deviceSession, ok := device.(*wwan.Session)
-	if !ok {
-		t.Fatalf("OpenDevice() type = %T, want *wwan.Session", device)
-	}
-	volteSession, ok := volte.(*wwan.Session)
-	if !ok {
-		t.Fatalf("OpenVoLTEDevice() type = %T, want *wwan.Session", volte)
-	}
-	if deviceSession != volteSession {
-		t.Fatal("OpenVoLTEDevice() did not reuse the ordinary QMI control session")
-	}
-	if err := modem.Close(); err != nil {
-		t.Fatalf("Modem.Close() error = %v", err)
-	}
-}
-
 func TestMBIMDeviceUnsupportedOperations(t *testing.T) {
 	device, err := OpenDevice(&Modem{
 		PrimaryPort:    "/dev/cdc-wdm0",
@@ -399,7 +365,7 @@ func TestQMIDeviceConfigForSlotPrefersQMI(t *testing.T) {
 	}
 }
 
-func TestResolveVoLTEEndpointPrefersQMIFallsBackToMBIM(t *testing.T) {
+func TestResolveDeviceEndpointUsesActiveControlPort(t *testing.T) {
 	tests := []struct {
 		name       string
 		modem      *Modem
@@ -409,13 +375,13 @@ func TestResolveVoLTEEndpointPrefersQMIFallsBackToMBIM(t *testing.T) {
 	}{
 		{name: "nil modem", wantErr: errModemRequired},
 		{
-			name: "prefers QMI for IMS takeover",
+			name: "uses MBIM when opened as the primary despite a QMI candidate",
 			modem: &Modem{PrimaryPort: "/dev/cdc-wdm0", Ports: []ModemPort{
 				{PortType: wwanmodem.PortMBIM, Device: "/dev/cdc-wdm0"},
 				{PortType: wwanmodem.PortQMI, Device: "/dev/cdc-wdm1"},
 			}},
-			wantDevice: "/dev/cdc-wdm1",
-			wantType:   wwanmodem.PortQMI,
+			wantDevice: "/dev/cdc-wdm0",
+			wantType:   wwanmodem.PortMBIM,
 		},
 		{
 			name: "uses MBIM when QMI is unavailable",
@@ -425,28 +391,37 @@ func TestResolveVoLTEEndpointPrefersQMIFallsBackToMBIM(t *testing.T) {
 			wantDevice: "/dev/cdc-wdm0",
 			wantType:   wwanmodem.PortMBIM,
 		},
+		{
+			name: "uses the primary QMI when a second port is listed first",
+			modem: &Modem{PrimaryPort: Qualcomm410InternetQMI, Ports: []ModemPort{
+				{PortType: wwanmodem.PortQMI, Device: Qualcomm410IMSQMI},
+				{PortType: wwanmodem.PortQMI, Device: Qualcomm410InternetQMI},
+			}},
+			wantDevice: Qualcomm410InternetQMI,
+			wantType:   wwanmodem.PortQMI,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			endpoint, err := ResolveVoLTEEndpoint(tt.modem)
+			endpoint, err := ResolveDeviceEndpoint(tt.modem)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("ResolveVoLTEEndpoint() error = %v, want %v", err, tt.wantErr)
+					t.Fatalf("ResolveDeviceEndpoint() error = %v, want %v", err, tt.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ResolveVoLTEEndpoint() error = %v", err)
+				t.Fatalf("ResolveDeviceEndpoint() error = %v", err)
 			}
 			if endpoint.Port.PortType != tt.wantType || endpoint.Port.Device != tt.wantDevice {
-				t.Fatalf("ResolveVoLTEEndpoint() = (%d, %q), want (%d, %q)", endpoint.Port.PortType, endpoint.Port.Device, tt.wantType, tt.wantDevice)
+				t.Fatalf("ResolveDeviceEndpoint() = (%d, %q), want (%d, %q)", endpoint.Port.PortType, endpoint.Port.Device, tt.wantType, tt.wantDevice)
 			}
 		})
 	}
 }
 
-func TestResolveVoLTEPortDoesNotRequireSIMSlot(t *testing.T) {
+func TestResolveControlPortDoesNotRequireSIMSlot(t *testing.T) {
 	modem := &Modem{
 		PrimarySIMSlot: maxSIMSlot + 1,
 		Ports: []ModemPort{{
@@ -455,12 +430,12 @@ func TestResolveVoLTEPortDoesNotRequireSIMSlot(t *testing.T) {
 		}},
 	}
 
-	port, err := ResolveVoLTEPort(modem)
+	port, err := ResolveControlPort(modem)
 	if err != nil {
-		t.Fatalf("ResolveVoLTEPort() error = %v", err)
+		t.Fatalf("ResolveControlPort() error = %v", err)
 	}
 	if port != modem.Ports[0] {
-		t.Fatalf("ResolveVoLTEPort() = %+v, want %+v", port, modem.Ports[0])
+		t.Fatalf("ResolveControlPort() = %+v, want %+v", port, modem.Ports[0])
 	}
 }
 

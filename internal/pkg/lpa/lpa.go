@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/bertlv/primitive"
@@ -24,12 +23,6 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/settings"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 )
-
-const channelOpenTimeout = 30 * time.Second
-
-// Qualcomm UIM APDU commands address logical slots. Sigmo binds the selected
-// physical card to the module's primary logical slot before opening LPA.
-const qmiPrimaryLogicalSlot uint8 = 1
 
 // operationLocks serializes LPA operations for the same modem or external reader. This is necessary
 // because eUICC operations cannot safely share one underlying smart-card channel.
@@ -71,7 +64,7 @@ type ChannelFactory func(context.Context) (driver.SmartCardChannel, error)
 
 var (
 	ErrNoSupportedAID          = errors.New("no supported ISD-R AID found or it's not an eUICC")
-	errAIDNotSupported         = errors.New("AID is not supported")
+	errAIDNotSupported         = modem.ErrAIDNotSupported
 	errCacheableNoSupportedAID = errors.New("all ISD-R supportedAIDs are unsupported")
 )
 
@@ -137,7 +130,7 @@ func newClientForSlot(ctx context.Context, cfg modemClientConfig) (*Client, erro
 		Settings: cfg.settings,
 		Logger:   cfg.modem.Logger(),
 	}, func(ctx context.Context) (driver.SmartCardChannel, error) {
-		return createChannelForSlot(ctx, cfg.modem, cfg.slot)
+		return cfg.modem.OpenAPDUChannel(ctx, cfg.slot)
 	})
 }
 
@@ -188,7 +181,7 @@ func NewChannel(ctx context.Context, m *modem.Modem) (driver.SmartCardChannel, f
 		releaseSIMSlot()
 		return nil, nil, err
 	}
-	ch, err := createChannelForSlot(ctx, m, slot)
+	ch, err := m.OpenAPDUChannel(ctx, slot)
 	if err != nil {
 		operationLocks.Unlock(key)
 		releaseSIMSlot()
@@ -436,61 +429,7 @@ func createChannel(ctx context.Context, m *modem.Modem) (driver.SmartCardChannel
 	if err != nil {
 		return nil, err
 	}
-	return createChannelForSlot(ctx, m, slot)
-}
-
-func createChannelForSlot(ctx context.Context, m *modem.Modem, slot uint8) (driver.SmartCardChannel, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	portType := m.PrimaryPortType()
-	switch portType {
-	case wwanmodem.PortQMI:
-		return createQMIChannel(ctx, m, slot)
-	case wwanmodem.PortMBIM:
-		return createMBIMChannel(ctx, m, slot)
-	default:
-		return nil, fmt.Errorf("create LPA channel for primary port type %d: %w", portType, wwanmodem.ErrNotSupported)
-	}
-}
-
-func createQMIChannel(ctx context.Context, m *modem.Modem, slot uint8) (driver.SmartCardChannel, error) {
-	ctx, cancel := context.WithTimeout(ctx, channelOpenTimeout)
-	defer cancel()
-	m.Logger().Info("using QMI driver", "port", m.PrimaryPort, "slot", slot)
-	core := m.WWAN()
-	if core == nil {
-		return nil, errors.New("create QMI LPA channel: wwan modem is unavailable")
-	}
-	client, err := core.QMIClient(ctx, qmiPrimaryLogicalSlot)
-	if err != nil {
-		return nil, fmt.Errorf("open QMI LPA client: %w", err)
-	}
-	m.Logger().Debug("opened QMI LPA slot", "physicalSlot", slot, "logicalSlot", qmiPrimaryLogicalSlot)
-	channel, err := newQMILPAChannel(client)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("create QMI LPA channel: %w", err), client.Close())
-	}
-	return channel, nil
-}
-
-func createMBIMChannel(ctx context.Context, m *modem.Modem, slot uint8) (driver.SmartCardChannel, error) {
-	ctx, cancel := context.WithTimeout(ctx, channelOpenTimeout)
-	defer cancel()
-	m.Logger().Info("using MBIM driver", "port", m.PrimaryPort, "slot", slot)
-	core := m.WWAN()
-	if core == nil {
-		return nil, errors.New("create MBIM LPA channel: wwan modem is unavailable")
-	}
-	client, err := core.MBIMClient(ctx, slot)
-	if err != nil {
-		return nil, fmt.Errorf("open MBIM LPA client: %w", err)
-	}
-	channel, err := newMBIMLPAChannel(client)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("create MBIM LPA channel: %w", err), client.Close())
-	}
-	return channel, nil
+	return m.OpenAPDUChannel(ctx, slot)
 }
 
 func (l *Client) Close() error {

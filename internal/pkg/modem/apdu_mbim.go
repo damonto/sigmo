@@ -1,4 +1,4 @@
-package lpa
+package modem
 
 import (
 	"context"
@@ -67,7 +67,7 @@ func (c *mbimLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []by
 	channel, err := c.reader.OpenChannel(ctx, aid)
 	if err != nil {
 		if errors.Is(err, wwanmbim.StatusMSSelectFailed) || errors.Is(err, wwanmbim.StatusNoDeviceSupport) {
-			return 0, errors.Join(errAIDNotSupported, err)
+			return 0, errors.Join(ErrAIDNotSupported, err)
 		}
 		return 0, err
 	}

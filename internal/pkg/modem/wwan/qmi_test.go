@@ -99,7 +99,7 @@ func TestDeviceVoLTEStatusQMI(t *testing.T) {
 				RegistrationKnown: true,
 				Registration:      qcom.IMSRegistrationStatusNotRegistered,
 			},
-			want: VoLTEStatus{},
+			want: VoLTEStatus{Known: true},
 		},
 		{
 			name: "ims registered without volte",
@@ -107,7 +107,7 @@ func TestDeviceVoLTEStatusQMI(t *testing.T) {
 				RegistrationKnown: true,
 				Registration:      qcom.IMSRegistrationStatusRegistered,
 			},
-			want: VoLTEStatus{Occupied: true},
+			want: VoLTEStatus{Known: true, Occupied: true},
 		},
 		{
 			name: "volte registered",
@@ -119,7 +119,7 @@ func TestDeviceVoLTEStatusQMI(t *testing.T) {
 				VoIPRATKnown:      true,
 				VoIPRAT:           qcom.IMSServiceRATWWAN,
 			},
-			want: VoLTEStatus{Occupied: true},
+			want: VoLTEStatus{Known: true, Occupied: true},
 		},
 		{
 			name: "registration unknown",

@@ -63,7 +63,12 @@ func (c *Connectivity) ReplaceVoLTESettings(ctx context.Context, modem *mmodem.M
 		if airplaneMode {
 			return ErrVoLTEAirplaneMode
 		}
-		return c.volte.managedVoLTEOperations().updateResolvedSettings(ctx, modem, c.volte, settings)
+		if settings.Enabled {
+			if err := c.volte.managedVoLTEOperations().validate(ctx, modem); err != nil {
+				return err
+			}
+		}
+		return c.volte.applyVoLTESettings(ctx, modem, settings)
 	})
 }
 

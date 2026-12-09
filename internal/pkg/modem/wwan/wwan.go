@@ -150,7 +150,9 @@ type SIMRefreshEvent struct {
 	Mode  SIMRefreshMode
 }
 
+// VoLTEStatus reports whether the modem's own IMS client occupies registration.
 type VoLTEStatus struct {
+	Known    bool
 	Occupied bool
 }
 

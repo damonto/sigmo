@@ -171,25 +171,27 @@ func TestSyncNonQMAPHostDataFormat(t *testing.T) {
 	}
 }
 
-func TestSelectQMIDevicePortPrefersPrimaryPort(t *testing.T) {
+func TestQMAPEndpointUsesPrimaryControlPortAndItsInterface(t *testing.T) {
 	modem := &mmodem.Modem{
 		PrimaryPort: "/dev/wwan0qmi1",
 		Ports: []mmodem.ModemPort{
 			{PortType: wwanmodem.PortQMI, Device: "/dev/wwan0qmi0"},
 			{PortType: wwanmodem.PortQMI, Device: "/dev/wwan0qmi1"},
+			{PortType: wwanmodem.PortNetwork, Device: "wwan0", ControlPath: "/dev/wwan0qmi0"},
+			{PortType: wwanmodem.PortNetwork, Device: "wwan1", ControlPath: "/dev/wwan0qmi1"},
 		},
 	}
 
-	got, err := selectQMIDevicePort(modem)
+	got, err := qmapParentInterface(modem)
 	if err != nil {
-		t.Fatalf("selectQMIDevicePort() error = %v", err)
+		t.Fatalf("qmapParentInterface() error = %v", err)
 	}
-	if got.Device != modem.PrimaryPort {
-		t.Fatalf("selectQMIDevicePort() device = %q, want %q", got.Device, modem.PrimaryPort)
+	if got != "wwan1" {
+		t.Fatalf("qmapParentInterface() = %q, want wwan1", got)
 	}
 }
 
-func TestSelectQMIDevicePortRejectsMissingPrimaryPort(t *testing.T) {
+func TestQMAPEndpointRejectsMissingPrimaryPort(t *testing.T) {
 	modem := &mmodem.Modem{
 		PrimaryPort: "/dev/ttyUSB0",
 		Ports: []mmodem.ModemPort{
@@ -198,8 +200,8 @@ func TestSelectQMIDevicePortRejectsMissingPrimaryPort(t *testing.T) {
 		},
 	}
 
-	if _, err := selectQMIDevicePort(modem); !errors.Is(err, wwan.ErrUnsupported) {
-		t.Fatalf("selectQMIDevicePort() error = %v, want %v", err, wwan.ErrUnsupported)
+	if _, err := qmapParentInterface(modem); !errors.Is(err, wwan.ErrUnsupported) {
+		t.Fatalf("qmapParentInterface() error = %v, want %v", err, wwan.ErrUnsupported)
 	}
 }
 

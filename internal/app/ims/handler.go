@@ -118,7 +118,7 @@ func (ops managedVoLTEOps) readSettings(ctx context.Context, modem *mmodem.Modem
 		if err != nil {
 			return VoLTESettingsResponse{}, err
 		}
-		modemRegistered = modemStatus.Occupied
+		modemRegistered = modemStatus.Known && modemStatus.Occupied
 	}
 	return VoLTESettingsResponse{
 		Progress:        status.Progress,

@@ -191,6 +191,8 @@ func Run(ctx context.Context, cfg Config) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("configure internet connector: %w", err)
 	}
+	// Subscribe before starting IMS so the connector retires the previous
+	// connection before the IMS coordinators handle the new activation.
 	unsubscribeInternetLifecycle, err := registry.Subscribe(ctx, func(event modem.ModemEvent) error {
 		var previous *modem.Modem
 		switch event.Type {

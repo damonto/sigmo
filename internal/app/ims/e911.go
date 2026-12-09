@@ -247,7 +247,7 @@ func (c modemWFCSetupCard) simPLMN() string {
 }
 
 func (c *coordinator) checkEmergencyAddress(ctx context.Context, modem *mmodem.Modem, purpose wfcsetup.Purpose) (result wfcsetup.Result, underlay imsgo.Underlay, err error) {
-	reader, _, err := OpenWWAN(ctx, modem, WWANConfig{Access: AccessWiFiCalling})
+	reader, err := openWiFiCallingWWAN(ctx, modem)
 	if err != nil {
 		return wfcsetup.Result{}, nil, fmt.Errorf("open Wi-Fi Calling SIM reader: %w", err)
 	}

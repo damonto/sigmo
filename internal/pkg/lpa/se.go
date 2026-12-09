@@ -77,7 +77,7 @@ func discoverSEsForSlot(ctx context.Context, m *modem.Modem, slot uint8) ([]SE, 
 		return nil, errSIMSlotChanged
 	}
 	return discoverSEsAtSlot(ctx, m, slot, func(ctx context.Context, m *modem.Modem) (driver.SmartCardChannel, error) {
-		return createChannelForSlot(ctx, m, slot)
+		return m.OpenAPDUChannel(ctx, slot)
 	})
 }
 

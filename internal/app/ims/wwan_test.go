@@ -87,50 +87,33 @@ func TestATReaderPortsPreferPrimaryThenFallbackPorts(t *testing.T) {
 	}
 }
 
-func TestOpenWWANRejectsUnsupportedAccess(t *testing.T) {
-	tests := []struct {
-		name   string
-		access Access
-	}{
-		{name: "empty access"},
-		{name: "unknown access", access: "satellite"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := OpenWWAN(t.Context(), nil, WWANConfig{Access: tt.access})
-			if err == nil {
-				t.Fatal("OpenWWAN() error = nil, want error")
-			}
-		})
-	}
-}
-
-func TestOpenWWANRequiresOneQMIDataPath(t *testing.T) {
+func TestOpenVoLTEWWANRequiresOneQMIDataPath(t *testing.T) {
 	muxDataPort := &qcom.WDSMuxDataPort{MuxID: 2}
 	tests := []struct {
 		name string
-		cfg  WWANConfig
+		cfg  volteWWANConfig
+		want string
 	}{
 		{
 			name: "missing data path",
-			cfg:  WWANConfig{Access: AccessVoLTE},
+			cfg:  volteWWANConfig{},
+			want: "QMI VoLTE data path is required",
 		},
 		{
 			name: "both data paths",
-			cfg: WWANConfig{
-				Access:            AccessVoLTE,
-				MuxDataPort:       muxDataPort,
-				LegacyMuxDataPort: qcom.WDSSIOPortA2MuxRMNET0,
+			cfg: volteWWANConfig{
+				muxDataPort:       muxDataPort,
+				legacyMuxDataPort: qcom.WDSSIOPortA2MuxRMNET0,
 			},
+			want: "QMAP and legacy BAM-DMUX data ports are mutually exclusive",
 		},
 		{
 			name: "dedicated QMI path cannot bind data port",
-			cfg: WWANConfig{
-				Access:         AccessVoLTE,
-				QMIControlPort: "/dev/qmi_rmnet1",
-				MuxDataPort:    muxDataPort,
+			cfg: volteWWANConfig{
+				dedicatedQMI: true,
+				muxDataPort:  muxDataPort,
 			},
+			want: "dedicated QMI cannot bind a data port",
 		},
 	}
 	modem := &mmodem.Modem{
@@ -143,64 +126,9 @@ func TestOpenWWANRequiresOneQMIDataPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := OpenWWAN(t.Context(), modem, tt.cfg)
-			if err == nil {
-				t.Fatal("OpenWWAN() error = nil, want error")
-			}
-		})
-	}
-}
-
-func TestValidateDedicatedQMIWWANConfig(t *testing.T) {
-	layoutErr := errors.New("layout unavailable")
-	probeCalls := 0
-	validateLayout := func() error {
-		probeCalls++
-		return layoutErr
-	}
-	tests := []struct {
-		name         string
-		cfg          WWANConfig
-		wantErr      bool
-		wantIs       error
-		wantContains string
-		wantCalls    int
-	}{
-		{
-			name:         "rejects unsupported dedicated QMI port",
-			cfg:          WWANConfig{QMIControlPort: "/dev/cdc-wdm2"},
-			wantErr:      true,
-			wantContains: "unsupported dedicated QMI",
-		},
-		{
-			name:         "rejects mismatched interface",
-			cfg:          WWANConfig{QMIControlPort: mmodem.Qualcomm410IMSQMI, InterfaceName: "wwan0"},
-			wantErr:      true,
-			wantContains: "interface",
-		},
-		{
-			name:      "checks fixed layout",
-			cfg:       WWANConfig{QMIControlPort: mmodem.Qualcomm410IMSQMI, InterfaceName: mmodem.Qualcomm410IMSInterface},
-			wantErr:   true,
-			wantIs:    layoutErr,
-			wantCalls: 1,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			probeCalls = 0
-			err := validateDedicatedQMIWWANConfig(tt.cfg, validateLayout)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("validateDedicatedQMIWWANConfig() error = %v, wantErr %t", err, tt.wantErr)
-			}
-			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
-				t.Fatalf("validateDedicatedQMIWWANConfig() error = %v, want errors.Is(%v)", err, tt.wantIs)
-			}
-			if tt.wantContains != "" && !strings.Contains(err.Error(), tt.wantContains) {
-				t.Fatalf("validateDedicatedQMIWWANConfig() error = %v, want containing %q", err, tt.wantContains)
-			}
-			if probeCalls != tt.wantCalls {
-				t.Fatalf("layout probe calls = %d, want %d", probeCalls, tt.wantCalls)
+			_, _, err := openVoLTEWWAN(t.Context(), modem, tt.cfg)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("openVoLTEWWAN() error = %v, want %q", err, tt.want)
 			}
 		})
 	}
@@ -275,49 +203,6 @@ func TestOpenWWANReturnsJoinedTransportErrors(t *testing.T) {
 	}
 }
 
-func TestVoLTEInterfaceName(t *testing.T) {
-	tests := []struct {
-		name    string
-		modem   *mmodem.Modem
-		want    string
-		wantErr bool
-	}{
-		{
-			name: "strips device directory from modem network port",
-			modem: &mmodem.Modem{Ports: []mmodem.ModemPort{
-				{PortType: wwanmodem.PortQMI, Device: "/dev/cdc-wdm2"},
-				{PortType: wwanmodem.PortNetwork, Device: "/dev/wws27u4i4"},
-			}},
-			want: "wws27u4i4",
-		},
-		{
-			name:  "keeps bare network interface name",
-			modem: &mmodem.Modem{Ports: []mmodem.ModemPort{{PortType: wwanmodem.PortNetwork, Device: "wws27u4i4"}}},
-			want:  "wws27u4i4",
-		},
-		{name: "missing network port", modem: &mmodem.Modem{}, wantErr: true},
-		{name: "nil modem", wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := voLTEInterfaceName(tt.modem)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("voLTEInterfaceName() error = nil, want error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("voLTEInterfaceName() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("voLTEInterfaceName() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestVoLTEEndpoint(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -326,12 +211,12 @@ func TestVoLTEEndpoint(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "prefers QMI for IMS PDN access",
-			modem: &mmodem.Modem{Ports: []mmodem.ModemPort{
+			name: "uses the opened MBIM port for IMS PDN access",
+			modem: &mmodem.Modem{PrimaryPort: "/dev/cdc-wdm0", Ports: []mmodem.ModemPort{
 				{PortType: wwanmodem.PortMBIM, Device: "/dev/cdc-wdm0"},
 				{PortType: wwanmodem.PortQMI, Device: "/dev/cdc-wdm1"},
 			}},
-			want: mmodem.ModemPort{PortType: wwanmodem.PortQMI, Device: "/dev/cdc-wdm1"},
+			want: mmodem.ModemPort{PortType: wwanmodem.PortMBIM, Device: "/dev/cdc-wdm0"},
 		},
 		{
 			name:  "falls back to MBIM",
@@ -676,7 +561,7 @@ func TestIMSPDNUsesMBIMSessionInterface(t *testing.T) {
 				t.Fatalf("repeated Close() error = %v", err)
 			}
 			addVLAN := fmt.Sprintf("add-vlan:lo:%s:%d", interfaceName, tt.sessionID)
-			want := []string{addVLAN}
+			want := []string{"up:lo", addVLAN}
 			if tt.stale {
 				want = append(want,
 					"delete-link:"+interfaceName,

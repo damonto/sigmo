@@ -138,7 +138,10 @@ func newDiscoveredModem(ctx context.Context, cfg discoveredModemConfig) *Modem {
 		if candidate.Type == wwanmodem.PortNetwork {
 			path = candidate.Name
 		}
-		m.Ports = append(m.Ports, ModemPort{PortType: candidate.Type, Device: path})
+		m.Ports = append(m.Ports, ModemPort{
+			PortType: candidate.Type, Device: path, ControlPath: candidate.ControlPath,
+			interfaceNumber: candidate.QMIEndpoint.InterfaceNumber,
+		})
 	}
 	// Initial snapshots are best effort; runtime watchers refresh these fields.
 	if status, err := cfg.core.Status(ctx); err == nil {

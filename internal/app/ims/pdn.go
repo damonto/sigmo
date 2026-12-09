@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/damonto/ims-go/lte"
+	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/qcom"
 )
@@ -64,7 +65,7 @@ func cloneIMSMuxDataPort(port *qcom.WDSMuxDataPort) *qcom.WDSMuxDataPort {
 }
 
 type mbimIMSPDN struct {
-	client  *mbim.Client
+	modem   *mmodem.Modem
 	network *pdnNetwork
 }
 
@@ -80,7 +81,7 @@ func (p *mbimIMSPDN) OpenIMSPDN(ctx context.Context, req lte.PDNRequest) (lte.PD
 	default:
 		return nil, fmt.Errorf("open MBIM IMS PDN: unsupported PDN type %q", req.PDNType)
 	}
-	session, err := p.client.OpenIMSPDN(ctx, cfg)
+	session, err := p.modem.OpenMBIMIMSPDN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

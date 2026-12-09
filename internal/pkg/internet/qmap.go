@@ -20,7 +20,6 @@ import (
 
 const (
 	internetQMAPMuxID = 1
-	imsQMAPMuxID      = 2
 )
 
 type qmapConnection struct {
@@ -239,7 +238,7 @@ func (c *Connector) SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, ena
 }
 
 func (c *Connector) removeManagedQMAPMuxes(modem *mmodem.Modem) error {
-	return c.removeQMAPMuxes(modem, internetQMAPMuxID, imsQMAPMuxID)
+	return c.removeQMAPMuxes(modem, internetQMAPMuxID, modemlink.IMSQMAPMuxID)
 }
 
 func (c *Connector) cleanupStaleQMAPInternet(ctx context.Context, modem *mmodem.Modem) error {

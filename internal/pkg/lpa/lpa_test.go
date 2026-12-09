@@ -16,7 +16,7 @@ import (
 	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
-func TestCreateChannelForSlotRejectsATPrimaryPort(t *testing.T) {
+func TestOpenAPDUChannelRejectsATPrimaryPort(t *testing.T) {
 	modem := &mmodem.Modem{
 		PrimaryPort: "/dev/ttyUSB0",
 		Ports: []mmodem.ModemPort{
@@ -24,9 +24,9 @@ func TestCreateChannelForSlotRejectsATPrimaryPort(t *testing.T) {
 		},
 	}
 
-	_, err := createChannelForSlot(t.Context(), modem, 1)
+	_, err := modem.OpenAPDUChannel(t.Context(), 1)
 	if !errors.Is(err, wwanmodem.ErrNotSupported) {
-		t.Fatalf("createChannelForSlot() error = %v, want %v", err, wwanmodem.ErrNotSupported)
+		t.Fatalf("OpenAPDUChannel() error = %v, want %v", err, wwanmodem.ErrNotSupported)
 	}
 }
 

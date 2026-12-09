@@ -1,4 +1,4 @@
-package lpa
+package modem
 
 import (
 	"context"
@@ -40,7 +40,7 @@ func (f *fakeQMILPAReader) SendAPDU(ctx context.Context, channel uint8, command 
 	return []byte{0x90, 0x00}, nil
 }
 
-func TestQMILPAChannelUsesLeaseContext(t *testing.T) {
+func TestQMILPAChannelUsesContext(t *testing.T) {
 	reader := &fakeQMILPAReader{transmit: func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
@@ -49,13 +49,12 @@ func TestQMILPAChannelUsesLeaseContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQMILPAChannel() error = %v", err)
 	}
-	operation := newOperationContext(t.Context())
-	wrapped := &contextSmartCardChannel{operation: operation, SmartCardChannel: channel}
 	ctx, cancel := context.WithCancel(t.Context())
-	operation.use(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, err := wrapped.Transmit([]byte{0x00})
+		_, err := channel.(interface {
+			TransmitContext(context.Context, []byte) ([]byte, error)
+		}).TransmitContext(ctx, []byte{0x00})
 		done <- err
 	}()
 	cancel()

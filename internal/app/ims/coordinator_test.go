@@ -29,7 +29,6 @@ func TestReleaseManagedVoLTEOnShutdown(t *testing.T) {
 		wantInternetCalls []string
 		wantErrs          []error
 		wantOpened        bool
-		wantClosed        bool
 	}{
 		{
 			name:   "ignores Wi-Fi Calling shutdown",
@@ -44,7 +43,6 @@ func TestReleaseManagedVoLTEOnShutdown(t *testing.T) {
 			device:     &fakeManagedVoLTEDevice{},
 			wantCalls:  []string{"test-mode"},
 			wantOpened: true,
-			wantClosed: true,
 		},
 		{
 			name:              "restores QMAP after VoLTE cleanup error",
@@ -56,7 +54,6 @@ func TestReleaseManagedVoLTEOnShutdown(t *testing.T) {
 			wantInternetCalls: []string{"qmap:false"},
 			wantErrs:          []error{errTestMode},
 			wantOpened:        true,
-			wantClosed:        true,
 		},
 		{
 			name:              "joins VoLTE and QMAP cleanup errors",
@@ -68,7 +65,6 @@ func TestReleaseManagedVoLTEOnShutdown(t *testing.T) {
 			wantInternetCalls: []string{"qmap:false"},
 			wantErrs:          []error{errTestMode, errQMAP},
 			wantOpened:        true,
-			wantClosed:        true,
 		},
 	}
 
@@ -100,9 +96,6 @@ func TestReleaseManagedVoLTEOnShutdown(t *testing.T) {
 			}
 			if !slices.Equal(tt.device.calls, tt.wantCalls) {
 				t.Fatalf("device calls = %v, want %v", tt.device.calls, tt.wantCalls)
-			}
-			if tt.device.closed != tt.wantClosed {
-				t.Fatalf("device closed = %v, want %v", tt.device.closed, tt.wantClosed)
 			}
 			var internetCalls []string
 			if tt.internet != nil {
@@ -407,11 +400,11 @@ func TestDisableVoLTEPersistsStateAfterManagedCleanupError(t *testing.T) {
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
 			}
 
-			err = coordinator.UpdateVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{
+			err = coordinator.applyVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{
 				DataPath: DataPathLegacyBAMDMUX,
 			})
 			if !errors.Is(err, errTestMode) {
-				t.Fatalf("UpdateVoLTESettings() error = %v, want %v", err, errTestMode)
+				t.Fatalf("applyVoLTESettings() error = %v, want %v", err, errTestMode)
 			}
 			got, getErr := settings.Get(ctx, "profile-1")
 			if getErr != nil {
@@ -520,20 +513,6 @@ func TestStartIfEnabledSkipsVoLTEInAirplaneMode(t *testing.T) {
 	}
 }
 
-func TestRemovedModemInvalidatesInternetGeneration(t *testing.T) {
-	internet := &fakeInternetRestorer{}
-	coordinator := &coordinator{access: AccessVoLTE, internet: internet}
-	coordinator.processModemEvent(t.Context(), mmodem.ModemEvent{
-		Type:       mmodem.ModemEventRemoved,
-		Modem:      &mmodem.Modem{EquipmentIdentifier: "modem-1"},
-		Path:       "/devices/modem-1",
-		Generation: 1,
-	})
-	if !slices.Equal(internet.calls, []string{"internet:invalidate"}) {
-		t.Fatalf("Internet calls = %v, want [internet:invalidate]", internet.calls)
-	}
-}
-
 func TestSIMReactivationRebuildsEnabledVoLTESession(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -627,9 +606,6 @@ func TestSIMReactivationRebuildsEnabledVoLTESession(t *testing.T) {
 				t.Fatal("reactivated session did not capture the current SIM identity")
 			}
 			coordinator.stop(t.Context(), modem.EquipmentIdentifier)
-			if !slices.Contains(internet.calls, "internet:invalidate") {
-				t.Fatalf("Internet calls = %v, want generation invalidation", internet.calls)
-			}
 		})
 	}
 }
@@ -663,8 +639,8 @@ func TestDisableVoLTERestoresNormalInternetMode(t *testing.T) {
 		sessions:         make(map[string]*sessionState),
 		voiceSubscribers: make(map[uint64]VoiceEventFunc),
 	}
-	if err := coordinator.UpdateVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: DataPathQualcomm410}); err != nil {
-		t.Fatalf("UpdateVoLTESettings() error = %v", err)
+	if err := coordinator.applyVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: DataPathQualcomm410}); err != nil {
+		t.Fatalf("applyVoLTESettings() error = %v", err)
 	}
 	if !slices.Equal(internet.calls, []string{"qualcomm410:false"}) {
 		t.Fatalf("Internet calls = %v, want [qualcomm410:false]", internet.calls)
@@ -730,8 +706,8 @@ func TestDisableVoLTESwitchesQualcomm410InternetModeWithDataPath(t *testing.T) {
 				sessions:         make(map[string]*sessionState),
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
 			}
-			if err := coordinator.UpdateVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: tt.nextPath}); err != nil {
-				t.Fatalf("UpdateVoLTESettings() error = %v", err)
+			if err := coordinator.applyVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: tt.nextPath}); err != nil {
+				t.Fatalf("applyVoLTESettings() error = %v", err)
 			}
 			if !slices.Equal(internet.calls, tt.wantCalls) {
 				t.Fatalf("Internet calls = %v, want %v", internet.calls, tt.wantCalls)
@@ -805,9 +781,9 @@ func TestDisabledVoLTEDataPathRollsBackAfterPersistenceFailure(t *testing.T) {
 				volteSettings: &failingVoLTESettingsStore{voLTESettingsStore: settings, putErr: persistErr},
 			}
 
-			err = coordinator.UpdateVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: tt.nextPath})
+			err = coordinator.applyVoLTESettings(ctx, qmiTestModem("modem-1"), VoLTESettings{DataPath: tt.nextPath})
 			if !errors.Is(err, persistErr) {
-				t.Fatalf("UpdateVoLTESettings() error = %v, want %v", err, persistErr)
+				t.Fatalf("applyVoLTESettings() error = %v, want %v", err, persistErr)
 			}
 			if !slices.Equal(internet.calls, tt.wantCalls) {
 				t.Fatalf("Internet calls = %v, want %v", internet.calls, tt.wantCalls)
@@ -868,9 +844,9 @@ func TestVoLTEDataPathSwitchRollsBackAfterNewPathFailure(t *testing.T) {
 				}},
 			}
 
-			err = coordinator.UpdateVoLTESettings(ctx, modem, VoLTESettings{Enabled: true, DataPath: DataPathQMAP})
+			err = coordinator.applyVoLTESettings(ctx, modem, VoLTESettings{Enabled: true, DataPath: DataPathQMAP})
 			if !errors.Is(err, errQMAP) {
-				t.Fatalf("UpdateVoLTESettings() error = %v, want %v", err, errQMAP)
+				t.Fatalf("applyVoLTESettings() error = %v, want %v", err, errQMAP)
 			}
 			got, getErr := settings.Get(ctx, "profile-1")
 			if getErr != nil {

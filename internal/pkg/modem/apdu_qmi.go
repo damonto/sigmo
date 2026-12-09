@@ -1,4 +1,4 @@
-package lpa
+package modem
 
 import (
 	"context"
@@ -71,7 +71,7 @@ func (c *qmiLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byt
 	channel, err := c.reader.OpenLogicalChannel(ctx, aid)
 	if err != nil {
 		if errors.Is(err, qcom.QMIErrorNotSupported) {
-			return 0, errors.Join(errAIDNotSupported, err)
+			return 0, errors.Join(ErrAIDNotSupported, err)
 		}
 		return 0, err
 	}

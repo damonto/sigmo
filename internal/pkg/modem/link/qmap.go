@@ -82,6 +82,9 @@ type wdaDataFormatter interface {
 var errQMAPMuxNotFound = errors.New("QMAP mux is unavailable")
 var errModemRequired = errors.New("modem is required")
 
+// IMSQMAPMuxID is the mux reserved for the IMS PDN.
+const IMSQMAPMuxID = 2
+
 // PrepareQMAP enables QMAP and creates the requested mux interface without
 // opening a packet-data session.
 func PrepareQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (PreparedQMAP, error) {
@@ -105,10 +108,6 @@ func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (*q
 	if muxID > 8 {
 		return nil, PreparedQMAP{}, fmt.Errorf("QMAP mux ID %d is outside supported range 1-8", muxID)
 	}
-	port, err := selectQMIDevicePort(modem)
-	if err != nil {
-		return nil, PreparedQMAP{}, err
-	}
 	parent, err := qmapParentInterface(modem)
 	if err != nil {
 		return nil, PreparedQMAP{}, err
@@ -117,19 +116,21 @@ func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (*q
 	if err != nil {
 		return nil, PreparedQMAP{}, err
 	}
-	client, err := wwan.OpenQMIClient(ctx, wwan.QMIClientConfig{Device: port.Device})
+	client, err := modem.OpenQMIClient(ctx, 0)
 	if err != nil {
 		return nil, PreparedQMAP{}, err
 	}
 	if err := ensureQMAP(ctx, client); err != nil {
 		return nil, PreparedQMAP{}, errors.Join(fmt.Errorf("enable QMAP: %w", err), client.Close())
 	}
-	interfaceName, err := ensureQMIMux(parent, muxID)
+	interfaceName, created, err := ensureQMIMux(parent, muxID)
 	if err != nil {
-		return nil, PreparedQMAP{}, errors.Join(err, client.Close())
+		return nil, PreparedQMAP{}, errors.Join(err, client.Close(), removeNewQMAPMux(parent, muxID, created))
 	}
 	if err := netlink.SetUp(parent); err != nil {
-		return nil, PreparedQMAP{}, errors.Join(fmt.Errorf("set QMAP parent up: %w", err), client.Close())
+		return nil, PreparedQMAP{}, errors.Join(
+			fmt.Errorf("set QMAP parent up: %w", err), client.Close(), removeNewQMAPMux(parent, muxID, created),
+		)
 	}
 	return client, PreparedQMAP{
 		MuxDataPort: &qcom.WDSMuxDataPort{
@@ -146,10 +147,6 @@ func RestoreNonQMAPDataFormat(ctx context.Context, modem *mmodem.Modem) error {
 	if modem == nil {
 		return errModemRequired
 	}
-	port, err := selectQMIDevicePort(modem)
-	if err != nil {
-		return err
-	}
 	parent, err := qmapParentInterface(modem)
 	if err != nil {
 		return err
@@ -158,19 +155,19 @@ func RestoreNonQMAPDataFormat(ctx context.Context, modem *mmodem.Modem) error {
 	if err != nil {
 		return err
 	}
-	if err := netlink.SetDown(parent); err != nil {
-		return fmt.Errorf("set non-QMAP interface down: %w", err)
-	}
-	client, err := wwan.OpenQMIClient(ctx, wwan.QMIClientConfig{Device: port.Device})
+	client, err := modem.OpenQMIClient(ctx, 0)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err := client.Close(); err != nil {
-			slog.Warn("close QMI client after restoring data format", "device", port.Device, "error", err)
+			slog.Warn("close QMI client after restoring data format", "interface", parent, "error", err)
 		}
 	}()
 
+	if err := netlink.SetDown(parent); err != nil {
+		return fmt.Errorf("set non-QMAP interface down: %w", err)
+	}
 	var endpoint *qcom.DataEndpoint
 	interfaceNumber, endpointErr := qmapInterfaceNumber(parent)
 	if endpointErr == nil {
@@ -521,12 +518,14 @@ func isQMAP(format qcom.WDADataFormat) bool {
 }
 
 func qmapParentInterface(modem *mmodem.Modem) (string, error) {
-	for _, port := range modem.Ports {
-		if port.PortType == wwanmodem.PortNetwork && strings.TrimSpace(port.Device) != "" {
-			return filepath.Base(strings.TrimSpace(port.Device)), nil
-		}
+	port, err := modem.PrimaryControlPort()
+	if err != nil {
+		return "", err
 	}
-	return "", errors.New("QMAP parent interface is unavailable")
+	if port.PortType != wwanmodem.PortQMI {
+		return "", wwan.ErrUnsupported
+	}
+	return modem.NetworkInterface(port)
 }
 
 func qmapInterfaceNumber(parent string) (uint32, error) {
@@ -545,23 +544,33 @@ func qmapInterfaceNumber(parent string) (uint32, error) {
 	return uint32(n), nil
 }
 
-func ensureQMIMux(parent string, muxID uint8) (string, error) {
+// ensureQMIMux reports ownership even when resolving the new interface fails.
+func ensureQMIMux(parent string, muxID uint8) (string, bool, error) {
 	name, err := qmapMuxInterfaceName(parent, muxID)
 	if err == nil {
-		return name, nil
+		return name, false, nil
 	}
 	if !errors.Is(err, errQMAPMuxNotFound) {
-		return "", err
+		return "", false, err
 	}
 	path := filepath.Join("/sys/class/net", parent, "qmi", "add_mux")
-	if err := os.WriteFile(path, []byte(strconv.Itoa(int(muxID))), 0); err != nil && !errors.Is(err, syscall.EINVAL) {
-		return "", fmt.Errorf("create QMAP mux %d: %w", muxID, err)
+	addErr := os.WriteFile(path, []byte(strconv.Itoa(int(muxID))), 0)
+	if addErr != nil && !errors.Is(addErr, syscall.EINVAL) {
+		return "", false, fmt.Errorf("create QMAP mux %d: %w", muxID, addErr)
 	}
+	created := addErr == nil
 	name, err = qmapMuxInterfaceName(parent, muxID)
 	if err != nil {
-		return "", fmt.Errorf("find QMAP mux %d interface: %w", muxID, err)
+		return "", created, fmt.Errorf("find QMAP mux %d interface: %w", muxID, err)
 	}
-	return name, nil
+	return name, created, nil
+}
+
+func removeNewQMAPMux(parent string, muxID uint8, created bool) error {
+	if !created {
+		return nil
+	}
+	return removeQMAPMuxes(parent, muxID)
 }
 
 // RemoveQMAPMuxes removes mux netdevs after their WDS sessions have stopped.
@@ -573,6 +582,10 @@ func RemoveQMAPMuxes(modem *mmodem.Modem, muxIDs ...uint8) error {
 	if err != nil {
 		return err
 	}
+	return removeQMAPMuxes(parent, muxIDs...)
+}
+
+func removeQMAPMuxes(parent string, muxIDs ...uint8) error {
 	current, err := qmapMuxIDs(parent)
 	if err != nil {
 		return err
@@ -580,7 +593,6 @@ func RemoveQMAPMuxes(modem *mmodem.Modem, muxIDs ...uint8) error {
 	path := filepath.Join("/sys/class/net", parent, "qmi", "del_mux")
 	var result error
 	for _, muxID := range slices.Backward(muxIDs) {
-
 		if !slices.Contains(current, muxID) {
 			continue
 		}
@@ -589,22 +601,6 @@ func RemoveQMAPMuxes(modem *mmodem.Modem, muxIDs ...uint8) error {
 		}
 	}
 	return result
-}
-
-func selectQMIDevicePort(modem *mmodem.Modem) (mmodem.ModemPort, error) {
-	primary := strings.TrimSpace(modem.PrimaryPort)
-	if primary == "" {
-		return mmodem.ModemPort{}, wwan.ErrUnsupported
-	}
-	for _, port := range modem.Ports {
-		if port.PortType != wwanmodem.PortQMI || strings.TrimSpace(port.Device) == "" {
-			continue
-		}
-		if strings.TrimSpace(port.Device) == primary {
-			return port, nil
-		}
-	}
-	return mmodem.ModemPort{}, wwan.ErrUnsupported
 }
 
 func qmapMuxInterfaceName(parent string, muxID uint8) (string, error) {

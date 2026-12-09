@@ -89,7 +89,19 @@ func (m *Modem) ConnectBearer(ctx context.Context, prefs BearerProperties) (*Bea
 	if err != nil {
 		return nil, err
 	}
-	core, err := m.core.Connect(ctx, wwanmodem.ConnectConfig{APN: strings.TrimSpace(prefs.APN), IPFamily: ipFamily, Username: strings.TrimSpace(prefs.Username), Password: prefs.Password, Authentication: auth})
+	cfg := wwanmodem.ConnectConfig{
+		APN:            strings.TrimSpace(prefs.APN),
+		IPFamily:       ipFamily,
+		Username:       strings.TrimSpace(prefs.Username),
+		Password:       prefs.Password,
+		Authentication: auth,
+	}
+	if m.core.Port().Type == wwanmodem.PortMBIM {
+		// The MBIM parent interface carries session 0. Other sessions use VLANs.
+		sessionID := uint32(0)
+		cfg.SessionID = &sessionID
+	}
+	core, err := m.core.Connect(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

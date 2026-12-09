@@ -164,8 +164,11 @@ func cloneSIM(m *Modem, sim *SIM) *SIM {
 }
 
 type ModemPort struct {
-	PortType wwanmodem.PortType
-	Device   string
+	PortType    wwanmodem.PortType
+	Device      string
+	ControlPath string // Device node that owns this network port, if known.
+
+	interfaceNumber uint32
 }
 
 func (m *Modem) Path() string {
@@ -180,13 +183,6 @@ func (m *Modem) Generation() uint64 {
 		return 0
 	}
 	return m.generation
-}
-
-func (m *Modem) WWAN() *wwanmodem.Modem {
-	if m == nil {
-		return nil
-	}
-	return m.core
 }
 
 // Done is closed when this modem generation is no longer usable.
@@ -310,15 +306,7 @@ func (m *Modem) ProfileID(ctx context.Context) (string, error) {
 }
 
 func (m *Modem) PrimaryPortType() wwanmodem.PortType {
-	if m == nil {
-		return wwanmodem.PortUnknown
-	}
-	for _, port := range m.Ports {
-		if port.Device == m.PrimaryPort {
-			return port.PortType
-		}
-	}
-	return wwanmodem.PortUnknown
+	return m.primaryPort().PortType
 }
 
 func (m *Modem) Port(portType wwanmodem.PortType) (*ModemPort, error) {

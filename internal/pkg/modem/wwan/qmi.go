@@ -310,7 +310,7 @@ func (u *qmiSession) VoLTEStatus(ctx context.Context) (result VoLTEStatus, err e
 			return VoLTEStatus{}, fmt.Errorf("read QMI IMSA status: %w", err)
 		}
 	}
-	return VoLTEStatus{Occupied: status.IMSRegistered()}, nil
+	return VoLTEStatus{Known: status.RegistrationKnown, Occupied: status.IMSRegistered()}, nil
 }
 
 func (u *qmiSession) PacketServiceStatus(ctx context.Context) (result PacketServiceStatus, err error) {

@@ -16,10 +16,9 @@ import (
 	"github.com/damonto/ims-go/wfcsetup"
 	pinternet "github.com/damonto/sigmo/internal/pkg/internet"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
-	modemlink "github.com/damonto/sigmo/internal/pkg/modem/link"
 	wwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	wwanmodem "github.com/damonto/wwan-go/modem"
-	"github.com/damonto/wwan-go/qcom"
+	usimcard "github.com/damonto/wwan-go/sim/card"
 )
 
 var retryDelays = []time.Duration{
@@ -48,7 +47,6 @@ var (
 )
 
 type managedVoLTEDevice interface {
-	Close() error
 	VoLTEStatus(ctx context.Context) (wwan.VoLTEStatus, error)
 	PacketServiceStatus(ctx context.Context) (wwan.PacketServiceStatus, error)
 	IMSProfile(ctx context.Context) (wwan.IMSProfile, error)
@@ -62,12 +60,6 @@ type voLTEDevice struct {
 	modem *mmodem.Modem
 }
 
-func (d *voLTEDevice) Close() error {
-	// The modem generation owns the shared control session. Managed VoLTE
-	// operations only borrow it, so their local cleanup must not tear it down.
-	return nil
-}
-
 func (d *voLTEDevice) SetAirplaneMode(ctx context.Context, enabled bool) error {
 	return d.modem.SetAirplaneMode(ctx, enabled)
 }
@@ -77,9 +69,7 @@ type internetRestorer interface {
 	ConnectForSIM(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, prefs pinternet.Preferences) (*pinternet.Connection, error)
 	Restore(ctx context.Context, modem *mmodem.Modem) error
 	SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, enabled bool) error
-	SelectQualcomm410Mode(modem *mmodem.Modem) error
 	SetQualcomm410Enabled(ctx context.Context, modem *mmodem.Modem, enabled bool) error
-	InvalidateModem(ctx context.Context, modem *mmodem.Modem) error
 }
 
 type connectAttempt struct {
@@ -107,7 +97,7 @@ func (ops managedVoLTEOps) withDefaults() managedVoLTEOps {
 }
 
 func openManagedVoLTEDevice(modem *mmodem.Modem) (managedVoLTEDevice, error) {
-	device, err := mmodem.OpenVoLTEDevice(modem)
+	device, err := mmodem.OpenDevice(modem)
 	if err != nil {
 		return nil, err
 	}
@@ -165,12 +155,12 @@ func (c *coordinator) startIfEnabled(ctx context.Context, modem *mmodem.Modem) {
 		// The outgoing profile can leave a modem-wide Internet data path active.
 		// Release paths the incoming profile does not use.
 		if !settings.Enabled || settings.DataPath != DataPathQMAP {
-			if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
+			if err := c.restoreVoLTEDataPath(ctx, modem, DataPathQMAP); err != nil {
 				slog.Warn("restore non-QMAP Internet mode", "imei", modem.EquipmentIdentifier, "error", err)
 			}
 		}
 		if !settings.Enabled || settings.DataPath != DataPathQualcomm410 {
-			if err := c.internet.SetQualcomm410Enabled(ctx, modem, false); err != nil {
+			if err := c.restoreVoLTEDataPath(ctx, modem, DataPathQualcomm410); err != nil {
 				slog.Warn("restore normal Internet mode after Qualcomm 410", "imei", modem.EquipmentIdentifier, "error", err)
 			}
 		}
@@ -179,7 +169,7 @@ func (c *coordinator) startIfEnabled(ctx context.Context, modem *mmodem.Modem) {
 		c.start(ctx, modem, profileID)
 		return
 	}
-	if err := c.restoreLegacyInternet(ctx, modem); err != nil {
+	if err := c.restoreVoLTEDataPath(ctx, modem, DataPathLegacyBAMDMUX); err != nil {
 		slog.Warn("restore suspended Internet", "imei", modem.EquipmentIdentifier, "error", err)
 	}
 }
@@ -424,7 +414,7 @@ func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem,
 	}
 }
 
-func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (*imsgo.Client, error) {
+func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (_ *imsgo.Client, resultErr error) {
 	target := attempt.target
 	if target.ICCID == "" {
 		target = modem.SIMIdentity()
@@ -434,63 +424,29 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 	}
 	modemID := modem.EquipmentIdentifier
 	var dataPath DataPath
-	wwanConfig := WWANConfig{Access: c.access}
+	var wwanConfig volteWWANConfig
 	if c.access == AccessVoLTE {
 		c.enterProgress(modemID, attempt.sessionID, progressVoLTEData, imsgo.ProgressRunning, 0)
-		port, err := voLTEPort(modem)
+		settings, err := c.voLTESettingsForProfile(ctx, modem, target.ICCID)
+		if err != nil {
+			return nil, fmt.Errorf("read VoLTE data path: %w", err)
+		}
+		dataPath = settings.DataPath
+		prepared, err := c.prepareVoLTEDataPath(ctx, modem, target, dataPath, attempt.imsProfile.Index)
+		if prepared.internetSuspended {
+			// A failed attempt must release the shared data port before retrying.
+			defer func() {
+				if resultErr != nil {
+					cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voLTERestoreTimeout)
+					defer cancel()
+					resultErr = errors.Join(resultErr, c.restoreLegacyInternetForSIM(cleanupCtx, modem, target))
+				}
+			}()
+		}
 		if err != nil {
 			return nil, err
 		}
-		if port.PortType == wwanmodem.PortQMI {
-			wwanConfig.QMIProfileIndex = attempt.imsProfile.Index
-			settings, err := c.voLTESettingsForProfile(ctx, modem, target.ICCID)
-			if err != nil {
-				return nil, fmt.Errorf("read VoLTE data path: %w", err)
-			}
-			dataPath = settings.DataPath
-			switch dataPath {
-			case DataPathQMAP:
-				if c.internet != nil {
-					if err := c.internet.SetQMAPEnabled(ctx, modem, true); err != nil {
-						return nil, fmt.Errorf("enable QMAP Internet for VoLTE: %w", err)
-					}
-				}
-			case DataPathLegacyBAMDMUX:
-				if c.internet != nil {
-					if err := c.internet.SetQMAPEnabled(ctx, modem, false); err != nil {
-						return nil, fmt.Errorf("restore non-QMAP data format for legacy BAM-DMUX: %w", err)
-					}
-				}
-			case DataPathQualcomm410:
-				if c.internet != nil {
-					if err := c.internet.SetQualcomm410Enabled(ctx, modem, true); err != nil {
-						return nil, fmt.Errorf("enable Qualcomm 410 Internet: %w", err)
-					}
-				}
-			default:
-				return nil, fmt.Errorf("unsupported VoLTE data path %q", dataPath)
-			}
-		}
-		if port.PortType == wwanmodem.PortQMI {
-			switch dataPath {
-			case DataPathQMAP:
-				preparedQMAP, err := modemlink.PrepareQMAP(ctx, modem, 2)
-				if err != nil {
-					return nil, fmt.Errorf("prepare IMS QMAP mux 2: %w", err)
-				}
-				wwanConfig.MuxDataPort = preparedQMAP.MuxDataPort
-				wwanConfig.InterfaceName = preparedQMAP.InterfaceName
-			case DataPathLegacyBAMDMUX:
-				if err := c.suspendLegacyInternet(ctx, modem, target); err != nil {
-					return nil, err
-				}
-				wwanConfig.LegacyMuxDataPort = qcom.WDSSIOPortA2MuxRMNET0
-				wwanConfig.InterfaceName = "wwan0"
-			case DataPathQualcomm410:
-				wwanConfig.QMIControlPort = mmodem.Qualcomm410IMSQMI
-				wwanConfig.InterfaceName = mmodem.Qualcomm410IMSInterface
-			}
-		}
+		wwanConfig = prepared.config
 	}
 	if c.access == AccessWiFiCalling {
 		c.enterProgress(modemID, attempt.sessionID, progressUplink, imsgo.ProgressRunning, 0)
@@ -503,14 +459,10 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 	cfg.IMS.RegistrationGroup = attempt.registrationGroup
 	for try := 0; try < 2; try++ {
 		c.enterProgress(modemID, attempt.sessionID, progressSIM, imsgo.ProgressRunning, 0)
-		reader, pdn, err := OpenWWAN(ctx, modem, wwanConfig)
-		if err != nil {
-			return nil, err
+		if target.ICCID != "" && !modem.MatchesSIMActivation(target) {
+			return nil, mmodem.ErrSIMActivationChanged
 		}
-		if cfg.Access.VoLTE != nil {
-			cfg.Access.VoLTE.PDN = pdn
-		}
-		client, err := imsgo.New(reader, cfg)
+		client, err := c.newIMSClient(ctx, modem, cfg, wwanConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -525,10 +477,16 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 			err = client.Connect(connectCtx)
 		}
 		cancelConnect()
+		if target.ICCID != "" && !modem.MatchesSIMActivation(target) {
+			err = errors.Join(err, mmodem.ErrSIMActivationChanged)
+		}
 		if err != nil {
 			c.finishProgressClient(modemID, attempt.sessionID, client)
 			if closeErr := client.Close(); closeErr != nil {
 				slog.Warn("close failed IMS connection", "imei", modem.EquipmentIdentifier, "error", closeErr)
+			}
+			if errors.Is(err, mmodem.ErrSIMActivationChanged) {
+				return nil, err
 			}
 			if c.access == AccessVoLTE && try == 0 && isIMSCallAlreadyPresent(err) {
 				c.failProgress(modemID, attempt.sessionID, err)
@@ -559,60 +517,23 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 	return nil, errors.New("connect IMS after modem reset")
 }
 
-func configureQualcomm410IMSPDNType(cfg *imsgo.Config, dataPath DataPath, profilePDNType string) {
-	if dataPath != DataPathQualcomm410 || cfg == nil || cfg.Access.VoLTE == nil {
-		return
+func (c *coordinator) newIMSClient(ctx context.Context, modem *mmodem.Modem, cfg *imsgo.Config, wwanConfig volteWWANConfig) (*imsgo.Client, error) {
+	var reader usimcard.Reader
+	var err error
+	switch c.access {
+	case AccessVoLTE:
+		var pdn lte.IMSPDNProvider
+		reader, pdn, err = openVoLTEWWAN(ctx, modem, wwanConfig)
+		cfg.Access.VoLTE.PDN = pdn
+	case AccessWiFiCalling:
+		reader, err = openWiFiCallingWWAN(ctx, modem)
+	default:
+		return nil, ErrUnavailable
 	}
-	// A dedicated 410 QMI channel is not moved with BindDataPort. Its WDS client
-	// therefore has to select the same family as the carrier-provisioned IMS
-	// profile so packets land on the matching rmnet state.
-	if pdnType := strings.TrimSpace(profilePDNType); pdnType != "" {
-		cfg.Access.VoLTE.PDNType = pdnType
-		return
-	}
-	if strings.TrimSpace(cfg.Access.VoLTE.PDNType) == "" {
-		cfg.Access.VoLTE.PDNType = lte.DefaultPDNType
-	}
-}
-
-func (c *coordinator) suspendLegacyInternet(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity) error {
-	if c.internet == nil {
-		return nil
-	}
-	profileID := target.ICCID
-	if profileID == "" {
-		return mmodem.ErrProfileIDMissing
-	}
-	connection, err := c.internet.Current(ctx, modem)
 	if err != nil {
-		return fmt.Errorf("read Internet before legacy BAM-DMUX VoLTE: %w", err)
+		return nil, err
 	}
-	if !modem.MatchesSIMActivation(target) {
-		return mmodem.ErrSIMActivationChanged
-	}
-	_, suspended, err := c.volteStore().SuspendedInternet(ctx, profileID)
-	if err != nil {
-		return err
-	}
-	if !suspended && connection != nil && connection.Status == pinternet.StatusConnected {
-		if err := c.volteStore().PutSuspendedInternet(ctx, profileID, pinternet.Preferences{
-			APN:          connection.APN,
-			IPType:       connection.IPType,
-			APNUsername:  connection.APNUsername,
-			APNPassword:  connection.APNPassword,
-			APNAuth:      connection.APNAuth,
-			CustomDNS:    connection.CustomDNS,
-			DefaultRoute: connection.DefaultRoute,
-			ProxyEnabled: connection.ProxyEnabled,
-			AlwaysOn:     connection.AlwaysOn,
-		}); err != nil {
-			return err
-		}
-	}
-	if err := c.internet.Restore(ctx, modem); err != nil {
-		return fmt.Errorf("disconnect Internet before legacy BAM-DMUX VoLTE: %w", err)
-	}
-	return nil
+	return imsgo.New(reader, cfg)
 }
 
 func (c *coordinator) modemClientConfig(ctx context.Context, modem *mmodem.Modem) (*imsgo.Config, error) {
@@ -669,7 +590,7 @@ func modemClientConfigForIMEI(imei string, access Access) *imsgo.Config {
 	}
 }
 
-func (ops managedVoLTEOps) prepare(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) (profile wwan.IMSProfile, err error) {
+func (ops managedVoLTEOps) prepare(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) (wwan.IMSProfile, error) {
 	device, err := ops.withDefaults().openDevice(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return wwan.IMSProfile{}, ErrUnavailable
@@ -677,14 +598,11 @@ func (ops managedVoLTEOps) prepare(ctx context.Context, modem *mmodem.Modem, int
 	if err != nil {
 		return wwan.IMSProfile{}, fmt.Errorf("open device: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, device.Close())
-	}()
 	status, err := managedVoLTEStatus(ctx, device)
 	if err != nil {
 		return wwan.IMSProfile{}, fmt.Errorf("read volte status: %w", err)
 	}
-	profile, err = device.IMSProfile(ctx)
+	profile, err := device.IMSProfile(ctx)
 	if err != nil {
 		return wwan.IMSProfile{}, fmt.Errorf("find IMS profile: %w", err)
 	}
@@ -718,7 +636,7 @@ func (ops managedVoLTEOps) prepare(ctx context.Context, modem *mmodem.Modem, int
 	return profile, nil
 }
 
-func (ops managedVoLTEOps) release(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) (err error) {
+func (ops managedVoLTEOps) release(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) error {
 	device, err := ops.withDefaults().openDevice(modem)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return nil
@@ -726,9 +644,6 @@ func (ops managedVoLTEOps) release(ctx context.Context, modem *mmodem.Modem, int
 	if err != nil {
 		return fmt.Errorf("open device: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, device.Close())
-	}()
 	testMode, err := device.IMSSTestMode(ctx)
 	if errors.Is(err, wwan.ErrUnsupported) {
 		return nil
@@ -772,14 +687,11 @@ func resetManagedVoLTE(ctx context.Context, modem *mmodem.Modem, device managedV
 	return errors.Join(waitErr, internetErr)
 }
 
-func (ops managedVoLTEOps) resetOccupied(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) (err error) {
+func (ops managedVoLTEOps) resetOccupied(ctx context.Context, modem *mmodem.Modem, internet internetRestorer) error {
 	device, err := ops.withDefaults().openDevice(modem)
 	if err != nil {
 		return fmt.Errorf("open device: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, device.Close())
-	}()
 	return resetManagedVoLTE(ctx, modem, device, internet, ops.onPacketServiceWait)
 }
 
