@@ -833,7 +833,7 @@
 "connection.wifiProxy.portPlaceholder" = "1080";
 "connection.wifiProxy.usernamePlaceholder" = "输入代理用户名";
 "connection.wifiProxy.passwordPlaceholder" = "输入代理密码";
-"connection.wifiProxy.passwordSaved" = "留空保留已保存的密码";
+"connection.wifiProxy.passwordSaved" = "留空保留";
 "connection.wifiProxy.errors.authentication_failed" = "SOCKS5 认证失败。";
 "connection.wifiProxy.errors.proxy_unreachable" = "无法连接 SOCKS5 服务端。";
 "connection.wifiProxy.errors.udp_associate_rejected" = "代理拒绝建立 UDP 中继。";
