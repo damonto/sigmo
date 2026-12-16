@@ -1,12 +1,12 @@
 <script setup lang="ts">
+import { useUssdDialog } from '@/composables/useUssdDialog'
 import { refDebounced } from '@vueuse/core'
-import { Phone, Trash2 } from 'lucide-vue-next'
+import { Phone, Trash2 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useModemApi } from '@/apis/modem'
-import { useUssdApi } from '@/apis/ussd'
 import { useVoLTEApi } from '@/apis/volte'
 import ContactQuickActions from '@/components/contacts/ContactQuickActions.vue'
 import CommunicationActionButton from '@/components/communication/CommunicationActionButton.vue'
@@ -44,7 +44,6 @@ import { useModemPhoneCountry } from '@/composables/useModemPhoneCountry'
 import { useStickyTopBar } from '@/composables/useStickyTopBar'
 import { dialStringChars, isCallableDialString, isDialServiceCode } from '@/lib/phoneNumberInput'
 import type { CallRecord } from '@/types/call'
-import type { UssdAction } from '@/types/ussd'
 
 const route = useRoute()
 const router = useRouter()
@@ -53,7 +52,6 @@ const modemApi = useModemApi()
 const volteApi = useVoLTEApi()
 const { hasFeature } = useCapabilities()
 const volteAvailable = computed(() => hasFeature(FEATURE.volte))
-const ussdApi = useUssdApi()
 const backButtonRef = useTemplateRef<HTMLElement>('backButtonRef')
 const dialpadRef = useTemplateRef<{ focus: () => void }>('dialpadRef')
 const { isStickyVisible } = useStickyTopBar(backButtonRef)
@@ -96,11 +94,9 @@ const deleteDialogOpen = ref(false)
 const deleteTarget = ref<CallRecord | null>(null)
 const dialingCallBackID = ref('')
 const replacement = ref<{ call: CallRecord; mode: 'message' | 'call' }>()
-const ussdDialogOpen = ref(false)
-const ussdDraft = ref('')
-const ussdReply = ref('')
-const ussdAction = ref<UssdAction>('initialize')
-const isSendingUssd = ref(false)
+const { ussdDialogOpen, ussdDraft, ussdReply, isSendingUssd, openUssdDialog, sendUssd, closeUssd } =
+  useUssdDialog(modemId)
+
 const wifiCallingConnected = ref(false)
 const volteEnabled = ref(false)
 
@@ -120,13 +116,6 @@ const canDial = computed(() => isCallableDialString(normalizedDigits.value) && !
 const isUssd = (value: string) => isDialServiceCode(value)
 
 const shouldPrepareOutgoingAudio = () => wifiCallingConnected.value || volteEnabled.value
-
-const openUssdDialog = (code: string) => {
-  ussdDraft.value = code
-  ussdReply.value = ''
-  ussdAction.value = 'initialize'
-  ussdDialogOpen.value = true
-}
 
 const dialTarget = async (target: string, clearDigitsOnSuccess = false) => {
   if (!target) return
@@ -196,31 +185,11 @@ const callBack = async (call: CallRecord) => {
   }
 }
 
-const sendUssd = async () => {
-  const targetId = modemId.value
-  const code = ussdDraft.value.trim()
-  if (!targetId || targetId === 'unknown' || !code || isSendingUssd.value) return
-  isSendingUssd.value = true
-  try {
-    const { data } = await ussdApi.executeUssd(targetId, ussdAction.value, code)
-    ussdReply.value = data.value?.reply ?? ''
-    ussdDraft.value = ''
-    ussdAction.value = 'reply'
-  } catch {
-    // The global API handler already surfaced the error; keep this dialog state intact.
-  } finally {
-    isSendingUssd.value = false
-  }
-}
-
-const closeUssd = () => {
-  ussdDialogOpen.value = false
-  ussdDraft.value = ''
-  ussdReply.value = ''
-  ussdAction.value = 'initialize'
-}
-
+let routeRead = 0
 const loadImsRouteStatus = async () => {
+  const read = ++routeRead
+  wifiCallingConnected.value = false
+  volteEnabled.value = false
   const targetId = modemId.value
   if (!targetId || targetId === 'unknown') {
     wifiCallingConnected.value = false
@@ -233,8 +202,9 @@ const loadImsRouteStatus = async () => {
       ? Promise.allSettled([volteApi.settings(targetId)]).then(([result]) => result)
       : Promise.resolve(null),
   ])
+  if (read !== routeRead) return
   if (wifiCallingResult.status === 'fulfilled') {
-    wifiCallingConnected.value = wifiCallingResult.value.data.value?.connected ?? false
+    wifiCallingConnected.value = wifiCallingResult.value?.connected ?? false
   } else {
     console.warn('[ModemCallsView] load Wi-Fi Calling status:', wifiCallingResult.reason)
     wifiCallingConnected.value = false
@@ -242,7 +212,7 @@ const loadImsRouteStatus = async () => {
   if (!volteAvailable.value) {
     volteEnabled.value = false
   } else if (volte?.status === 'fulfilled') {
-    volteEnabled.value = volte.value.data.value?.enabled ?? false
+    volteEnabled.value = volte.value?.enabled ?? false
   } else if (volte?.status === 'rejected') {
     console.warn('[ModemCallsView] load VoLTE status:', volte.reason)
     volteEnabled.value = false
@@ -281,6 +251,7 @@ const confirmDeleteRecord = async () => {
 watch(
   modemId,
   () => {
+    replacement.value = undefined
     expandedCallID.value = ''
     deleteDialogOpen.value = false
     deleteTarget.value = null

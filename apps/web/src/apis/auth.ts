@@ -1,5 +1,5 @@
+import { requestHeaders } from '@/lib/requestHeaders'
 import {
-  API_ACCEPT,
   createApiError,
   fetchWithBoundedErrors,
   isLocalAuthenticationError,
@@ -11,7 +11,7 @@ const request = async (path: string, options: RequestInit = {}) => {
   const response = await fetchWithBoundedErrors(resolveAPIURL(path), {
     ...options,
     credentials: 'same-origin',
-    headers: { Accept: API_ACCEPT, 'Content-Type': 'application/json' },
+    headers: requestHeaders(options),
   })
   if (!response.ok) throw createApiError(response, await response.text())
   return response
@@ -47,7 +47,7 @@ export const useAuthApi = () => ({
   async session(): Promise<boolean> {
     const response = await fetchWithBoundedErrors(resolveAPIURL('auth/sessions/current'), {
       credentials: 'same-origin',
-      headers: { Accept: API_ACCEPT },
+      headers: requestHeaders(),
     })
     if (response.status === 401) return false
     if (!response.ok) throw createApiError(response, await response.text())

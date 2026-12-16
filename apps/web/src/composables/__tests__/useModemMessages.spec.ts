@@ -86,7 +86,10 @@ describe('useModemMessages', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     api.getConversations.mockResolvedValue({
-      data: ref({ backendId: 'backend', revision: 1, unreadCount: 0, items: [] }),
+      backendId: 'backend',
+      revision: 1,
+      unreadCount: 0,
+      items: [],
     })
   })
 

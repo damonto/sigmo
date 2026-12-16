@@ -43,22 +43,14 @@ const pasteInto = (input: HTMLInputElement, text: string) => {
 
 describe('WiFiCallingProxyPanel', () => {
   it('tests while off, switches proxies explicitly, and turns off even with a draft selection', async () => {
-    api.listWiFiProxies.mockResolvedValue({
-      data: {
-        value: [
-          { id: 'p-1', name: 'Office', host: 'proxy.test', port: 1080, hasPassword: true },
-          { id: 'p-2', name: 'Travel', host: 'travel.test', port: 1080, hasPassword: false },
-        ],
-      },
-    })
+    api.listWiFiProxies.mockResolvedValue([
+      { id: 'p-1', name: 'Office', host: 'proxy.test', port: 1080, hasPassword: true },
+      { id: 'p-2', name: 'Travel', host: 'travel.test', port: 1080, hasPassword: false },
+    ])
     api.checkWiFiProxy.mockResolvedValue({
-      data: {
-        value: {
-          tcp: { ip: '203.0.113.12', serverAddress: '192.0.2.4:1080' },
-          udp: { relayAddress: '192.0.2.4:40843', errorCode: 'udp_no_response' },
-          dns: { addresses: ['192.0.2.75'] },
-        },
-      },
+      tcp: { ip: '203.0.113.12', serverAddress: '192.0.2.4:1080' },
+      udp: { relayAddress: '192.0.2.4:40843', errorCode: 'udp_no_response' },
+      dns: { addresses: ['192.0.2.75'] },
     })
     const wrapper = mountPanel()
     await flushPromises()
@@ -96,18 +88,14 @@ describe('WiFiCallingProxyPanel', () => {
   })
 
   it('shows localized placeholders and saves a blank port as 1080 without enabling the proxy', async () => {
-    api.listWiFiProxies.mockResolvedValue({ data: { value: [] } })
+    api.listWiFiProxies.mockResolvedValue([])
     api.saveWiFiProxy.mockResolvedValue({
-      data: {
-        value: {
-          id: 'new-proxy',
-          name: '办公室',
-          host: 'proxy.test',
-          port: 1080,
-          username: 'user',
-          hasPassword: true,
-        },
-      },
+      id: 'new-proxy',
+      name: '办公室',
+      host: 'proxy.test',
+      port: 1080,
+      username: 'user',
+      hasPassword: true,
     })
     const wrapper = mountPanel('zh')
     await flushPromises()
@@ -151,10 +139,10 @@ describe('WiFiCallingProxyPanel', () => {
   })
 
   it('fills the editor from a copied SOCKS5 URL and only saves it on submit', async () => {
-    api.listWiFiProxies.mockResolvedValue({ data: { value: [] } })
-    api.saveWiFiProxy.mockClear().mockResolvedValue({
-      data: { value: { id: 'new-proxy', name: '2001:db8::1', hasPassword: true } },
-    })
+    api.listWiFiProxies.mockResolvedValue([])
+    api.saveWiFiProxy
+      .mockClear()
+      .mockResolvedValue({ id: 'new-proxy', name: '2001:db8::1', hasPassword: true })
     const wrapper = mountPanel()
     await flushPromises()
     await wrapper
@@ -192,7 +180,7 @@ describe('WiFiCallingProxyPanel', () => {
   })
 
   it('keeps the draft on invalid paste and preserves normal hostname paste', async () => {
-    api.listWiFiProxies.mockResolvedValue({ data: { value: [] } })
+    api.listWiFiProxies.mockResolvedValue([])
     const wrapper = mountPanel('zh')
     await flushPromises()
     await wrapper

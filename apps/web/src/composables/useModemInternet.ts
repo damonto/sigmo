@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useInternetApi } from '@/apis/internet'
 import { useModemPublicIP } from '@/composables/useModemPublicIP'
 import { splitCustomDNS } from '@/types/internet'
@@ -50,10 +51,26 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const isInternetPreferencesUpdating = ref(false)
   const preferenceRequestEpoch = ref(0)
   const pollTimer = ref<number>()
+  let connectionRead = 0
 
   const isInternetConnected = computed(() => internetConnection.value?.status === 'connected')
   const canConnectInternet = computed(() => {
     return !isInternetConnected.value && !isInternetConnecting.value
+  })
+
+  const isDirty = computed(() => {
+    const saved = internetConnection.value
+    return (
+      internetAPN.value !== (saved?.apn ?? '') ||
+      internetIPType.value !== (saved?.ipType || defaultIPType) ||
+      internetAPNUsername.value !== (saved?.apnUsername ?? '') ||
+      internetAPNPassword.value !== (saved?.apnPassword ?? '') ||
+      internetAPNAuth.value !== (saved?.apnAuth || defaultAPNAuth) ||
+      internetCustomDNS.value !== (saved?.customDNS?.join(', ') ?? '') ||
+      internetDefaultRoute.value !== (saved?.defaultRoute ?? false) ||
+      internetProxyEnabled.value !== (saved?.proxyEnabled ?? false) ||
+      internetAlwaysOn.value !== (saved?.alwaysOn ?? false)
+    )
   })
 
   const advancePreferenceRequestEpoch = () => {
@@ -70,7 +87,14 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const startPolling = () => {
     if (pollTimer.value !== undefined) return
     pollTimer.value = window.setInterval(() => {
-      if (!isInternetEnabled.value || isInternetPreferencesUpdating.value) return
+      if (document.visibilityState === 'hidden') return
+      if (
+        !isInternetEnabled.value ||
+        isInternetPreferencesUpdating.value ||
+        isInternetDisconnecting.value ||
+        isInternetLoading.value
+      )
+        return
       void fetchInternetConnection({ silent: true })
     }, pollIntervalMs)
   }
@@ -117,18 +141,23 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     }
     const requestEpoch = preferenceRequestEpoch.value
     const targetSIM = simId?.value
+    const read = ++connectionRead
     const preservePreferences = isInternetPreferencesUpdating.value
     try {
-      const { data } = await internetApi.getCurrentConnection(targetId)
+      const data = await internetApi.getCurrentConnection(targetId)
       if (!isInternetEnabled.value || modemId.value !== targetId || simId?.value !== targetSIM)
         return
-      if (requestEpoch !== preferenceRequestEpoch.value) return
-      const connection = data.value ?? null
-      applyConnection(connection, preservePreferences)
+      if (read !== connectionRead || requestEpoch !== preferenceRequestEpoch.value) return
+      const connection = data ?? null
+      applyConnection(connection, preservePreferences || (options?.silent && isDirty.value))
     } catch (err) {
       console.error('[useModemInternet] Failed to fetch connection:', err)
     } finally {
-      if (!options?.silent && simId?.value === targetSIM && modemId.value === targetId) {
+      if (
+        !options?.silent &&
+        read === connectionRead &&
+        requestEpoch === preferenceRequestEpoch.value
+      ) {
         isInternetLoading.value = false
       }
     }
@@ -137,8 +166,9 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const handleInternetConnect = async () => {
     const targetId = modemId.value
     if (!targetId || !isInternetEnabled.value) return
-    if (!canConnectInternet.value) return
-    const requestEpoch = preferenceRequestEpoch.value
+    if (!canConnectInternet.value || isInternetLoading.value || isInternetDisconnecting.value)
+      return
+    const requestEpoch = advancePreferenceRequestEpoch()
     const targetSIM = simId?.value
     isInternetConnecting.value = true
     try {
@@ -147,7 +177,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
         if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
         if (!internetConnection.value || isInternetConnected.value) return
       }
-      const { data } = await internetApi.connect(targetId, {
+      const data = await internetApi.connect(targetId, {
         apn: internetAPN.value.trim(),
         ipType: internetIPType.value.trim(),
         apnUsername: internetAPNUsername.value.trim(),
@@ -159,7 +189,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
         alwaysOn: internetAlwaysOn.value,
       })
       if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
-      const connection = data.value ?? null
+      const connection = data ?? null
       applyConnection(connection)
       customDNSDraft.value = null
       onSuccess?.(t('modemDetail.settings.internetConnectSuccess'))
@@ -173,8 +203,13 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const handleInternetDisconnect = async () => {
     const targetId = modemId.value
     if (!targetId || !isInternetEnabled.value) return
-    if (isInternetDisconnecting.value || isInternetPreferencesUpdating.value) return
-    const requestEpoch = preferenceRequestEpoch.value
+    if (
+      isInternetDisconnecting.value ||
+      isInternetPreferencesUpdating.value ||
+      isInternetLoading.value
+    )
+      return
+    const requestEpoch = advancePreferenceRequestEpoch()
     isInternetDisconnecting.value = true
     try {
       await internetApi.disconnect(targetId)
@@ -192,7 +227,12 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const handleInternetPreferencesUpdate = async (next: InternetConnectionPreferencesPayload) => {
     const targetId = modemId.value
     if (!targetId || !isInternetEnabled.value || !isInternetConnected.value) return
-    if (isInternetPreferencesUpdating.value) return
+    if (
+      isInternetPreferencesUpdating.value ||
+      isInternetDisconnecting.value ||
+      isInternetLoading.value
+    )
+      return
 
     const mutationEpoch = advancePreferenceRequestEpoch()
     isInternetPreferencesUpdating.value = true
@@ -205,9 +245,9 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     internetProxyEnabled.value = next.proxyEnabled
     internetAlwaysOn.value = next.alwaysOn
     try {
-      const { data } = await internetApi.updatePreferences(targetId, next)
+      const data = await internetApi.updatePreferences(targetId, next)
       if (modemId.value !== targetId || preferenceRequestEpoch.value !== mutationEpoch) return
-      applyConnection(data.value ?? null)
+      applyConnection(data ?? null)
       if (next.customDNS !== undefined) customDNSDraft.value = null
       onSuccess?.(t('modemDetail.settings.internetPreferencesSuccess'))
     } catch (err) {
@@ -225,7 +265,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   }
 
   watch(
-    [modemId, isInternetEnabled, () => simId?.value],
+    [modemId, isInternetEnabled, () => simId?.value, sessionRevision],
     async ([id, canUseInternet]) => {
       advancePreferenceRequestEpoch()
       isInternetLoading.value = false
@@ -238,7 +278,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
       }
       await fetchInternetConnection()
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   watch(
@@ -253,7 +293,10 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     { immediate: true },
   )
 
-  onScopeDispose(stopPolling)
+  onScopeDispose(() => {
+    advancePreferenceRequestEpoch()
+    stopPolling()
+  })
 
   const internetPublicInfo = useModemPublicIP(
     modemId,
@@ -265,6 +308,7 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   )
 
   return {
+    isDirty,
     internetConnection,
     internetPublicInfo,
     internetAPN,

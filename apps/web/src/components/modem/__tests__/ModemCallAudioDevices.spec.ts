@@ -33,7 +33,7 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('lucide-vue-next', () => ({
+vi.mock('@lucide/vue', () => ({
   Mic: { template: '<span />' },
   Volume2: { template: '<span />' },
 }))

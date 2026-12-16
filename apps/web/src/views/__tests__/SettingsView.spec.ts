@@ -1,4 +1,4 @@
-import { defineComponent, nextTick, ref, type Ref } from 'vue'
+import { defineComponent, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
@@ -58,7 +58,7 @@ vi.mock('vue-sonner', () => ({
 }))
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
-type SettingsApiResult = { data: Ref<SettingsResponse | undefined> }
+type SettingsApiResult = SettingsResponse | undefined
 
 const values = (): SettingsValues => ({
   auth: {
@@ -302,38 +302,32 @@ const createSettingsRouter = () =>
   })
 
 const mountSettings = async (path: string, settings = response()) => {
-  api.getSettings.mockResolvedValue({ data: ref<SettingsResponse>(clone(settings)) })
-  api.testAuth.mockResolvedValue({ data: ref<void>() })
+  api.getSettings.mockResolvedValue(clone(settings))
+  api.testAuth.mockResolvedValue(undefined)
   api.createOIDCTest.mockResolvedValue({
-    data: ref({
-      id: 'oidc-test',
-      authorizationUrl: `${window.location.origin}/api/v1/settings/auth-tests/oidc/oidc-test/browser`,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    }),
+    id: 'oidc-test',
+    authorizationUrl: `${window.location.origin}/api/v1/settings/auth-tests/oidc/oidc-test/browser`,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
   })
-  api.getOIDCTest.mockResolvedValue({
-    data: ref({ status: 'succeeded', subject: 'owner' }),
-  })
-  api.testCloudflareAccess.mockResolvedValue({
-    data: ref({ status: 'succeeded', subject: 'owner' }),
-  })
+  api.getOIDCTest.mockResolvedValue({ status: 'succeeded', subject: 'owner' })
+  api.testCloudflareAccess.mockResolvedValue({ status: 'succeeded', subject: 'owner' })
   api.updateNotifications.mockImplementation(async (payload: SettingsValues['notifications']) => {
     const updated = clone(settings)
     updated.values.notifications = clone(payload)
-    return { data: ref<SettingsResponse>(updated) }
+    return updated
   })
   api.updateAuth.mockImplementation(async (payload: SettingsValues['auth']) => {
     const updated = clone(settings)
     updated.values.auth = clone(payload)
-    return { data: ref<SettingsResponse>(updated) }
+    return updated
   })
   api.updateProxy.mockImplementation(async (payload: SettingsValues['proxy']) => {
     const updated = clone(settings)
     updated.values.proxy = clone(payload)
-    return { data: ref<SettingsResponse>(updated) }
+    return updated
   })
   const updated = clone(settings)
-  const savedChannels = () => ({ data: ref<SettingsResponse>(clone(updated)) })
+  const savedChannels = () => clone(updated)
   api.createNotificationChannel.mockImplementation(async (payload: CreateSettingsChannel) => {
     const id = `Channel-${Object.keys(updated.values.channels).length + 1}`
     updated.values.channels[id] = { ...clone(payload), enabled: true }
@@ -578,7 +572,9 @@ describe('Settings routes', () => {
 
   it('reports Cloudflare Access test failures without saving', async () => {
     api.testCloudflareAccess.mockResolvedValueOnce({
-      data: ref({ status: 'failed', reason: 'subject_not_allowed', subject: 'stranger' }),
+      status: 'failed',
+      reason: 'subject_not_allowed',
+      subject: 'stranger',
     })
     const settings = response()
     settings.values.auth = {
@@ -668,9 +664,7 @@ describe('Settings routes', () => {
       location: { replace: vi.fn() },
     } as unknown as Window
     vi.spyOn(window, 'open').mockReturnValue(popup)
-    api.getOIDCTest.mockResolvedValueOnce({
-      data: ref({ status: 'failed', reason: 'discovery_failed' }),
-    })
+    api.getOIDCTest.mockResolvedValueOnce({ status: 'failed', reason: 'discovery_failed' })
     const settings = response()
     settings.values.auth = { ...settings.values.auth, mode: 'oidc' }
     const { wrapper } = await mountSettings('/settings/auth', settings)
@@ -697,9 +691,7 @@ describe('Settings routes', () => {
     vi.spyOn(window, 'open').mockReturnValue(popup)
     api.getOIDCTest.mockImplementationOnce(async () => {
       popupState.closed = true
-      return {
-        data: ref({ status: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() }),
-      }
+      return { status: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() }
     })
     const settings = response()
     settings.values.auth = { ...settings.values.auth, mode: 'oidc' }
@@ -720,7 +712,7 @@ describe('Settings routes', () => {
     api.testAuth.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          resolveTest = () => resolve({ data: ref<void>() })
+          resolveTest = () => resolve(undefined)
         }),
     )
     const { wrapper } = await mountSettings('/settings/auth')
@@ -897,7 +889,7 @@ describe('Settings notifications', () => {
     expect(wrapper.get('#settings-add-channel').attributes('disabled')).toBeDefined()
     expect(toast.success).not.toHaveBeenCalled()
 
-    resolveSave?.({ data: ref(undefined) })
+    resolveSave?.(undefined)
     await flushPromises()
     expect(
       wrapper.get('#settings-notifications-channels-telegram').attributes('aria-checked'),
@@ -1013,7 +1005,7 @@ describe('Settings notifications', () => {
     saved.values.auth.otpChannels = ['email']
     saved.values.notifications.channels = []
     saved.values.channels.http = { type: 'http', name: 'Webhook', enabled: false }
-    api.setNotificationChannelEnabled.mockResolvedValueOnce({ data: ref(saved) })
+    api.setNotificationChannelEnabled.mockResolvedValueOnce(saved)
     await wrapper.get('[data-channel="http"] [role="switch"]').trigger('click')
     await flushPromises()
 
@@ -1046,7 +1038,7 @@ describe('Settings notifications', () => {
     await authSave?.trigger('click')
     expect(api.updateAuth).not.toHaveBeenCalled()
 
-    resolveNotification?.({ data: ref<SettingsResponse>(response()) })
+    resolveNotification?.(response())
     await flushPromises()
     expect(authSave?.element.disabled).toBe(false)
   })

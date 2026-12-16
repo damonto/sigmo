@@ -5,10 +5,12 @@ import Observation
 
 @MainActor @Observable
 final class CallsState {
-    #if compiler(>=6.4)
-    @diagnose(DeprecatedDeclaration, as: ignored, reason: "iOS still delivers legacy audio call activities from Contacts and Recents")
-    #endif
-    static let legacyAudioActivityType = INStartAudioCallIntentIdentifier
+    static let legacyAudioActivityType = CallCallbackRouter.legacyAudioActivityType
+    private let callbacks: CallCallbackRouter
+    private let monitor = CallMonitor()
+    private let media: CallMediaSession
+    var systemCallback: SystemCallbackRequest? { callbacks.systemCallback }
+    var audio: CallAudio { media.audio }
 
     private(set) var calls: [UUID: ActiveCall] = [:] {
         didSet { updatePlaybackAvailability() }
@@ -27,8 +29,6 @@ final class CallsState {
         }
     }
     var callbackNumber: String?
-    private(set) var systemCallback: SystemCallbackRequest?
-    let audio = CallAudio()
     let contacts: CallContacts
     let recordings: CallRecordings
     private(set) var clientID: String
@@ -37,28 +37,8 @@ final class CallsState {
     @ObservationIgnored private let diagnostics: CallDiagnostics
     @ObservationIgnored private let fixtures: Bool
     private let demo: Bool
-    private var demoStopped = false
+    private(set) var demoStopped = false
     @ObservationIgnored private let identity: PushPersistence
-    private struct MonitorKey: Hashable {
-        let line: String
-        let address: String
-        let session: ObjectIdentifier
-        let access: Int
-    }
-    private struct Monitor {
-        let id: UUID
-        let task: Task<Void, Never>
-    }
-    private struct CallbackRoutesFile: Codable {
-        static let currentVersion = 2
-
-        let version: Int
-        let routes: [String: CallbackRoute]
-    }
-    @ObservationIgnored private var monitors: [MonitorKey: Monitor] = [:]
-    @ObservationIgnored private var mediaTask: Task<Void, Never>?
-    @ObservationIgnored private var mediaID: UUID?
-    @ObservationIgnored private var mediaAttempts = 0
     @ObservationIgnored private var bootstraps: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var access: [UUID: Int] = [:]
     @ObservationIgnored private var ended: [CallIdentity: Date] = [:]
@@ -66,8 +46,6 @@ final class CallsState {
     @ObservationIgnored private var reporting: Set<UUID> = [] {
         didSet { updatePlaybackAvailability() }
     }
-    @ObservationIgnored private var callbackRoutes: [String: CallbackRoute] = [:]
-    @ObservationIgnored private var callbackResolution: (requestID: UUID, destination: SystemCallbackDestination)?
 
     init(store: BackendStore, fixtures: Bool = false, demo: Bool = false, clientID: String? = nil, recordings: CallRecordings? = nil,
          identity: PushPersistence = .keychain, contacts: CallContacts = CallContacts(), diagnostics: DiagnosticLogStore = AppDiagnostics.store,
@@ -81,6 +59,8 @@ final class CallsState {
         self.system = system ?? CallSystemBridge(enabled: !fixtures && !demo, diagnostics: diagnostics)
         self.recordings = recordings ?? CallRecordings(directory: (fixtures || demo) ? URL.temporaryDirectory.appending(path: "SigmoCalls-\(UUID())") : nil)
         self.clientID = clientID ?? (demo ? "demo-\(UUID().uuidString)" : fixtures ? "fixture-call-client" : "")
+        self.callbacks = CallCallbackRouter(directory: self.recordings.directory)
+        self.media = CallMediaSession(diagnostics: self.diagnostics, fixtures: fixtures || demo)
         restoreClientIdentity()
         self.system.perform = { [weak self] action in
             guard let self else { throw CancellationError() }
@@ -92,16 +72,9 @@ final class CallsState {
             if !active { self?.audio.recordingInterrupted() }
             self?.updatePlaybackAvailability()
         }
-        audio.onFailure = { [weak self] error in self?.mediaFailed(error) }
-        audio.onReady = { [weak self] in
-            self?.diagnostics.record("call.media.ready", id: self?.mediaID)
-            self?.mediaAttempts = 0
-        }
-        if let data = try? Data(contentsOf: self.recordings.directory.appending(path: "callback-routes.data")),
-           let file = try? JSONDecoder().decode(CallbackRoutesFile.self, from: data),
-           (1...CallbackRoutesFile.currentVersion).contains(file.version) {
-            // Version 1's obsolete requiresSelection field is ignored by decoding.
-            callbackRoutes = file.routes
+        audio.onFailure = { [weak self] error in
+            guard let self else { return }
+            self.media.mediaFailed(error, in: self)
         }
     }
 
@@ -155,108 +128,25 @@ final class CallsState {
     }
 
     @discardableResult
-    func requestCallback(_ activity: NSUserActivity) -> Bool {
-        guard let intent = activity.interaction?.intent else { return false }
-        return requestCallback(intent)
-    }
+    func requestCallback(_ activity: NSUserActivity) -> Bool { callbacks.requestCallback(activity, in: self) }
 
     @discardableResult
-    func requestCallback(_ intent: INIntent) -> Bool {
-        let contacts: [INPerson]
-        switch intent {
-        case let intent as INStartCallIntent:
-            guard intent.callCapability != .videoCall else { return false }
-            if let requested = intent.contacts, !requested.isEmpty {
-                contacts = requested
-            } else {
-                contacts = intent.callRecordToCallBack?.participants ?? []
-            }
-        default:
-            guard let legacy = Self.legacyAudioContacts(from: intent) else { return false }
-            contacts = legacy
-        }
-        return requestCallback(contacts: contacts)
-    }
+    func requestCallback(_ intent: INIntent) -> Bool { callbacks.requestCallback(intent, in: self) }
 
-    #if compiler(>=6.4)
-    @diagnose(DeprecatedDeclaration, as: ignored, reason: "iOS still delivers legacy audio call intents from Contacts and Recents")
-    #endif
-    private static func legacyAudioContacts(from intent: INIntent) -> [INPerson]? {
-        (intent as? INStartAudioCallIntent)?.contacts
-    }
-
-    private func requestCallback(contacts: [INPerson]) -> Bool {
-        // Sigmo supports one remote phone number per call.
-        guard contacts.count == 1,
-              let handle = contacts.first?.personHandle, handle.type == .phoneNumber,
-              let number = handle.value else { return false }
-        let normalized = CallDigits.normalize(number)
-        guard CallDigits.callable(normalized), !CallDigits.isService(normalized) else { return false }
-        // The system can repeat an activity after its original request was consumed.
-        if calls.values.contains(where: { !$0.endRequested && CallDigits.normalize($0.number) == normalized }) {
-            return true
-        }
-        guard systemCallback?.number != normalized else { return true }
-        // Keep the request until the root view has restored backend state and
-        // selected the appropriate dialing surface.
-        systemCallback = SystemCallbackRequest(number: normalized)
-        return true
-    }
-
-    func callbackLine(for number: String) -> CallLine? {
-        guard case .dial(_, let line) = callbackDestination(for: number) else { return nil }
-        return line
-    }
+    func callbackLine(for number: String) -> CallLine? { callbacks.callbackLine(for: number, in: self) }
 
     func resolveSystemCallback(_ request: SystemCallbackRequest) async -> SystemCallbackDestination {
-        if let callbackResolution, callbackResolution.requestID == request.id { return callbackResolution.destination }
-        await store.refreshAll()
-        let destination = callbackDestination(for: request.number)
-        if systemCallback?.id == request.id { callbackResolution = (request.id, destination) }
-        return destination
+        await callbacks.resolveSystemCallback(request, in: self)
     }
 
-    func consumeSystemCallback(_ request: SystemCallbackRequest) {
-        guard systemCallback?.id == request.id else { return }
-        systemCallback = nil
-        callbackResolution = nil
-    }
-
-    private func callbackDestination(for number: String) -> SystemCallbackDestination {
-        guard let route = callbackRoutes[CallDigits.normalize(number)],
-              let session = store.sessions[route.line.backendID] else {
-            return .home(number: number, backendID: nil)
-        }
-        guard let modem = session.modems.first(where: { $0.id == route.line.modemID }) else {
-            return .home(number: number, backendID: session.id)
-        }
-        let line = CallLine(session: session, modem: modem)
-        guard session.configuration.address.absoluteString == route.line.address,
-              session.isOnline,
-              modem.sim.active,
-              modem.state != "locked",
-              modem.sim.identifier == route.line.profileID,
-              available(line) else {
-            return .modem(number: number, backendID: session.id, modemID: modem.id)
-        }
-        return .dial(number: number, line: line)
-    }
+    func consumeSystemCallback(_ request: SystemCallbackRequest) { callbacks.consumeSystemCallback(request) }
 
     func rememberCallbackRoute(number: String, line: CallLine, startedAt: String) {
-        let key = CallDigits.normalize(number)
-        let route = CallbackRoute(line: line, startedAt: startedAt)
-        if let existing = callbackRoutes[key] {
-            // Delayed events from an older call must not replace the last-used line.
-            if existing.date > route.date || route == existing { return }
-        }
-        callbackRoutes[key] = route
-        do {
-            let file = CallbackRoutesFile(version: CallbackRoutesFile.currentVersion, routes: callbackRoutes)
-            try JSONEncoder().encode(file).write(to: recordings.directory.appending(path: "callback-routes.data"), options: .atomic)
-        } catch { failure = .local("calls.callbackRouteNotSaved") }
+        do { try callbacks.rememberCallbackRoute(number: number, line: line, startedAt: startedAt) }
+        catch { failure = .local("calls.callbackRouteNotSaved") }
     }
 
-    private func session(for line: CallLine) throws -> BackendSession {
+    func session(for line: CallLine) throws -> BackendSession {
         guard let session = store.sessions[line.backendID], session.canAccessDevices,
               session.configuration.address.absoluteString == line.address,
               let modem = session.modems.first(where: { $0.id == line.modemID }), modem.sim.identifier == line.profileID else {
@@ -348,8 +238,8 @@ final class CallsState {
                 system.connecting(call.id)
                 // Restoring media for this installation never places another carrier call.
                 if let record = call.record {
-                    if record.connected { system.connected(call.id, at: CallRecord.date(record.answeredAt)) }
-                    startMedia(call.id)
+                    if record.connected { system.connected(call.id, at: BackendTimestamp.parse(record.answeredAt)) }
+                    media.startMedia(call.id, in: self)
                     return
                 }
                 let submission = CallDial(to: call.number, clientId: clientID, expectedProfileId: call.line.profileID)
@@ -373,10 +263,9 @@ final class CallsState {
                 if !fixtures { try audio.prepare() }
                 calls[call.id]?.answering = true
                 let result = try await update(call, CallUpdate(clientId: clientID, state: "active"))
-                calls[call.id]?.ownsCall = true
                 calls[call.id]?.answering = false
                 ingest(result, line: call.line, id: call.id)
-                if foreground { presented = true }
+                if foreground, calls[call.id]?.ownsCall == true { presented = true }
             case .end:
                 calls[call.id]?.endRequested = true
                 if call.record != nil {
@@ -394,7 +283,7 @@ final class CallsState {
                 ingest(result, line: call.line, id: call.id)
             case .mute(_, let muted):
                 calls[call.id]?.muted = muted
-                updateAudioInput()
+                media.updateAudioInput(in: self)
             case .digits(_, let digits):
                 guard let record = call.record, record.canSendDTMF, call.ownsCall else { throw BackendFailure.local("calls.dtmfUnavailable") }
                 let clientID = clientID
@@ -445,11 +334,12 @@ final class CallsState {
         }
     }
 
-    func ingest(_ record: CallRecord, line: CallLine, id suppliedID: UUID? = nil, source: String = #function) {
-        guard !demoStopped, record.profileId == line.profileID, available(line),
-              record.backendId?.isEmpty == false, let recordID = record.callUUID.flatMap(UUID.init(uuidString:)) else { return }
+    @discardableResult
+    func ingest(_ record: CallRecord, line: CallLine, id suppliedID: UUID? = nil, source: String = #function) -> Bool {
+        guard !demoStopped, record.belongs(to: line), available(line),
+              record.backendId?.isEmpty == false, let recordID = record.uuid else { return false }
         let key = CallIdentity(record, line: line)
-        guard ended[key] == nil, endedUUIDs[recordID] == nil else { return }
+        guard ended[key] == nil, endedUUIDs[recordID] == nil else { return false }
         let existing = calls.values.first {
             guard $0.line.matches(line) else { return false }
             if let previous = $0.record { return CallIdentity(previous, line: $0.line) == key }
@@ -457,12 +347,18 @@ final class CallsState {
             return $0.ownsCall && record.ownerClientId == clientID && $0.number == record.number
         }
         let id = suppliedID ?? existing?.id ?? recordID
-        guard endedUUIDs[id] == nil else { return }
+        guard endedUUIDs[id] == nil else { return false }
         if let current = calls[id] {
-            guard current.line.matches(line), access[id] == store.sessions[line.backendID]?.accessRevision else { return }
+            guard current.line.matches(line), access[id] == store.sessions[line.backendID]?.accessRevision else { return false }
         }
-        if let old = calls[id]?.record {
-            guard record.supersedes(old), old != record else { return }
+        switch CallStateTransition.decide(record, replacing: calls[id]?.record, line: line) {
+        case .reject: return false
+        case .duplicate: return true
+        case .apply: break
+        }
+        if calls[id] == nil, !record.terminal {
+            guard bootstraps[id] == nil, record.incoming || record.ownerClientId == clientID else { return false }
+            if record.incoming, Date().timeIntervalSince(record.date) >= 90 { return false }
         }
         var snapshot = CallDiagnostics.snapshot(record, clientID: clientID)
         snapshot["backendID"] = line.backendID.uuidString
@@ -471,7 +367,7 @@ final class CallsState {
         diagnostics.record("call.state.changed", id: id, fields: snapshot)
         if record.ownerClientId?.isEmpty == false && record.ownerClientId != clientID {
             finish(id, reason: .answeredElsewhere, cause: "other_owner")
-            return
+            return true
         }
         revision += 1
         if record.terminal {
@@ -480,15 +376,13 @@ final class CallsState {
             }
             ended[key] = .now
             finish(id, reason: record.state == "failed" ? .failed : .remoteEnded, cause: "backend_terminal")
-            return
+            return true
         }
-        guard calls[id] != nil || bootstraps[id] == nil else { return }
         if record.incoming || record.ownerClientId == clientID {
             rememberCallbackRoute(number: record.number, line: line, startedAt: record.startedAt)
         }
         if calls[id] == nil {
             if record.incoming {
-                guard Date().timeIntervalSince(record.date) < 90 else { return }
                 calls[id] = ActiveCall(id: id, line: line, record: record, number: record.number, ownsCall: false)
                 access[id] = store.sessions[line.backendID]?.accessRevision
                 reportIncoming(id)
@@ -501,21 +395,22 @@ final class CallsState {
                     catch { self.finish(id, reason: .failed, cause: "restore_request_failed"); self.failure = .wrapping(error) }
                 }
             }
-            return
+            return true
         }
         calls[id]?.record = record
         if !record.incoming, record.ownerClientId != clientID {
             finish(id, reason: .answeredElsewhere, cause: "not_incoming_or_other_owner")
-            return
+            return true
         }
         if record.ownerClientId == clientID { calls[id]?.ownsCall = true }
-        if record.connected, oldConnected(existing?.record) == false, record.direction == "outgoing" { system.connected(id, at: CallRecord.date(record.answeredAt)) }
-        if record.hasMedia, calls[id]?.ownsCall == true { startMedia(id) }
-        updateAudioInput()
+        if record.connected, existing?.record?.connected != true, record.direction == "outgoing" {
+            system.connected(id, at: BackendTimestamp.parse(record.answeredAt))
+        }
+        if record.hasMedia, calls[id]?.ownsCall == true { media.startMedia(id, in: self) }
+        media.updateAudioInput(in: self)
         updateSystemLabels()
+        return true
     }
-
-    private func oldConnected(_ record: CallRecord?) -> Bool { record?.connected == true }
 
     private func reportIncoming(_ id: UUID) {
         guard let call = calls[id] else { return }
@@ -532,25 +427,11 @@ final class CallsState {
     @discardableResult
     func receivePush(content: PushContent?, id: UUID, connection: BackendConfiguration?, completion: @escaping @Sendable () -> Void) -> Task<Void, Never>? {
         let duplicate = calls[id] != nil || reporting.contains(id) || bootstraps[id] != nil
-        let issues = CallDiagnostics.validationIssues(content: content, id: id, connection: connection, ended: endedUUIDs[id] != nil)
-        let valid = issues.isEmpty
-        let started = ContinuousClock.now
-        let diagnostics = diagnostics
-        var fields = ["valid": String(valid), "duplicate": String(duplicate), "validationIssues": issues.joined(separator: ",")]
-        fields["backendID"] = connection?.id.uuidString
-        if let expiry = content?.expiresAt { fields["expiresAt"] = String(expiry) }
-        diagnostics.record("voip.received", id: id, category: "push", fields: fields)
-        // Even an expired or undecryptable VoIP invitation is reported before
-        // asynchronous work. Reporting the same UUID makes duplicate delivery safe.
-        let result = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let invitation = CallInvitationHandler(id: id, content: content, connection: connection, diagnostics: diagnostics)
         if !duplicate { reporting.insert(id) }
-        system.incoming(id: id, number: valid ? content?.sender ?? "" : "", name: nil) { accepted in
-            diagnostics.record("voip.reported", id: id, category: "push",
-                               fields: ["accepted": String(accepted), "durationMS": CallDiagnostics.durationMS(since: started)])
-            completion()
-            result.continuation.yield(accepted)
-            result.continuation.finish()
-        }
+        let result = invitation.report(to: system, duplicate: duplicate, ended: endedUUIDs[id] != nil, completion: completion)
+        let diagnostics = diagnostics
+        let started = invitation.started
         guard !duplicate else { return nil }
         // Install the task before returning to PushKit. A system answer delivered
         // immediately afterward waits for this snapshot, never for audio activation.
@@ -560,38 +441,13 @@ final class CallsState {
             var accepted = false
             for await value in result.stream { accepted = value }
             guard accepted else { return }
-            guard valid, let content, let connection else { self.endInvitation(id, reason: .failed, cause: "invalid_push"); return }
+            guard result.valid, let content, let connection else { self.endInvitation(id, reason: .failed, cause: "invalid_push"); return }
             var phase = "restore_identity"
             do {
-                diagnostics.record("voip.bootstrap.started", id: id, category: "push", fields: ["backendID": connection.id.uuidString])
                 self.restoreClientIdentity()
-                phase = "resolve_session"
-                guard let session = self.store.sessions[connection.id], session.configuration.address == connection.address else { throw BackendFailure.local("calls.lineUnavailable") }
-                phase = "refresh_session"
-                if !session.canAccessDevices || !session.hasLoadedModems { await session.refresh(force: true) }
-                let revision = session.accessRevision
-                phase = "resolve_line"
-                guard let modem = session.modems.first(where: { $0.id == content.modemId && $0.sim.identifier == content.profileId }) else { throw BackendFailure.local("calls.lineUnavailable") }
-                let line = CallLine(session: session, modem: modem)
-                phase = "fetch_snapshot"
-                diagnostics.record("voip.snapshot.started", id: id, category: "push", fields: ["backendID": connection.id.uuidString])
-                let record = try await session.callRequest { api, token in try await api.call(modemID: modem.id, id: content.callId ?? "", token: token) }
-                var snapshot = CallDiagnostics.snapshot(record, clientID: self.clientID)
-                snapshot["backendID"] = connection.id.uuidString
-                snapshot["durationMS"] = CallDiagnostics.durationMS(since: started)
-                diagnostics.record("voip.snapshot.received", id: id, category: "push", fields: snapshot)
-                phase = "validate_snapshot"
-                diagnostics.record("voip.snapshot.validated", id: id, category: "push", fields: [
-                    "backendMatches": String(record.backendId == content.backendId),
-                    "profileMatches": String(record.profileId == line.profileID),
-                    "uuidMatches": String(record.callUUID.flatMap(UUID.init(uuidString:)) == id)
-                ])
-                guard record.backendId == content.backendId, record.profileId == line.profileID,
-                      record.callUUID.flatMap(UUID.init(uuidString:)) == id else { throw BackendFailure.local("calls.ended") }
-                try Task.checkCancellation()
-                _ = try self.session(for: line)
-                guard session === self.store.sessions[connection.id], session.accessRevision == revision,
-                      self.available(line) else { throw BackendFailure.local("calls.lineUnavailable") }
+                let (line, record, revision) = try await invitation.resolve(
+                    content: content, connection: connection, in: self, phase: &phase
+                )
                 guard self.endedUUIDs[id] == nil else { self.endInvitation(id, reason: .remoteEnded, cause: "already_ended"); return }
                 if record.terminal { self.endInvitation(id, reason: record.state == "failed" ? .failed : .remoteEnded, cause: "backend_terminal"); return }
                 if !record.incoming || (record.ownerClientId?.isEmpty == false && record.ownerClientId != self.clientID) {
@@ -606,7 +462,7 @@ final class CallsState {
                 self.access[id] = revision
                 self.rememberCallbackRoute(number: record.number, line: line, startedAt: record.startedAt)
                 self.updateSystemLabels()
-                self.reconcileMonitors()
+                self.monitor.reconcile(in: self)
                 diagnostics.record("voip.processed", id: id, category: "push",
                                    fields: ["backendID": connection.id.uuidString, "durationMS": CallDiagnostics.durationMS(since: started)])
                 Task { [weak self] in await self?.reloadContacts() }
@@ -631,69 +487,26 @@ final class CallsState {
     }
 
     func run() async {
-        defer { for monitor in monitors.values { monitor.task.cancel() }; monitors.removeAll() }
-        while !Task.isCancelled && !demoStopped {
-            await reconcile()
-            ended = ended.filter { $0.value > Date().addingTimeInterval(-3600) }
-            endedUUIDs = endedUUIDs.filter { $0.value > Date().addingTimeInterval(-3600) }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        }
+        await monitor.run(in: self)
     }
 
     func reconcile() async {
         guard !Task.isCancelled, !demoStopped else { return }
         // A PushKit cold launch may precede the first unlock after reboot.
         restoreClientIdentity()
-        reconcileMonitors()
+        monitor.reconcile(in: self)
         await reconcileCalls()
+        let cutoff = Date().addingTimeInterval(-3600)
+        ended = ended.filter { $0.value > cutoff }
+        endedUUIDs = endedUUIDs.filter { $0.value > cutoff }
     }
 
-    private func reconcileMonitors() {
-        var wanted: Set<MonitorKey> = []
-        for session in store.sessions.values where session.canAccessDevices {
-            for modem in session.modems {
-                let line = CallLine(session: session, modem: modem)
-                guard foreground || calls.values.contains(where: { $0.line.id == line.id }) else { continue }
-                let key = MonitorKey(line: line.id, address: line.address,
-                                     session: ObjectIdentifier(session), access: session.accessRevision)
-                wanted.insert(key)
-                if monitors[key] == nil {
-                    let id = UUID()
-                    let task = Task { [weak self] in
-                        await self?.monitor(line)
-                        if self?.monitors[key]?.id == id { self?.monitors[key] = nil }
-                    }
-                    monitors[key] = Monitor(id: id, task: task)
-                }
-            }
-        }
-        for key in Array(monitors.keys) where !wanted.contains(key) { monitors.removeValue(forKey: key)?.task.cancel() }
-    }
-
-    private func monitor(_ line: CallLine) async {
-        var attempt = 0
-        while !Task.isCancelled {
-            do {
-                let session = try session(for: line)
-                let revision = session.accessRevision
-                let connected = try await session.callRequest { api, token in try await api.socket(["modems", line.modemID, "calls", "events"], token: token) }
-                defer { connected.close() }
-                let snapshot = try await session.callRequest { api, token in try await api.calls(modemID: line.modemID, token: token) }
-                try Task.checkCancellation()
-                guard revision == session.accessRevision else { return }
-                for record in snapshot where !record.terminal { ingest(record, line: line) }
-                attempt = 0
-                try await withTaskCancellationHandler {
-                    while !Task.isCancelled {
-                        let event = try JSONDecoder().decode(CallEvent.self, from: await connected.receive())
-                        try Task.checkCancellation()
-                        guard revision == session.accessRevision else { return }
-                        if event.type == "call", let call = event.call { ingest(call, line: line) }
-                    }
-                } onCancel: { connected.close() }
-            } catch { /* The periodic snapshot reconciles dropped events and expired access. */ }
-            attempt = min(attempt + 1, 4)
-            do { try await Task.sleep(for: .seconds(min(15, 1 << attempt))) } catch { return }
+    func reconcile(_ latest: CallRecord, line: CallLine, id: UUID) {
+        guard ingest(latest, line: line, id: id), let call = calls[id],
+              !call.endRequested, call.record != nil else { return }
+        calls[id]?.failure = nil
+        if CallStateTransition.timedOut(call, now: .now) {
+            finish(id, reason: .unanswered, cause: "incoming_timeout")
         }
     }
 
@@ -706,15 +519,14 @@ final class CallsState {
                 guard let record = call.record else { continue }
                 let latest = try await session.callRequest { api, token in try await api.call(modemID: call.line.modemID, id: record.id, token: token) }
                 guard calls[call.id] != nil else { continue }
-                ingest(latest, line: call.line, id: call.id)
-                calls[call.id]?.failure = nil
-                if latest.incoming, Date().timeIntervalSince(latest.date) > 60 { finish(call.id, reason: .unanswered, cause: "incoming_timeout") }
+                reconcile(latest, line: call.line, id: call.id)
             } catch {
                 guard !Task.isCancelled else { return }
                 let failure = BackendFailure.wrapping(error)
                 let session = try? session(for: call.line)
                 let accessChanged = session == nil || access[call.id] != session?.accessRevision
                 let missing = failure.source == .backend && failure.status == 404 && failure.code == "call_not_found"
+                guard accessChanged || calls[call.id]?.record == call.record else { continue }
                 if accessChanged || missing { finish(call.id, reason: .failed, cause: accessChanged ? "access_changed" : "call_not_found") }
                 else {
                     // A failed observation does not prove that the carrier call ended.
@@ -725,47 +537,8 @@ final class CallsState {
         }
     }
 
-    private func startMedia(_ id: UUID) {
-        guard mediaID != id, let call = calls[id], !call.endRequested, let record = call.record, record.hasMedia else { return }
-        stopMedia()
-        mediaID = id
-        diagnostics.record("call.media.started", id: id, fields: ["attempt": String(mediaAttempts + 1)])
-        if fixtures {
-            audio.startLocal()
-            updateAudioInput()
-            return
-        }
-        mediaTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let session = try self.session(for: call.line)
-                let ice = try await session.callRequest { api, token in try await api.callICE(token: token) }
-                let socket = try await session.callRequest { api, token in try await api.socket(["modems", call.line.modemID, "calls", record.id, "webrtc", "sessions"], token: token) }
-                guard self.mediaID == id, !Task.isCancelled else { socket.close(); return }
-                self.updateAudioInput()
-                try await self.audio.start(socket: socket, ice: ice, clientID: self.clientID)
-                self.updateAudioInput()
-            } catch { if !Task.isCancelled, self.mediaID == id { self.mediaFailed(.wrapping(error)) } }
-        }
-    }
-
-    private func mediaFailed(_ error: BackendFailure) {
-        guard let id = mediaID else { return }
-        diagnostics.record("call.media.failed", id: id, fields: ["attempt": String(mediaAttempts + 1)], error: error)
-        stopMedia()
-        mediaAttempts += 1
-        if error.code == "call_in_use" { finish(id, reason: .answeredElsewhere, cause: "media_other_owner"); return }
-        guard mediaAttempts <= 2 else { failure = error; Task { [weak self] in await self?.act(.end(id)) }; return }
-        mediaTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            self?.startMedia(id)
-        }
-    }
-
-    private func updateAudioInput() {
-        guard let id = mediaID, let call = calls[id] else { return }
-        audio.setPaused(call.record?.localHold == true)
-        audio.setInput(enabled: !call.muted && call.record?.localHold != true && call.record?.remoteHold != true)
+    func mediaTakenOver(_ id: UUID) {
+        finish(id, reason: .answeredElsewhere, cause: "media_other_owner")
     }
 
     private func updateSystemLabels() {
@@ -783,11 +556,6 @@ final class CallsState {
         updateSystemLabels()
     }
 
-    private func stopMedia() {
-        if let id = mediaID { diagnostics.record("call.media.stopped", id: id) }
-        mediaTask?.cancel(); mediaTask = nil; mediaID = nil; audio.stop()
-    }
-
     private func finish(_ id: UUID, reason: CallEndReason, report: Bool = true, cause: String, source: String = #function) {
         guard let call = calls.removeValue(forKey: id) else {
             if bootstraps[id] != nil || reporting.contains(id) { endInvitation(id, reason: reason, cause: cause, source: source) }
@@ -803,29 +571,28 @@ final class CallsState {
         fields["reportToSystem"] = String(report)
         diagnostics.record("call.finished", id: id, fields: fields)
         endedUUIDs[id] = .now
-        if let uuid = call.record?.callUUID.flatMap(UUID.init(uuidString:)) { endedUUIDs[uuid] = .now }
+        if let uuid = call.record?.uuid { endedUUIDs[uuid] = .now }
         if let record = call.record { ended[CallIdentity(record, line: call.line)] = .now }
         if recordings.activeCallID == id { recordings.stop(audio: audio) }
-        if mediaID == id { stopMedia() }
+        if media.mediaID == id { media.stopMedia() }
         access[id] = nil
         revision += 1
         if report { system.ended(id, reason: reason) }
-        if calls.isEmpty { presented = false; mediaAttempts = 0 }
+        if calls.isEmpty { presented = false; media.resetAttempts() }
         updateSystemLabels()
     }
 
     func stopDemo() async {
         guard demo else { return }
         demoStopped = true
-        let tasks = monitors.values.map(\.task) + Array(bootstraps.values)
+        let tasks = monitor.stop() + Array(bootstraps.values)
         for task in tasks { task.cancel() }
-        monitors.removeAll()
         bootstraps.removeAll()
         for task in tasks { await task.value }
         await recordings.load()
         await recordings.stop(audio: audio)?.value
         await recordings.playback.stop()?.value
-        stopMedia()
+        media.stopMedia()
         calls.removeAll()
         presented = false
     }
@@ -849,7 +616,7 @@ final class CallsState {
                 }
             }
         }
-        stopMedia()
+        media.stopMedia()
         updatePlaybackAvailability()
     }
 }

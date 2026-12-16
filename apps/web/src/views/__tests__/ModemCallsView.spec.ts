@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ModemCallsView from '@/views/ModemCallsView.vue'
@@ -195,7 +195,7 @@ vi.mock('@/lib/datetime', () => ({
   formatListTimestamp: datetimeHarness.formatListTimestamp,
 }))
 
-vi.mock('lucide-vue-next', () => ({
+vi.mock('@lucide/vue', () => ({
   Delete: { template: '<span />' },
   Mic: { template: '<span />' },
   MessageSquare: { template: '<span />' },
@@ -339,26 +339,18 @@ describe('ModemCallsView phone interactions', () => {
     datetimeHarness.formatListTimestamp.mockImplementation((value: string) => `short ${value}`)
     modemApiHarness.getWiFiCallingSettings.mockReset()
     modemApiHarness.getWiFiCallingSettings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-        connected: false,
-        state: 'disconnected',
-      }),
+      enabled: true,
+      connected: false,
+      state: 'disconnected',
     })
     modemApiHarness.getModem.mockReset()
-    modemApiHarness.getModem.mockResolvedValue({
-      data: ref({ sim: { regionCode: 'US' } }),
-    })
+    modemApiHarness.getModem.mockResolvedValue({ sim: { regionCode: 'US' } })
     volteApiHarness.settings.mockReset()
     volteApiHarness.settings.mockResolvedValue({
-      data: ref({
-        enabled: false,
-      }),
+      enabled: false,
     })
     ussdHarness.executeUssd.mockReset()
-    ussdHarness.executeUssd.mockResolvedValue({
-      data: ref({ reply: 'Balance: 1' }),
-    })
+    ussdHarness.executeUssd.mockResolvedValue({ reply: 'Balance: 1' })
   })
 
   it('routes star-prefixed input to the USSD dialog and sends it immediately', async () => {
@@ -615,11 +607,9 @@ describe('ModemCallsView phone interactions', () => {
 
   it('prepares WebRTC audio from the outgoing dial user gesture when Wi-Fi Calling is connected', async () => {
     modemApiHarness.getWiFiCallingSettings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-        connected: true,
-        state: 'connected',
-      }),
+      enabled: true,
+      connected: true,
+      state: 'connected',
     })
     phoneHarness.dial.mockResolvedValue({
       callID: 'call-1',
@@ -649,11 +639,9 @@ describe('ModemCallsView phone interactions', () => {
 
   it('starts dialing even when browser audio preparation fails', async () => {
     modemApiHarness.getWiFiCallingSettings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-        connected: true,
-        state: 'connected',
-      }),
+      enabled: true,
+      connected: true,
+      state: 'connected',
     })
     callAudioHarness.prepare.mockResolvedValue(false)
     const wrapper = mountView()
@@ -685,9 +673,7 @@ describe('ModemCallsView phone interactions', () => {
 
   it('prepares outgoing audio when VoLTE is enabled', async () => {
     volteApiHarness.settings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-      }),
+      enabled: true,
     })
     const wrapper = mountView()
     await flushPromises()
@@ -713,11 +699,9 @@ describe('ModemCallsView phone interactions', () => {
 
   it('hides the dialpad as soon as dialing starts', async () => {
     modemApiHarness.getWiFiCallingSettings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-        connected: true,
-        state: 'connected',
-      }),
+      enabled: true,
+      connected: true,
+      state: 'connected',
     })
     let resolvePrepare!: (ready: boolean) => void
     const pendingDial = deferredCall()
@@ -747,11 +731,9 @@ describe('ModemCallsView phone interactions', () => {
 
   it('releases prepared outgoing audio when dialing does not create a call', async () => {
     modemApiHarness.getWiFiCallingSettings.mockResolvedValue({
-      data: ref({
-        enabled: true,
-        connected: true,
-        state: 'connected',
-      }),
+      enabled: true,
+      connected: true,
+      state: 'connected',
     })
     phoneHarness.dial.mockResolvedValue(null)
     const wrapper = mountView()

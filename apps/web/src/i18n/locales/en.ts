@@ -1,4 +1,23 @@
 const en = {
+  http: {
+    invalid: 'Invalid Request',
+    unauthorized: 'Unauthorized',
+    missing: 'Not Found',
+    timeout: 'Request Timeout',
+    conflict: 'Conflict',
+    rate: 'Too Many Requests',
+    server: 'Server Error',
+    error: 'Error',
+    preload: 'Could not load this page. Save your changes and finish any calls before reloading.',
+    reload: 'Reload',
+    later: 'Later',
+  },
+  draft: {
+    title: 'Discard changes?',
+    message: 'Your unsaved changes will be lost if you leave this page.',
+    stay: 'Stay on this page',
+    discard: 'Discard changes',
+  },
   automation: {
     clear: 'Clear automation',
     title: 'Automation',
@@ -267,6 +286,7 @@ const en = {
     emptyMessages: 'No messages yet.',
     emptyCalls: 'No calls yet.',
     more: 'Load more',
+    jumpToLatest: 'New messages · Jump to latest',
     older: 'Older messages',
     invalidHistoryResponse: 'The message history response is invalid. Try refreshing.',
     originalLine: 'Original line retained after history assignment',
@@ -755,6 +775,13 @@ const en = {
       actionFailed: 'Web Push action failed.',
     },
     mcp: {
+      retry: 'Retry',
+      failed: {
+        service: 'Could not load MCP settings.',
+        keys: 'Could not load API keys.',
+        audit: 'Could not load the audit log.',
+        devices: 'Could not load devices. Key creation is unavailable.',
+      },
       title: 'MCP & Agent Skills',
       description: 'Authorize third-party agents to operate selected Sigmo modem features.',
       securityTitle: 'Protect this endpoint',
@@ -1107,6 +1134,7 @@ const en = {
       copyIdentifier: 'Copy {field}',
       identifierCopied: '{field} copied',
       update: 'Update',
+      retry: 'Retry',
       loading: 'Loading',
     },
     confirm: {
@@ -1425,6 +1453,7 @@ const en = {
       internetDisconnectSuccess: 'Internet disconnected.',
       internetPreferencesSuccess: 'Connection preferences updated.',
       internetPreferencesUpdateFailed: 'Connection preferences update failed.',
+      deviceLoadFailed: 'Could not load device settings.',
       deviceTitle: 'Device Settings',
       aliasLabel: 'Alias',
       aliasPlaceholder: 'Add a friendly name',
@@ -1453,7 +1482,8 @@ const en = {
         relay: 'UDP relay',
         udp: 'UDP egress IP and port',
         dns: 'Proxy DNS results',
-        scope: 'These results show the paths to the test services. Wi-Fi Calling status shows carrier registration.',
+        scope:
+          'These results show the paths to the test services. Wi-Fi Calling status shows carrier registration.',
         listFailed: 'Could not load SOCKS5 proxies.',
         saveFailed: 'Could not save the SOCKS5 proxy.',
         checkFailed: 'Could not test the SOCKS5 proxy.',

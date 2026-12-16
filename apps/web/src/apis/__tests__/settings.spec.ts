@@ -101,8 +101,8 @@ describe('useSettingsApi', () => {
     const created = await api.createOIDCTest({ client: 'web', basePath: '/sigmo', state: '', auth })
     const result = await api.getOIDCTest('test-id')
 
-    expect(created.data.value?.id).toBe('test-id')
-    expect(result.data.value?.subject).toBe('owner')
+    expect(created?.id).toBe('test-id')
+    expect(result?.subject).toBe('owner')
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       expect.stringContaining('/api/v1/settings/auth-tests/oidc'),
@@ -138,7 +138,7 @@ describe('useSettingsApi', () => {
 
     const result = await useSettingsApi().testCloudflareAccess(auth)
 
-    expect(result.data.value?.status).toBe('succeeded')
+    expect(result?.status).toBe('succeeded')
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/v1/settings/auth-tests/cloudflare-access'),
       expect.objectContaining({ method: 'POST', body: JSON.stringify(auth) }),

@@ -186,7 +186,8 @@ final class BackendFlowTests: XCTestCase {
     }
 
     func testGlassConnectionFilterSurvivesRepeatedNavigation() {
-        let app = app(scenario: "dashboard")
+        // Keep the segments within the viewport so a drag selects instead of scrolling.
+        let app = app(scenario: "dashboard-pair")
         app.launch()
         let id = "00000000-0000-0000-0000-000000000002"
         let studio = app.segmentedControls["backendFilterSegments"].buttons["Studio"]
@@ -195,7 +196,7 @@ final class BackendFlowTests: XCTestCase {
         let start = all.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let end = studio.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.3, thenDragTo: end)
-        XCTAssertTrue(studio.isSelected)
+        XCTAssertTrue(studio.wait(for: \.isSelected, toEqual: true, timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["modem-00000000-0000-0000-0000-000000000001-device-1"].exists)
         for _ in 0..<2 {
             studio.tap()
@@ -231,12 +232,13 @@ final class BackendFlowTests: XCTestCase {
         app.buttons["saveBackend"].tap()
         let segment = app.segmentedControls["backendFilterSegments"].buttons[name]
         XCTAssertTrue(segment.waitForExistence(timeout: 10), app.debugDescription)
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.descendants(matching: .any)["backendFilters"].firstMatch
         XCTAssertTrue(scroll.exists)
-        for _ in 0..<6 where !segment.isHittable { scroll.swipeLeft() }
-        XCTAssertTrue(segment.isHittable)
-        segment.tap()
-        XCTAssertTrue(segment.isSelected)
+        // A partially visible segment may be hittable while its center is offscreen.
+        scroll.swipeLeft()
+        XCTAssertTrue(scroll.frame.contains(CGPoint(x: segment.frame.midX, y: segment.frame.midY)), app.debugDescription)
+        segment.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(segment.wait(for: \.isSelected, toEqual: true, timeout: 5), app.debugDescription)
         let modem = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "modem-")).firstMatch
         XCTAssertTrue(modem.waitForExistence(timeout: 5))
         modem.tap()
@@ -405,10 +407,13 @@ final class BackendFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["modem-\(home)-device-1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.segmentedControls["backendFilterSegments"].buttons["Home"].exists)
         XCTAssertTrue(app.segmentedControls["backendFilterSegments"].buttons["Studio"].waitForExistence(timeout: 5))
-        for name in ["Locked", "Offline", "Pro Activation"] {
+        // Pro activation is optional for basic device access.
+        XCTAssertTrue(app.segmentedControls["backendFilterSegments"].buttons["Pro Activation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["modem-\(activation)-device-1"].waitForExistence(timeout: 5))
+        for name in ["Locked", "Offline"] {
             XCTAssertFalse(app.segmentedControls["backendFilterSegments"].buttons[name].exists)
         }
-        for id in [locked, offline, activation] {
+        for id in [locked, offline] {
             XCTAssertFalse(app.descendants(matching: .any)["connectionStatus-\(id)"].exists)
             XCTAssertFalse(app.buttons["modem-\(id)-device-1"].exists)
         }
@@ -419,7 +424,7 @@ final class BackendFlowTests: XCTestCase {
 
         app.buttons["manageBackends"].tap()
         for (id, label) in [(home, "Online"), (locked, "Login required"),
-                            (offline, "Offline"), (activation, "Activation required")] {
+                            (offline, "Offline"), (activation, "Online")] {
             let status = app.descendants(matching: .any)["backendStatus-\(id)"].firstMatch
             for _ in 0..<5 where !status.isHittable { app.swipeUp() }
             XCTAssertTrue(status.waitForExistence(timeout: 5))

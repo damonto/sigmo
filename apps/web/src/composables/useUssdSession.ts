@@ -66,8 +66,8 @@ export const useUssdSession = (modemId: ComputedRef<string>) => {
     draft.value = ''
     isSending.value = true
     try {
-      const { data } = await ussdApi.executeUssd(targetId, action, code)
-      const reply = data.value?.reply
+      const data = await ussdApi.executeUssd(targetId, action, code)
+      const reply = data?.reply
       if (reply) {
         entries.value.push(createEntry(reply, true))
       }

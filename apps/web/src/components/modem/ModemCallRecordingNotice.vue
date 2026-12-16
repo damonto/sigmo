@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Download, X } from 'lucide-vue-next'
+import { Download, X } from '@lucide/vue'
 
 import { Button } from '@/components/ui/button'
 

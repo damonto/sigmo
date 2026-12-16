@@ -22,18 +22,14 @@ describe('useModemVoLTE', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     api.settings.mockResolvedValue({
-      data: {
-        value: {
-          enabled: false,
-          connected: false,
-          state: 'idle',
-          durationSeconds: 0,
-          modemRegistered: false,
-          dataPath: 'legacy_bam_dmux',
-        },
-      },
+      enabled: false,
+      connected: false,
+      state: 'idle',
+      durationSeconds: 0,
+      modemRegistered: false,
+      dataPath: 'legacy_bam_dmux',
     })
-    api.updateSettings.mockResolvedValue({ data: { value: undefined } })
+    api.updateSettings.mockResolvedValue(undefined)
   })
 
   it('loads and sends the selected data path when enabling VoLTE', async () => {
@@ -72,16 +68,12 @@ describe('useModemVoLTE', () => {
 
   it('does not send a QMI data path for MBIM', async () => {
     api.settings.mockResolvedValue({
-      data: {
-        value: {
-          enabled: false,
-          connected: false,
-          state: 'idle',
-          durationSeconds: 0,
-          modemRegistered: false,
-          dataPath: 'mbim',
-        },
-      },
+      enabled: false,
+      connected: false,
+      state: 'idle',
+      durationSeconds: 0,
+      modemRegistered: false,
+      dataPath: 'mbim',
     })
     const settings = useModemVoLTE({
       modemId: computed(() => 'modem-1'),

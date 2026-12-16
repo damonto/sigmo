@@ -18,21 +18,21 @@ export const useInternetApi = () => {
   }
 
   const getPublic = async (id: string, signal: AbortSignal) => {
-    const { data } = await fetchJson<unknown>(
+    const data = await fetchJson<unknown>(
       `modems/${encodeURIComponent(id)}/internet-connections/public`,
       { signal },
       true,
     )
-    return parseInternetPublicResponse(data.value)
+    return parseInternetPublicResponse(data)
   }
 
   const getTraffic = async (id: string, signal: AbortSignal) => {
-    const { data } = await fetchJson<unknown>(
+    const data = await fetchJson<unknown>(
       `modems/${encodeURIComponent(id)}/internet-connections/current/traffic`,
       { signal, cache: 'no-store' },
       true,
     )
-    return parseInternetTrafficResponse(data.value)
+    return parseInternetTrafficResponse(data)
   }
 
   const connect = (id: string, payload: ConnectInternetPayload) => {
@@ -59,12 +59,12 @@ export const useInternetApi = () => {
   }
 
   const getLatestSpeedTest = async (id: string, signal: AbortSignal) => {
-    const { data } = await fetchJson<unknown>(
+    const data = await fetchJson<unknown>(
       `modems/${encodeURIComponent(id)}/internet-connections/speed-tests/latest`,
       { signal },
       true,
     )
-    return parseInternetSpeedTestResponse(data.value)
+    return parseInternetSpeedTestResponse(data)
   }
 
   const runSpeedTest = async (
@@ -73,12 +73,12 @@ export const useInternetApi = () => {
     sizeMB: InternetSpeedTestSize,
     signal: AbortSignal,
   ) => {
-    const { data } = await fetchJson<unknown>(
+    const data = await fetchJson<unknown>(
       `modems/${encodeURIComponent(id)}/internet-connections/speed-tests`,
       { method: 'POST', body: JSON.stringify({ iccid, sizeMB }), signal },
       true,
     )
-    return parseInternetSpeedTestResponse(data.value)
+    return parseInternetSpeedTestResponse(data)
   }
 
   return {

@@ -6,6 +6,7 @@
     "cypress.config.*",
     "nightwatch.conf.*",
     "playwright.config.*",
+    "e2e/**/*.ts",
     "eslint.config.*"
   ],
   "compilerOptions": {
@@ -15,6 +16,7 @@
 
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["node"]
   }
 }

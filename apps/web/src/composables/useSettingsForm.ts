@@ -28,15 +28,13 @@ export const useSettingsForm = (
   const authValues = computed(() => values.value?.auth ?? null)
   const proxyValues = computed(() => values.value?.proxy ?? null)
 
-  const rootRecord = (section: SettingsRootSection) => {
-    if (!values.value) return null
-    return values.value[section] as unknown as Record<string, unknown>
-  }
-
   const setRootValue = (section: SettingsRootSection, key: string, value: unknown) => {
-    const record = rootRecord(section)
-    if (!record) return
-    record[key] = value
+    const proxy = values.value?.[section]
+    if (!proxy) return
+    if ((key === 'httpPort' || key === 'socks5Port') && typeof value === 'number')
+      proxy[key] = value
+    if ((key === 'listenAddress' || key === 'password') && typeof value === 'string')
+      proxy[key] = value
   }
 
   const setAuthValue = (key: string, value: unknown) => {

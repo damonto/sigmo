@@ -1,4 +1,3 @@
-import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CommunicationDialpad from '@/components/communication/CommunicationDialpad.vue'
@@ -44,8 +43,8 @@ const mountDialpad = () =>
 let wrapper: ReturnType<typeof mountDialpad>
 beforeEach(() => {
   vi.clearAllMocks()
-  api.getModems.mockResolvedValue({ data: ref([modem('a'), modem('b')]) })
-  api.getModem.mockResolvedValue({ data: ref(modem('b', 'replacement')) })
+  api.getModems.mockResolvedValue([modem('a'), modem('b')])
+  api.getModem.mockResolvedValue(modem('b', 'replacement'))
   dial.mockResolvedValue(true)
 })
 afterEach(() => wrapper?.unmount())
@@ -68,7 +67,7 @@ describe('backend call dialpad', () => {
     expect(keypad.props('digits')).toBe('')
   })
   it('uses the sole modem without a switching control and retains failed numbers', async () => {
-    api.getModems.mockResolvedValue({ data: ref([modem('b')]) })
+    api.getModems.mockResolvedValue([modem('b')])
     dial.mockRejectedValue(new Error('SIM changed'))
     wrapper = mountDialpad()
     await wrapper.get('input[type="tel"]').setValue('10086')

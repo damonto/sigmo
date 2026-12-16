@@ -41,10 +41,10 @@ struct CallDiagnostics: Sendable {
             "backendReason": known(record.reason, ["", "busy", "rejected", "canceled", "cancelled", "no_answer", "normal", "remote", "failed", "timeout", "hangup", "server_restarted", "call media is not available"]),
             "owner": record.ownerClientId?.isEmpty != false ? "none" : record.ownerClientId == clientID ? "self" : "other"
         ]
-        fields["recordCallUUID"] = record.callUUID.flatMap(UUID.init(uuidString:))?.uuidString
+        fields["recordCallUUID"] = record.uuid?.uuidString
         for (key, value) in [("startedAt", record.startedAt), ("answeredAt", record.answeredAt),
                              ("endedAt", record.endedAt), ("updatedAt", record.updatedAt)] {
-            if let date = CallRecord.date(value) { fields[key] = date.ISO8601Format() }
+            if let date = BackendTimestamp.parse(value) { fields[key] = date.ISO8601Format() }
         }
         return fields
     }

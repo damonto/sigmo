@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref, type Ref } from 'vue'
+import type { Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useModemDetail } from '@/composables/useModemDetail'
@@ -30,6 +30,7 @@ vi.mock('@/composables/useModemResource', async () => {
       isLoading: computed(() => false),
       error: computed(() => null),
       refresh: modemResource.refresh,
+      invalidate: modemResource.refresh,
     }),
   }
 })
@@ -114,7 +115,7 @@ describe('useModemDetail', () => {
       },
     })
     if (!detail || !modemResource.modem) throw new Error('missing modem resource')
-    esimApi.getEsims.mockResolvedValue({ data: ref(esimResponse('modem-1')) })
+    esimApi.getEsims.mockResolvedValue(esimResponse('modem-1'))
     modemResource.modem.value = modem('euicc')
     await flushPromises()
     esimApi.getEsims.mockClear()
@@ -134,7 +135,7 @@ describe('useModemDetail', () => {
   it.each(['session', 'SIM', 'unmount'])(
     'discards a pending inventory read after %s changes',
     async (change) => {
-      const pending = deferred<{ data: Ref<EsimProfilesResponse> }>()
+      const pending = deferred<EsimProfilesResponse>()
       esimApi.getEsims.mockReturnValueOnce(pending.promise)
       let detail: ReturnType<typeof useModemDetail> | undefined
       const wrapper = mount({
@@ -149,17 +150,49 @@ describe('useModemDetail', () => {
       if (change === 'session') invalidateSession()
       else if (change === 'SIM') modemResource.modem.value.sim.identifier = 'replacement'
       else wrapper.unmount()
-      pending.resolve({ data: ref(esimResponse('old')) })
+      pending.resolve(esimResponse('old'))
       await flushPromises()
       expect(detail.esimProfiles.value).toEqual([])
       expect(detail.isEsimProfilesLoading.value).toBe(false)
       if (change !== 'unmount') {
-        esimApi.getEsims.mockResolvedValueOnce({ data: ref(esimResponse('new')) })
+        esimApi.getEsims.mockResolvedValueOnce(esimResponse('new'))
         await detail.fetchModemDetail('modem-1')
         expect(detail.esimProfiles.value[0]?.name).toBe('profile-new')
       }
     },
   )
+
+  it('reconciles a refresh that started before a successful profile edit', async () => {
+    let detail: ReturnType<typeof useModemDetail> | undefined
+    mount({
+      template: '<div />',
+      setup() {
+        detail = useModemDetail()
+      },
+    })
+    if (!detail || !modemResource.modem) throw new Error('missing modem resource')
+    esimApi.getEsims.mockResolvedValueOnce(esimResponse('A'))
+    modemResource.modem.value = modem('euicc')
+    await flushPromises()
+
+    const stale = deferred<EsimProfilesResponse>()
+    const fresh = deferred<EsimProfilesResponse>()
+    esimApi.getEsims.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise)
+    const reading = detail.fetchEsimProfiles('modem-1')
+    detail.esimProfiles.value = detail.esimProfiles.value.map((item) => ({
+      ...item,
+      name: 'Edited',
+    }))
+    stale.resolve(esimResponse('A'))
+    await flushPromises()
+    expect(detail.esimProfiles.value[0].name).toBe('Edited')
+    const latest = esimResponse('A')
+    latest.ses[0].profiles[0].name = 'Edited'
+    latest.ses[0].profiles[0].number = '123'
+    fresh.resolve(latest)
+    await reading
+    expect(detail.esimProfiles.value[0]).toMatchObject({ name: 'Edited', number: '123' })
+  })
 
   it('does not start inventory reads after a stale overview finishes', async () => {
     let detail: ReturnType<typeof useModemDetail> | undefined
@@ -194,15 +227,15 @@ describe('useModemDetail', () => {
     if (!detail || !modemResource.modem) throw new Error('missing modem resource')
     modemResource.modem.value = modem('euicc')
     await flushPromises()
-    const old = deferred<{ data: Ref<EsimProfilesResponse> }>()
+    const old = deferred<EsimProfilesResponse>()
     esimApi.getEsims.mockReturnValueOnce(old.promise)
     const refresh = detail.fetchModemDetail('modem-1')
     await flushPromises()
-    esimApi.getEsims.mockResolvedValue({ data: ref(esimResponse('replacement')) })
+    esimApi.getEsims.mockResolvedValue(esimResponse('replacement'))
     modemResource.modem.value.sim.identifier = 'replacement'
     await flushPromises()
     expect(detail.esimProfiles.value[0]?.name).toBe('profile-replacement')
-    old.resolve({ data: ref(esimResponse('old')) })
+    old.resolve(esimResponse('old'))
     await refresh
     expect(detail.esimProfiles.value[0]?.name).toBe('profile-replacement')
   })
@@ -226,6 +259,24 @@ describe('useModemDetail', () => {
     await detail.fetchModemDetail('modem-1')
     expect(esimApi.getEsims).toHaveBeenCalledTimes(2)
     expect(seApi.getSEs).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes after installation even when an earlier inventory request fails', async () => {
+    let detail: ReturnType<typeof useModemDetail> | undefined
+    mount({
+      template: '<div />',
+      setup() {
+        detail = useModemDetail()
+      },
+    })
+    if (!detail || !modemResource.modem) throw new Error('missing modem resource')
+    esimApi.getEsims
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(esimResponse('installed'))
+    modemResource.modem.value = modem('euicc')
+    await detail.invalidateEsimProfiles('modem-1')
+    expect(esimApi.getEsims).toHaveBeenCalledTimes(2)
+    expect(detail.esimProfiles.value[0]?.name).toBe('profile-installed')
   })
 
   it('coalesces concurrent inventory reads', async () => {
@@ -252,7 +303,7 @@ describe('useModemDetail', () => {
       for (const group of response.ses) {
         for (const profile of group.profiles) profile.number = number
       }
-      esimApi.getEsims.mockResolvedValue({ data: ref(response) })
+      esimApi.getEsims.mockResolvedValue(response)
       let detail: ReturnType<typeof useModemDetail> | undefined
       mount({
         template: '<div />',
@@ -270,8 +321,8 @@ describe('useModemDetail', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     modemResource.modem!.value = null
-    esimApi.getEsims.mockResolvedValue({ data: ref({ ses: [] }) })
-    seApi.getSEs.mockResolvedValue({ data: ref({ ses: [] }) })
+    esimApi.getEsims.mockResolvedValue({ ses: [] })
+    seApi.getSEs.mockResolvedValue({ ses: [] })
   })
 
   it('loads eSIM data when a pending SIM is classified as an eUICC', async () => {
@@ -296,15 +347,15 @@ describe('useModemDetail', () => {
   })
 
   it('ignores eSIM data returned for a previously selected modem', async () => {
-    const staleSE = deferred<{ data: Ref<SEsResponse> }>()
-    const staleProfiles = deferred<{ data: Ref<EsimProfilesResponse> }>()
+    const staleSE = deferred<SEsResponse>()
+    const staleProfiles = deferred<EsimProfilesResponse>()
     seApi.getSEs.mockImplementation((id: string) => {
       if (id === 'modem-1') return staleSE.promise
-      return Promise.resolve({ data: ref({ ses: [{ id: 'se-modem-2', label: 'SE modem-2' }] }) })
+      return Promise.resolve({ ses: [{ id: 'se-modem-2', label: 'SE modem-2' }] })
     })
     esimApi.getEsims.mockImplementation((id: string) => {
       if (id === 'modem-1') return staleProfiles.promise
-      return Promise.resolve({ data: ref(esimResponse(id)) })
+      return Promise.resolve(esimResponse(id))
     })
     let detail!: ReturnType<typeof useModemDetail>
 
@@ -323,8 +374,8 @@ describe('useModemDetail', () => {
     expect(detail.seInfo.value?.ses[0]?.id).toBe('se-modem-2')
     expect(detail.esimProfiles.value[0]?.name).toBe('profile-modem-2')
 
-    staleSE.resolve({ data: ref({ ses: [{ id: 'se-modem-1', label: 'SE modem-1' }] }) })
-    staleProfiles.resolve({ data: ref(esimResponse('modem-1')) })
+    staleSE.resolve({ ses: [{ id: 'se-modem-1', label: 'SE modem-1' }] })
+    staleProfiles.resolve(esimResponse('modem-1'))
     await flushPromises()
 
     expect(detail.seInfo.value?.ses[0]?.id).toBe('se-modem-2')

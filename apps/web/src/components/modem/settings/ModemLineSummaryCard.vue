@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Pencil, Plane, Smartphone } from 'lucide-vue-next'
+import { Pencil, Plane, Smartphone } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import VoWiFiIcon from '@/components/modem/VoWiFiIcon.vue'

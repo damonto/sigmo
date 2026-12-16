@@ -33,7 +33,6 @@ enum WiFiProxyPaste: Equatable {
             if authority.last == "/" { authority = authority.dropLast() }
         }
         let authorityPattern = #/(?:[a-zA-Z0-9._~!$&'()*+,;=:%-]+@)?[a-zA-Z0-9.:\[\]-]+/#
-        // Foundation can escape colons in a password, but malformed percent escapes must stay invalid.
         guard authority.wholeMatch(of: authorityPattern) != nil, authority.last != ":",
               authority.firstMatch(of: #/%(?![0-9a-fA-F]{2})/#) == nil,
               let url = URLComponents(string: "socks5://\(authority)", encodingInvalidCharacters: true),
@@ -45,9 +44,17 @@ enum WiFiProxyPaste: Equatable {
               let port = hasPort ? url.port : defaultPort,
               (1...65535).contains(port) else { return nil }
 
-        let username = url.user ?? ""
-        let password = url.password ?? ""
-        guard !hasCredentials || (validCredential(username) && validCredential(password)) else { return nil }
+        // Decode the original fields exactly once. URLComponents can re-escape
+        // valid percent sequences when a password also contains a literal colon.
+        var username = "", password = ""
+        if let separator = authority.firstIndex(of: "@") {
+            let fields = authority[..<separator].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard fields.count == 2, let user = String(fields[0]).removingPercentEncoding,
+                  let secret = String(fields[1]).removingPercentEncoding,
+                  validCredential(user), validCredential(secret) else { return nil }
+            username = user
+            password = secret
+        }
         return WiFiProxyAddress(host: host, port: port, username: username, password: password)
     }
 

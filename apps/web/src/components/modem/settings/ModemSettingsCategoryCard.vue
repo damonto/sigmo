@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { ChevronRight } from 'lucide-vue-next'
+import { ChevronRight } from '@lucide/vue'
 import { RouterLink, type RouteLocationRaw } from 'vue-router'
 
 import { Card, CardContent } from '@/components/ui/card'

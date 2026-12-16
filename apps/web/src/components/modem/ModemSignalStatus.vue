@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Plane, SignalHigh } from 'lucide-vue-next'
+import { Plane, SignalHigh } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import VoLTEIcon from '@/components/modem/VoLTEIcon.vue'

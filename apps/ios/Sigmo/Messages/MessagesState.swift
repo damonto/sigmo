@@ -3,6 +3,12 @@ import Observation
 
 @MainActor @Observable
 final class MessagesState: Identifiable {
+    private struct Query: Equatable, Sendable {
+        let search: String
+        let historical: Bool
+    }
+
+    private let history = HistoryRead<Query, MessageSnapshot>()
     let session: BackendSession
     let modemID: String
     private let expectedProfileID: String?
@@ -12,14 +18,13 @@ final class MessagesState: Identifiable {
     var newRecipient = ""
     var newDraft = ""
     private(set) var items: [SMSConversation] = []
-    private(set) var loading = false
+    var loading: Bool { history.loading }
     private(set) var loaded = false
     private(set) var sending = false
     private var loadFailure: BackendFailure?
     private(set) var sendFailure: BackendFailure?
     var failure: BackendFailure? { sendFailure ?? loadFailure }
     private(set) var badge: MessageBadge?
-    @ObservationIgnored private var revision = 0
     // Polls may overlap an action; only clearing the page invalidates its result.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var threads: [String: MessageThreadState] = [:]
@@ -35,27 +40,27 @@ final class MessagesState: Identifiable {
     var visibleItems: [SMSConversation] { unreadOnly ? items.filter { $0.unreadCount > 0 } : items }
     var unreadCount: Int { items.reduce(0) { $0 + $1.unreadCount } }
 
-    func load() async {
-        guard !sending, session.canAccessDevices, !Task.isCancelled else { return }
-        revision += 1
-        let current = revision
-        let modemID = modemID, query = searchQuery, historical = historical
-        // Input can change during the debounce before the next load starts.
-        func isCurrent() -> Bool {
-            current == revision && query == searchQuery && historical == self.historical && !Task.isCancelled
-        }
-        loading = true
-        defer { if current == revision { loading = false } }
-        do {
-            let snapshot = try await session.protectedRequest { api, token in
-                try await api.conversations(modemID: historical ? nil : modemID, search: query, unassigned: historical, token: token)
+    func load(event: Int? = nil) async {
+        guard !sending else { return }
+        let query = Query(search: searchQuery, historical: historical)
+        await history.load(query, in: session, event: event) { [session, modemID] in
+            try await session.protectedRequest { api, token in
+                try await api.conversations(modemID: query.historical ? nil : modemID, search: query.search,
+                                            unassigned: query.historical, token: token)
             }
-            guard isCurrent() else { return }
-            items = snapshot.items
-            badge = MessageBadge(backendId: snapshot.backendId, revision: snapshot.revision, unreadCount: snapshot.unreadCount)
-            loaded = true
-            loadFailure = nil
-        } catch { if isCurrent() { loadFailure = .wrapping(error) } }
+        } publish: { result in
+            // Input can change during the debounce before the next load starts.
+            guard query.search == searchQuery, query.historical == historical else { return }
+            switch result {
+            case .success(let snapshot):
+                items = snapshot.items
+                badge = MessageBadge(backendId: snapshot.backendId, revision: snapshot.revision, unreadCount: snapshot.unreadCount)
+                loaded = true
+                loadFailure = nil
+            case .failure(let error):
+                loadFailure = .wrapping(error)
+            }
+        }
     }
 
     func thread(_ conversation: SMSConversation) -> MessageThreadState {
@@ -63,6 +68,16 @@ final class MessagesState: Identifiable {
         let thread = MessageThreadState(session: session, conversation: conversation)
         threads[conversation.id] = thread
         return thread
+    }
+
+    func sendReply(from source: MessageThreadState) async -> SMSConversation? {
+        let current = generation
+        guard threads[source.conversation.id] === source,
+              let id = await source.send(), current == generation, !Task.isCancelled else { return nil }
+        // Delivery is already confirmed. A failed lookup must never restore the draft.
+        let target = await find(id)
+        guard current == generation, threads[source.conversation.id] === source, !Task.isCancelled else { return nil }
+        return target
     }
 
     func find(_ id: String) async -> SMSConversation? {
@@ -88,6 +103,7 @@ final class MessagesState: Identifiable {
             self.badge = badge
             await session.refreshUnreadCounts(after: badge)
             guard current == generation, !Task.isCancelled else { return }
+            history.invalidate()
             await load()
         } catch { if current == generation, !Task.isCancelled { loadFailure = .wrapping(error) } }
     }
@@ -104,6 +120,7 @@ final class MessagesState: Identifiable {
             threads[conversation.id] = nil
             await session.refreshUnreadCounts()
             guard current == generation, !Task.isCancelled else { return false }
+            history.invalidate()
             await load()
             return current == generation && !Task.isCancelled
         } catch {
@@ -121,21 +138,21 @@ final class MessagesState: Identifiable {
         let submission = SMSSubmission(to: PhoneNumberDisplay.submission(newRecipient, regionCode: modem.sim.regionCode), text: newDraft, expectedProfileId: modem.sim.identifier)
         guard !submission.to.isEmpty, !submission.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let modemID = modemID
-        revision += 1
-        let current = revision
+        let current = generation
+        history.invalidate()
         sending = true
         sendFailure = nil
-        defer { if current == revision { sending = false } }
         do {
             let result = try await session.protectedRequest { api, token in try await api.sendMessage(modemID: modemID, submission: submission, token: token) }
-            guard current == revision, !Task.isCancelled else { return nil }
+            guard current == generation else { return nil }
             newRecipient = ""
             newDraft = ""
             sending = false
             await load()
+            guard current == generation, !Task.isCancelled else { return nil }
             return items.first { $0.id == result.conversationId || ($0.profileId == submission.expectedProfileId && $0.participant == result.to) }
         } catch {
-            guard current == revision else { return nil }
+            guard current == generation else { return nil }
             let error = BackendFailure.wrapping(error)
             sendFailure = error.unconfirmedMessageSend || Task.isCancelled ? .local("messages.resultUnknown") : error
             sending = false
@@ -145,7 +162,7 @@ final class MessagesState: Identifiable {
     }
 
     func clear() {
-        revision += 1
+        history.invalidate()
         generation += 1
         for thread in threads.values { thread.clear() }
         threads = [:]
@@ -154,7 +171,6 @@ final class MessagesState: Identifiable {
         newDraft = ""
         newRecipient = ""
         badge = nil
-        loading = false
         loaded = false
         loadFailure = nil
         sendFailure = nil

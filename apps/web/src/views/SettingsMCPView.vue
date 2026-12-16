@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ShieldAlert } from 'lucide-vue-next'
+import { ShieldAlert } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -11,6 +11,7 @@ import MCPCreateKeyDialog from '@/components/settings/mcp/MCPCreateKeyDialog.vue
 import MCPSecretDialog from '@/components/settings/mcp/MCPSecretDialog.vue'
 import MCPServiceCard from '@/components/settings/mcp/MCPServiceCard.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useMCPSettings } from '@/composables/useMCPSettings'
 import type { CreateMCPAPIKey, MCPAPIKey } from '@/types/mcp'
@@ -18,6 +19,10 @@ import type { CreateMCPAPIKey, MCPAPIKey } from '@/types/mcp'
 const { t } = useI18n()
 const {
   apiKeys,
+  canCreate,
+  failures,
+  status,
+  loadSection,
   auditEvents,
   createAPIKey,
   downloadSkill,
@@ -78,13 +83,34 @@ onMounted(() => void load())
 
 <template>
   <div class="space-y-4 pb-8">
-    <SettingsHeader :title="t('settings.mcp.title')" :description="t('settings.mcp.description')" />
+    <SettingsHeader
+      :title="t('settings.mcp.title')"
+      :description="t('settings.mcp.description')"
+    />
 
-    <div v-if="isLoading" class="flex items-center justify-center py-24">
+    <div
+      v-if="isLoading"
+      class="flex items-center justify-center py-2"
+    >
       <Spinner class="size-6 text-muted-foreground" />
     </div>
 
-    <template v-else-if="settings">
+    <div
+      v-for="section in failures"
+      :key="section"
+      role="alert"
+      class="flex items-center justify-between gap-2"
+    >
+      {{ t(`settings.mcp.failed.${section}`) }}
+      <Button
+        size="sm"
+        variant="outline"
+        :data-testid="`retry-${section}`"
+        @click="loadSection(section)"
+        >{{ t('settings.mcp.retry') }}</Button
+      >
+    </div>
+    <template v-if="settings">
       <Alert>
         <ShieldAlert />
         <AlertTitle>{{ t('settings.mcp.securityTitle') }}</AlertTitle>
@@ -98,14 +124,20 @@ onMounted(() => void load())
         @toggle="handleToggle"
         @download="handleDownload"
       />
-      <MCPAPIKeysCard
-        :api-keys="apiKeys"
-        :revoking-id="revokingId"
-        @create="createOpen = true"
-        @revoke="handleRevoke"
-      />
-      <MCPAuditCard :events="auditEvents" :retention-days="settings.auditRetentionDays" />
     </template>
+    <MCPAPIKeysCard
+      v-if="status.keys === 'ready'"
+      :can-create="canCreate"
+      :api-keys="apiKeys"
+      :revoking-id="revokingId"
+      @create="createOpen = true"
+      @revoke="handleRevoke"
+    />
+    <MCPAuditCard
+      v-if="status.audit === 'ready'"
+      :events="auditEvents"
+      :retention-days="settings?.auditRetentionDays"
+    />
 
     <MCPCreateKeyDialog
       v-model:open="createOpen"

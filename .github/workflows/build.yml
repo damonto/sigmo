@@ -130,7 +130,11 @@ jobs:
       - run: |
           cd apps/web
           bun install --frozen-lockfile
+          bun run check:lint
+          bun run test:unit --run
           bun run build --mode prod
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
       - uses: actions/upload-artifact@v7
         with:
           name: web-dist

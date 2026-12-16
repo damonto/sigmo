@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
 import {
   Bell,
   CalendarClock,
@@ -8,22 +9,17 @@ import {
   EllipsisVertical,
   Info,
   Plus,
-} from 'lucide-vue-next'
-import { computed, ref, useTemplateRef, watch } from 'vue'
+} from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { useModemApi } from '@/apis/modem'
-import { useReminderApi } from '@/apis/reminder'
 import ReminderDialog from '@/components/ReminderDialog.vue'
-import { formatReminderTimestamp } from '@/lib/datetime'
 import EsimDiscoverDialog from '@/components/esim/EsimDiscoverDialog.vue'
 import EsimDownloadConfirmationModal from '@/components/esim/EsimDownloadConfirmationModal.vue'
 import EsimDownloadPreviewModal from '@/components/esim/EsimDownloadPreviewModal.vue'
 import EsimDownloadProgressModal from '@/components/esim/EsimDownloadProgressModal.vue'
 import EsimDownloadResultModal from '@/components/esim/EsimDownloadResultModal.vue'
-import EsimInstallDialog from '@/components/esim/EsimInstallDialog.vue'
 import EsimProfileSection from '@/components/esim/EsimProfileSection.vue'
 import EsimSummaryCard from '@/components/esim/EsimSummaryCard.vue'
 import EsimTransferDialog from '@/components/esim/EsimTransferDialog.vue'
@@ -36,7 +32,6 @@ import ModemLineMsisdnDialog from '@/components/modem/settings/ModemLineMsisdnDi
 import SimAutomationsDialog from '@/components/modem/SimAutomationsDialog.vue'
 import SimApplicationDialog from '@/components/modem/SimApplicationDialog.vue'
 import SimPinDialog from '@/components/modem/SimPinDialog.vue'
-import { useSimPin } from '@/composables/useSimPin'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,26 +50,32 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { useModemApi } from '@/apis/modem'
 import { FEATURE, useCapabilities } from '@/composables/useCapabilities'
 import { useEsimDiscover } from '@/composables/useEsimDiscover'
-import { useEsimDownload } from '@/composables/useEsimDownload'
+import { useEsimDownloadDialogs } from '@/composables/useEsimDownloadDialogs'
 import { useEsimProfileQuickActions } from '@/composables/useEsimProfileQuickActions'
 import { useModemDetail } from '@/composables/useModemDetail'
 import { refreshModemList } from '@/composables/useModems'
+import { usePhysicalReminder } from '@/composables/usePhysicalReminder'
 import { automationLineKey, useScheduledAutomations } from '@/composables/useScheduledAutomations'
 import { useSimApplicationSession } from '@/composables/useSimApplicationSession'
+import { useSimPin } from '@/composables/useSimPin'
 import { useSimSlotSwitch } from '@/composables/useSimSlotSwitch'
+import { formatReminderTimestamp } from '@/lib/datetime'
 import type { AutomationLine } from '@/types/automation'
 import type { EsimProfile } from '@/types/esim'
-import type { ReminderPayload } from '@/types/reminder'
+
+const EsimInstallDialog = defineAsyncComponent(
+  () => import('@/components/esim/EsimInstallDialog.vue'),
+)
 
 const route = useRoute()
 const { t } = useI18n()
 const { hasFeature, fetchCapabilities } = useCapabilities()
 const modemApi = useModemApi()
-const reminderApi = useReminderApi()
 
-const modemId = computed(() => (route.params.id ?? 'unknown') as string)
+const modemId = computed(() => (typeof route.params.id === 'string' ? route.params.id : 'unknown'))
 const canTransferEsim = computed(() => hasFeature(FEATURE.esimTransfer))
 const canUseWiFiCalling = computed(() => hasFeature(FEATURE.wifiCalling))
 const {
@@ -87,8 +88,9 @@ const {
   isSIMKindUnknown,
   isPhysicalModem,
   isEsimModem,
+  setPhysicalReminder,
   fetchModemDetail,
-  fetchEsimProfiles,
+  invalidateEsimProfiles,
 } = useModemDetail()
 
 const simPinIdentity = computed(
@@ -125,6 +127,16 @@ const installDialogRef = useTemplateRef<{
 
 const installDialogOpen = ref(false)
 const transferDialogOpen = ref(false)
+// Discovery writes the selected address back through the hidden install dialog.
+const installDialogMounted = ref(false)
+watch(installDialogOpen, (open) => {
+  if (open) installDialogMounted.value = true
+})
+watch(modemId, () => {
+  installDialogOpen.value = false
+  installDialogMounted.value = false
+  transferDialogOpen.value = false
+})
 const transferSEID = ref('')
 const remoteTransfer = ref(false)
 const detailDialogOpen = ref(false)
@@ -133,11 +145,6 @@ const pinUnlockInput = ref('')
 const pinUnlockError = ref('')
 const pinUnlockDismissedFor = ref('')
 const isPinUnlocking = ref(false)
-const confirmationCode = ref('')
-const resultState = ref<'completed' | 'error' | null>(null)
-const resultErrorMessage = ref('')
-const resultErrorType = ref<'none' | 'failed' | 'disconnected'>('none')
-const resultName = ref('')
 const activeProfileActionsProfileId = ref<string | null>(null)
 const automationLine = ref<AutomationLine>()
 const scheduleModemId = computed(() => {
@@ -178,84 +185,34 @@ watch(
   },
 )
 
-const physicalReminderOpen = ref(false)
-const physicalReminderSaving = ref(false)
-const physicalReminderDeleting = ref(false)
-
 const {
-  downloadState,
-  downloadStage,
-  progress,
-  errorType,
-  errorMessage,
-  previewProfile,
-  downloadedName,
-  startDownload,
-  confirmPreview,
+  confirmationCode,
+  isProgressModalOpen,
+  isPreviewModalOpen,
+  isConfirmationModalOpen,
+  isResultModalOpen,
+  stageLabel,
+  progressTitle,
+  downloadResult,
+  confirmationTitle,
+  confirmationHint,
+  confirmationPlaceholder,
   submitConfirmationCode,
+  confirmPreview,
+  closeDialog: closeDownloadDialog,
+  progress,
+  previewProfile,
+  startDownload,
   cancelDownload,
-  closeDialog,
-} = useEsimDownload(modemId, {
-  onCompleted: () => {
-    if (!modemId.value || modemId.value === 'unknown') return
-    void fetchEsimProfiles(modemId.value)
-  },
-})
+} = useEsimDownloadDialogs(modemId, invalidateEsimProfiles)
 
-const isProgressModalOpen = computed(
-  () => downloadState.value === 'connecting' || downloadState.value === 'progress',
-)
-const isPreviewModalOpen = computed(() => downloadState.value === 'preview')
-const isConfirmationModalOpen = computed(() => downloadState.value === 'confirmation')
-const isResultModalOpen = computed(
-  () => downloadState.value === 'completed' || downloadState.value === 'error',
-)
 const isInstallDisabled = computed(
   () => isSELoading.value || seInfo.value === null || seInfo.value.ses.length === 0,
 )
 
-const stageLabel = computed(() => {
-  if (downloadStage.value === 'initializing') return t('modemDetail.esim.downloadStageInitializing')
-  if (downloadStage.value === 'connecting') return t('modemDetail.esim.downloadStageConnecting')
-  if (downloadStage.value === 'installing') return t('modemDetail.esim.downloadStageInstalling')
-  return t('modemDetail.esim.downloadConnecting')
-})
-
-const progressTitle = computed(() => t('modemDetail.esim.downloadTitle'))
-const resultTone = computed(() => (resultState.value === 'error' ? 'error' : 'success'))
-const resultTitle = computed(() => {
-  if (resultState.value === 'error') {
-    return t('modemDetail.esim.downloadErrorTitle')
-  }
-  if (resultState.value === 'completed') {
-    return t('modemDetail.esim.downloadCompletedTitle')
-  }
-  return ''
-})
-const resultMessage = computed(() => {
-  if (resultState.value === 'error') {
-    if (resultErrorMessage.value) return resultErrorMessage.value
-    return resultErrorType.value === 'disconnected'
-      ? t('modemDetail.esim.downloadDisconnected')
-      : t('modemDetail.esim.downloadErrorFallback')
-  }
-  if (resultState.value === 'completed') {
-    const fallbackName = t('modemDetail.esim.downloadCompletedFallbackName')
-    const name = resultName.value || fallbackName
-    return t('modemDetail.esim.downloadCompletedMessage', { name })
-  }
-  return ''
-})
-
-const confirmationTitle = computed(() => t('modemDetail.esim.downloadConfirmationTitle'))
-const confirmationHint = computed(() => t('modemDetail.esim.downloadConfirmationHint'))
-const confirmationPlaceholder = computed(() =>
-  t('modemDetail.esim.downloadConfirmationPlaceholder'),
-)
-
 const refreshModem = async (targetId = modemId.value) => {
   if (!targetId || targetId === 'unknown') return
-  await fetchModemDetail(targetId)
+  await fetchModemDetail(targetId, true)
 }
 
 const refreshAfterSimSwitch = () => {
@@ -319,48 +276,12 @@ const physicalProfileName = computed(() => {
   return modem.value.sim.operatorName || modem.value.sim.identifier
 })
 
-const closePhysicalReminder = () => {
-  if (physicalReminderSaving.value || physicalReminderDeleting.value) return
-  physicalReminderOpen.value = false
-}
-
-const savePhysicalReminder = async (payload: ReminderPayload) => {
-  if (!modem.value?.sim.identifier) return
-  physicalReminderSaving.value = true
-  try {
-    const { data } = await reminderApi.savePhysicalReminder(
-      modemId.value,
-      modem.value.sim.identifier,
-      payload,
-    )
-    modem.value.sim.reminder = data.value ?? {
-      nextAt: payload.scheduledAt,
-      repeatDays: payload.repeatDays,
-      content: payload.content,
-    }
-    physicalReminderOpen.value = false
-    showSuccess(t('modemDetail.reminder.saved'))
-  } catch (err) {
-    console.error('[ModemDetailView] Failed to save physical SIM reminder:', err)
-  } finally {
-    physicalReminderSaving.value = false
-  }
-}
-
-const clearPhysicalReminder = async () => {
-  if (!modem.value?.sim.identifier) return
-  physicalReminderDeleting.value = true
-  try {
-    await reminderApi.deletePhysicalReminder(modemId.value, modem.value.sim.identifier)
-    modem.value.sim.reminder = undefined
-    physicalReminderOpen.value = false
-    showSuccess(t('modemDetail.reminder.cleared'))
-  } catch (err) {
-    console.error('[ModemDetailView] Failed to clear physical SIM reminder:', err)
-  } finally {
-    physicalReminderDeleting.value = false
-  }
-}
+const {
+  physicalReminderOpen,
+  physicalReminderSaving,
+  physicalReminderDeleting,
+  updatePhysicalReminder,
+} = usePhysicalReminder(modemId, modem, simPinIdentity, setPhysicalReminder, showSuccess)
 
 const shouldLoadProfileQuickActions = computed(() => activeProfileActionsProfileId.value !== null)
 const shouldLoadWiFiCallingQuickActions = computed(
@@ -415,27 +336,6 @@ const {
   },
 })
 
-watch(downloadState, (value) => {
-  if (value === 'confirmation') {
-    confirmationCode.value = ''
-  }
-  if (value === 'connecting') {
-    resultState.value = null
-    resultErrorMessage.value = ''
-    resultErrorType.value = 'none'
-    resultName.value = ''
-  }
-  if (value === 'error') {
-    resultState.value = 'error'
-    resultErrorMessage.value = errorMessage.value
-    resultErrorType.value = errorType.value
-  }
-  if (value === 'completed') {
-    resultState.value = 'completed'
-    resultName.value = downloadedName.value
-  }
-})
-
 watch(
   [needsPinUnlock, modemId, simPin.legacy],
   ([needsUnlock, id]) => {
@@ -476,22 +376,6 @@ watch(
   },
   { immediate: true },
 )
-
-const handleConfirmationSubmit = () => {
-  submitConfirmationCode(confirmationCode.value)
-}
-
-const handlePreviewConfirm = () => {
-  confirmPreview(true)
-}
-
-const handlePreviewCancel = () => {
-  confirmPreview(false)
-}
-
-const handleResultConfirm = () => {
-  closeDialog()
-}
 
 const openTransferDialog = (seId: string) => {
   if (!canTransferEsim.value) return
@@ -606,6 +490,7 @@ void fetchCapabilities()
     <template v-if="isEsimModem">
       <div class="min-w-0 lg:rounded-xl lg:border lg:bg-card lg:p-4">
         <EsimProfileSection
+          :key="modemId"
           :automation-schedules="automationSchedules"
           @open-automations="openESIMAutomations"
           :sim-pin-available="simPin.available.value"
@@ -836,9 +721,8 @@ void fetchCapabilities()
     :reminder="modem.sim.reminder"
     :saving="physicalReminderSaving"
     :deleting="physicalReminderDeleting"
-    @save="savePhysicalReminder"
-    @clear="clearPhysicalReminder"
-    @update:open="(value) => !value && closePhysicalReminder()"
+    @save="updatePhysicalReminder"
+    @clear="updatePhysicalReminder()"
   />
 
   <DraggableFab
@@ -853,6 +737,7 @@ void fetchCapabilities()
   </DraggableFab>
 
   <EsimInstallDialog
+    v-if="installDialogMounted"
     ref="installDialogRef"
     v-model:open="installDialogOpen"
     :is-discovering="isDiscoverLoading"
@@ -880,7 +765,7 @@ void fetchCapabilities()
     :modem-id="modemId"
     :target-se-id="transferSEID"
     :remote="remoteTransfer"
-    @completed="fetchEsimProfiles(modemId)"
+    @completed="invalidateEsimProfiles(modemId)"
   />
 
   <EsimDiscoverDialog
@@ -909,8 +794,8 @@ void fetchCapabilities()
     :profile="previewProfile"
     :confirm-label="t('modemDetail.actions.confirm')"
     :cancel-label="t('modemDetail.actions.cancel')"
-    @confirm="handlePreviewConfirm"
-    @cancel="handlePreviewCancel"
+    @confirm="confirmPreview(true)"
+    @cancel="confirmPreview(false)"
   />
 
   <EsimDownloadConfirmationModal
@@ -921,16 +806,15 @@ void fetchCapabilities()
     :placeholder="confirmationPlaceholder"
     :confirm-label="t('modemDetail.actions.confirm')"
     :cancel-label="t('modemDetail.actions.cancel')"
-    @submit="handleConfirmationSubmit"
+    @submit="submitConfirmationCode(confirmationCode)"
     @cancel="cancelDownload"
   />
 
   <EsimDownloadResultModal
+    v-if="downloadResult"
+    v-bind="downloadResult"
     :open="isResultModalOpen"
-    :title="resultTitle"
-    :message="resultMessage"
     :confirm-label="t('modemDetail.actions.confirm')"
-    :tone="resultTone"
-    @confirm="handleResultConfirm"
+    @confirm="closeDownloadDialog"
   />
 </template>

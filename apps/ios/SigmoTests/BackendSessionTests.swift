@@ -3,6 +3,22 @@ import XCTest
 
 @MainActor
 final class BackendSessionTests: XCTestCase {
+    func testStoppingRefreshRejectsOrdinaryRequestButPreservesCallScope() async throws {
+        let stub = BackendStub()
+        let session = try testSession(stub)
+        await session.refresh(force: true)
+        await stub.holdNextRequest("/auth/otp/challenges")
+        let read = Task { try await session.protectedRequest { api, _ in try await api.sendOTP() } }
+        await stub.waitForHeldRequest()
+        session.stop()
+        await stub.release()
+        do {
+            _ = try await read.value
+            XCTFail("A stopped request published its result")
+        } catch is CancellationError {}
+        _ = try await session.callRequest { api, _ in try await api.sendOTP() }
+    }
+
     func testSlowBackendsDoNotBlockAnotherConnectionRefresh() async throws {
         let stubs = (0..<4).map { _ in BackendStub() }
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)

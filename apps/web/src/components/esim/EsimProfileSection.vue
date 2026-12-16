@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import HistoryAssignments from '@/components/communication/HistoryAssignments.vue'
-import { computed, ref, watch } from 'vue'
-import { useForm } from '@tanstack/vue-form'
-import { EllipsisVertical } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { EllipsisVertical } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import { z } from 'zod'
 
+import HistoryAssignments from '@/components/communication/HistoryAssignments.vue'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -36,21 +34,18 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { useEsimApi } from '@/apis/esim'
-import { useReminderApi } from '@/apis/reminder'
 import ReminderDialog from '@/components/ReminderDialog.vue'
 import ReminderBadge from '@/components/ReminderBadge.vue'
 import ValidatedField from '@/components/ValidatedField.vue'
 import EsimProfileAvatar from '@/components/esim/EsimProfileAvatar.vue'
+import EsimProfileDetailsDialog from '@/components/esim/EsimProfileDetailsDialog.vue'
 import AutomationScheduleBadge from '@/components/modem/AutomationScheduleBadge.vue'
+import { useEsimProfileActions } from '@/composables/useEsimProfileActions'
 import { automationLineKey } from '@/composables/useScheduledAutomations'
 import { profilePLMN } from '@/lib/carrierLogo'
-import EsimProfileDetailsDialog from '@/components/esim/EsimProfileDetailsDialog.vue'
-import { validateOnInteraction } from '@/lib/formValidation'
 import { formatPhoneDisplay } from '@/lib/phoneNumberInput'
 import type { ScheduledAutomation } from '@/types/automation'
 import type { EsimProfile } from '@/types/esim'
-import type { ReminderPayload } from '@/types/reminder'
 
 const props = withDefaults(
   defineProps<{
@@ -100,8 +95,6 @@ defineSlots<{
 }>()
 const profiles = defineModel<EsimProfile[]>('profiles', { required: true })
 const { t } = useI18n()
-const esimApi = useEsimApi()
-const reminderApi = useReminderApi()
 
 const profileCount = computed(() => profiles.value.length)
 const hasProfiles = computed(() => profiles.value.length > 0)
@@ -139,217 +132,21 @@ const profileGroups = computed(() => {
   return Array.from(groups.values())
 })
 
-const toggleOpen = ref(false)
-const toggleProfile = ref<EsimProfile | null>(null)
-const toggleNextValue = ref(false)
-const toggleLoading = ref(false)
-
-const renameProfile = ref<EsimProfile | null>(null)
-const renameOpen = computed(() => renameProfile.value !== null)
-
-const detailsOpen = ref(false)
-const detailsProfile = ref<EsimProfile | null>(null)
-
-const deleteOpen = ref(false)
-const deleteProfile = ref<EsimProfile | null>(null)
-const historySource = ref('')
-const deleteLoading = ref(false)
-
-const reminderOpen = ref(false)
-const reminderProfile = ref<EsimProfile | null>(null)
-const reminderSaving = ref(false)
-const reminderDeleting = ref(false)
-
-const isWithinMaxBytes = (value: string, maxBytes: number) =>
-  new TextEncoder().encode(value).length <= maxBytes
-
-const renameSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, t('modemDetail.validation.required'))
-    .refine((value) => isWithinMaxBytes(value, 64), t('modemDetail.validation.maxBytes')),
-})
-
-const renameForm = useForm({
-  validationLogic: validateOnInteraction,
-  validators: { onDynamic: renameSchema },
-  defaultValues: {
-    name: '',
-  },
-  onSubmit: async ({ value }): Promise<void> => {
-    const profile = renameProfile.value
-    if (!profile) return
-    const values = renameSchema.parse(value)
-    try {
-      await esimApi.updateEsimNickname(props.modemId, profile.seId, profile.iccid, values.name)
-      profile.name = values.name
-      closeRenameDialog()
-    } catch (err) {
-      console.error('[EsimProfileSection] Failed to update nickname:', err)
-    }
-  },
-})
-
-const RenameField = renameForm.Field
-const renameSubmitting = renameForm.useSelector((state) => state.isSubmitting)
-
-const openToggleDialog = (profile: EsimProfile, nextValue: boolean) => {
-  toggleOpen.value = true
-  toggleProfile.value = profile
-  toggleNextValue.value = nextValue
-}
-
-const handleToggle = (profile: EsimProfile, nextValue: boolean) => {
-  if (!nextValue) return
-  openToggleDialog(profile, nextValue)
-}
-
-const closeToggleDialog = () => {
-  toggleOpen.value = false
-  toggleProfile.value = null
-  toggleNextValue.value = false
-  toggleLoading.value = false
-}
-
-const confirmToggle = async () => {
-  if (!toggleProfile.value) return
-  if (!toggleNextValue.value) {
-    closeToggleDialog()
-    return
-  }
-  toggleLoading.value = true
-  try {
-    const profileName =
-      toggleProfile.value?.name ?? t('modemDetail.esim.downloadCompletedFallbackName')
-    await esimApi.enableEsim(props.modemId, toggleProfile.value.seId, toggleProfile.value.iccid)
-    if (!props.refreshModem) {
-      toggleProfile.value.enabled = true
-    }
-    closeToggleDialog()
-    if (props.refreshModem) {
-      await props.refreshModem()
-    }
-    emit('success', t('modemDetail.esim.enableSuccess', { name: profileName }))
-  } catch (err) {
-    console.error('[EsimProfileSection] Failed to enable profile:', err)
-  } finally {
-    toggleLoading.value = false
-  }
-}
-
-const openRenameDialog = (profile: EsimProfile) => {
-  if (renameSubmitting.value) return
-  renameForm.reset({ name: profile.name })
-  renameProfile.value = profile
-}
-
-const closeRenameDialog = () => {
-  renameProfile.value = null
-  renameForm.reset({ name: '' })
-}
-
-const handleRenameOpenChange = (open: boolean) => {
-  if (open || renameSubmitting.value) return
-  closeRenameDialog()
-}
-
-const openDeleteDialog = (profile: EsimProfile) => {
-  if (profile.enabled) return
-  historySource.value = ''
-  deleteOpen.value = true
-  deleteProfile.value = profile
-}
-
-const closeDeleteDialog = () => {
-  deleteOpen.value = false
-  deleteProfile.value = null
-  deleteLoading.value = false
-}
-
-const confirmDelete = async (event?: Event) => {
-  event?.preventDefault()
-  const profile = deleteProfile.value
-  if (!profile) return
-  deleteLoading.value = true
-  try {
-    await esimApi.deleteEsim(props.modemId, profile.seId, profile.iccid)
-    historySource.value = profile.iccid
-    profiles.value = profiles.value.filter((entry) => entry.id !== profile.id)
-    closeDeleteDialog()
-  } catch (err) {
-    console.error('[EsimProfileSection] Failed to delete profile:', err)
-  } finally {
-    deleteLoading.value = false
-  }
-}
-
-const handleRenameClick = (profile: EsimProfile) => {
-  openRenameDialog(profile)
-}
-
-const openDetailsDialog = (profile: EsimProfile) => {
-  detailsProfile.value = profile
-  detailsOpen.value = true
-}
-
-const openReminderDialog = (profile: EsimProfile) => {
-  reminderProfile.value = profile
-  reminderOpen.value = true
-}
-
-const closeReminderDialog = () => {
-  if (reminderSaving.value || reminderDeleting.value) return
-  reminderOpen.value = false
-  reminderProfile.value = null
-}
-
-const saveReminder = async (payload: ReminderPayload) => {
-  const profile = reminderProfile.value
-  if (!profile) return
-  reminderSaving.value = true
-  try {
-    const { data } = await reminderApi.saveEsimReminder(
-      props.modemId,
-      profile.seId,
-      profile.iccid,
-      payload,
-    )
-    profile.reminder = data.value ?? {
-      nextAt: payload.scheduledAt,
-      repeatDays: payload.repeatDays,
-      content: payload.content,
-    }
-    reminderOpen.value = false
-    reminderProfile.value = null
-    emit('success', t('modemDetail.reminder.saved'))
-  } catch (err) {
-    console.error('[EsimProfileSection] Failed to save reminder:', err)
-  } finally {
-    reminderSaving.value = false
-  }
-}
-
-const clearReminder = async () => {
-  const profile = reminderProfile.value
-  if (!profile) return
-  reminderDeleting.value = true
-  try {
-    await reminderApi.deleteEsimReminder(props.modemId, profile.seId, profile.iccid)
-    profile.reminder = undefined
-    reminderOpen.value = false
-    reminderProfile.value = null
-    emit('success', t('modemDetail.reminder.cleared'))
-  } catch (err) {
-    console.error('[EsimProfileSection] Failed to clear reminder:', err)
-  } finally {
-    reminderDeleting.value = false
-  }
-}
-
-const handleDeleteClick = (profile: EsimProfile) => {
-  openDeleteDialog(profile)
-}
+const {
+  action,
+  selected,
+  pending,
+  historySource,
+  openDialog,
+  closeDialog,
+  needsConfirmation,
+  prompt,
+  confirmAction,
+  updateReminder,
+  renameForm,
+  RenameField,
+  renameSubmitting,
+} = useEsimProfileActions(props, profiles, (message) => emit('success', message))
 
 const handleNetworkToggle = (profile: EsimProfile, nextValue: boolean) => {
   if (!profile.enabled || props.internetBusy) return
@@ -378,26 +175,6 @@ const handleSimApplicationClick = (profile: EsimProfile) => {
   if (!isProfileSimApplicationAvailable(profile)) return
   emit('open-sim-application', profile)
 }
-
-const handleProfileActionsOpenChange = (profile: EsimProfile, open: boolean) => {
-  emit('profile-actions-open-change', profile, open)
-}
-
-const togglePrompt = computed(() => {
-  const name = toggleProfile.value?.name ?? ''
-  return toggleNextValue.value
-    ? t('modemDetail.confirm.enable', { name })
-    : t('modemDetail.confirm.disable', { name })
-})
-
-const deletePrompt = computed(() =>
-  t('modemDetail.confirm.delete', { name: deleteProfile.value?.name ?? '' }),
-)
-
-watch(detailsOpen, (value) => {
-  if (value) return
-  detailsProfile.value = null
-})
 </script>
 
 <template>
@@ -409,7 +186,10 @@ watch(detailsOpen, (value) => {
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
       <div class="flex items-center gap-2">
         <h2 class="text-sm font-semibold">{{ t('modemDetail.esim.listTitle') }}</h2>
-        <Badge variant="outline" class="text-muted-foreground tabular-nums">
+        <Badge
+          variant="outline"
+          class="text-muted-foreground tabular-nums"
+        >
           {{ isLoading ? '...' : profileCount }}
         </Badge>
       </div>
@@ -488,8 +268,7 @@ watch(detailsOpen, (value) => {
                 </p>
                 <p class="truncate text-xs text-muted-foreground">
                   {{
-                    formatPhoneDisplay(profile.number ?? '') ||
-                    t('modemDetail.esim.lineNoNumber')
+                    formatPhoneDisplay(profile.number ?? '') || t('modemDetail.esim.lineNoNumber')
                   }}
                 </p>
               </div>
@@ -498,10 +277,12 @@ watch(detailsOpen, (value) => {
             <div class="flex items-center gap-3">
               <Switch
                 :model-value="profile.enabled"
-                @update:model-value="(nextValue) => handleToggle(profile, nextValue)"
+                @update:model-value="(nextValue) => nextValue && openDialog('enable', profile)"
               />
 
-              <DropdownMenu @update:open="(open) => handleProfileActionsOpenChange(profile, open)">
+              <DropdownMenu
+                @update:open="(open) => emit('profile-actions-open-change', profile, open)"
+              >
                 <DropdownMenuTrigger as-child>
                   <Button
                     variant="ghost"
@@ -516,7 +297,7 @@ watch(detailsOpen, (value) => {
                   align="end"
                   class="w-56"
                 >
-                  <DropdownMenuItem @click="openReminderDialog(profile)">
+                  <DropdownMenuItem @click="openDialog('reminder', profile)">
                     {{ t('modemDetail.reminder.title') }}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
@@ -587,18 +368,18 @@ watch(detailsOpen, (value) => {
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                   </template>
-                  <DropdownMenuItem @click="openDetailsDialog(profile)">
+                  <DropdownMenuItem @click="openDialog('details', profile)">
                     {{ t('modemDetail.actions.viewDetails') }}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem @click="handleRenameClick(profile)">
+                  <DropdownMenuItem @click="openDialog('rename', profile)">
                     {{ t('modemDetail.actions.rename') }}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     :disabled="profile.enabled"
                     :class="profile.enabled ? 'text-muted-foreground' : 'text-destructive'"
-                    @click="handleDeleteClick(profile)"
+                    @click="openDialog('delete', profile)"
                   >
                     {{ t('modemDetail.actions.delete') }}
                   </DropdownMenuItem>
@@ -614,7 +395,7 @@ watch(detailsOpen, (value) => {
               v-if="profile.reminder"
               :reminder="profile.reminder"
               :profile-name="profile.name"
-              @edit="openReminderDialog(profile)"
+              @edit="openDialog('reminder', profile)"
             />
             <AutomationScheduleBadge
               v-if="automation"
@@ -628,53 +409,49 @@ watch(detailsOpen, (value) => {
   </section>
 
   <ReminderDialog
-    v-if="reminderProfile"
-    v-model:open="reminderOpen"
-    :profile-name="reminderProfile.name"
-    :reminder="reminderProfile.reminder"
-    :saving="reminderSaving"
-    :deleting="reminderDeleting"
-    @save="saveReminder"
-    @clear="clearReminder"
-    @update:open="(value) => !value && closeReminderDialog()"
+    v-if="action === 'reminder' && selected"
+    :open="true"
+    :profile-name="selected.name"
+    :reminder="selected.reminder"
+    :saving="pending === 'saveReminder'"
+    :deleting="pending === 'clearReminder'"
+    @save="updateReminder"
+    @clear="updateReminder()"
+    @update:open="(open) => !open && closeDialog()"
   />
 
-  <AlertDialog v-model:open="toggleOpen">
+  <AlertDialog
+    :open="needsConfirmation"
+    @update:open="(open) => !open && closeDialog()"
+  >
     <AlertDialogContent>
       <AlertDialogHeader>
-        <AlertDialogTitle>{{ togglePrompt }}</AlertDialogTitle>
-        <AlertDialogDescription class="sr-only">
-          {{ togglePrompt }}
-        </AlertDialogDescription>
+        <AlertDialogTitle>{{ prompt }}</AlertDialogTitle>
+        <AlertDialogDescription class="sr-only">{{ prompt }}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogCancel
-          @click="closeToggleDialog"
-          :disabled="toggleLoading"
-        >
+        <AlertDialogCancel :disabled="!!pending">
           {{ t('modemDetail.actions.cancel') }}
         </AlertDialogCancel>
         <Button
+          :variant="action === 'delete' ? 'destructive' : 'default'"
           type="button"
-          @click="confirmToggle"
-          :disabled="toggleLoading"
+          :disabled="!!pending"
+          @click="confirmAction"
         >
-          <span
-            v-if="toggleLoading"
-            class="inline-flex items-center gap-2"
-          >
-            <Spinner class="size-4" />
-            {{ t('modemDetail.actions.confirm') }}
-          </span>
-          <span v-else>{{ t('modemDetail.actions.confirm') }}</span>
+          <Spinner
+            v-if="pending"
+            class="size-4"
+          />
+          {{ t('modemDetail.actions.confirm') }}
         </Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>
 
   <Dialog
-    :open="renameOpen"
-    @update:open="handleRenameOpenChange"
+    :open="action === 'rename'"
+    @update:open="(open) => !open && closeDialog()"
   >
     <DialogContent
       class="sm:max-w-sm"
@@ -731,7 +508,7 @@ watch(detailsOpen, (value) => {
             variant="ghost"
             type="button"
             class="order-2 w-full sm:order-1"
-            @click="closeRenameDialog"
+            @click="closeDialog"
             :disabled="renameSubmitting"
           >
             {{ t('modemDetail.actions.cancel') }}
@@ -742,41 +519,8 @@ watch(detailsOpen, (value) => {
   </Dialog>
 
   <EsimProfileDetailsDialog
-    v-model:open="detailsOpen"
-    :profile="detailsProfile"
+    :open="action === 'details'"
+    :profile="selected ?? null"
+    @update:open="(open) => !open && closeDialog()"
   />
-
-  <AlertDialog v-model:open="deleteOpen">
-    <AlertDialogContent>
-      <AlertDialogHeader>
-        <AlertDialogTitle>{{ deletePrompt }}</AlertDialogTitle>
-        <AlertDialogDescription class="sr-only">
-          {{ deletePrompt }}
-        </AlertDialogDescription>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogCancel
-          @click="closeDeleteDialog"
-          :disabled="deleteLoading"
-        >
-          {{ t('modemDetail.actions.cancel') }}
-        </AlertDialogCancel>
-        <Button
-          variant="destructive"
-          type="button"
-          @click="confirmDelete"
-          :disabled="deleteLoading"
-        >
-          <span
-            v-if="deleteLoading"
-            class="inline-flex items-center gap-2"
-          >
-            <Spinner class="size-4" />
-            {{ t('modemDetail.actions.confirm') }}
-          </span>
-          <span v-else>{{ t('modemDetail.actions.confirm') }}</span>
-        </Button>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>
 </template>

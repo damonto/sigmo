@@ -1,6 +1,7 @@
 import { computed, onUnmounted, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useNetworkApi } from '@/apis/network'
 import type {
   BandResponse,
@@ -86,6 +87,12 @@ export const useModemNetwork = ({
   const canUpdateAirplaneMode = computed(
     () => airplaneModeSupported.value && !isAirplaneModeUpdating.value,
   )
+  const isDirty = computed(
+    () =>
+      selectedMode.value !== currentMode.value ||
+      !sameBandValues(selectedBands.value, currentBands.value),
+  )
+  let visit = 0
   let networkSettingsRequestID = 0
   let networkScanRequestID = 0
   let networkScanTimer: ReturnType<typeof setTimeout> | undefined
@@ -113,9 +120,9 @@ export const useModemNetwork = ({
     requestID: number,
   ): Promise<NetworkScanResponse | null> => {
     while (isCurrentNetworkScan(requestID, targetId)) {
-      const { data } = await networkApi.getNetworkScan(targetId, scanID)
+      const data = await networkApi.getNetworkScan(targetId, scanID)
       if (!isCurrentNetworkScan(requestID, targetId)) return null
-      const response = data.value
+      const response = data
       if (!response) throw new Error('network scan response is empty')
       if (response.status !== 'running') return response
 
@@ -157,9 +164,9 @@ export const useModemNetwork = ({
     selectedNetwork.value = ''
     isNetworkLoading.value = true
     try {
-      const { data } = await networkApi.startNetworkScan(targetId)
+      const data = await networkApi.startNetworkScan(targetId)
       if (!isCurrentNetworkScan(requestID, targetId)) return
-      const started = data.value
+      const started = data
       if (!started) throw new Error('network scan start response is empty')
       const response =
         started.status === 'running'
@@ -187,20 +194,26 @@ export const useModemNetwork = ({
     const targetId = modemId.value
     if (!targetId) return
     if (!hasNetworkSelection.value || isNetworkRegistering.value) return
+    const current = visit
     isNetworkRegistering.value = true
     try {
       await networkApi.setRegistration(targetId, {
         mode: 'manual',
         operatorCode: selectedNetwork.value,
       })
+      if (current !== visit) return
       networkDialogOpen.value = false
+      if (current !== visit) return
       await refreshNetworkSettings()
+      if (current !== visit) return
       await onRegistered?.(targetId)
+      if (current !== visit) return
       onSuccess?.(t('modemDetail.settings.networkSuccess'))
     } catch (err) {
+      if (current !== visit) return
       console.error('[useModemNetwork] Failed to register network:', err)
     } finally {
-      isNetworkRegistering.value = false
+      if (current === visit) isNetworkRegistering.value = false
     }
   }
 
@@ -216,21 +229,26 @@ export const useModemNetwork = ({
       await openNetworkDialog()
       return
     }
+    const current = visit
     isRegistrationUpdating.value = true
     try {
       await networkApi.setRegistration(targetId, { mode: 'automatic' })
+      if (current !== visit) return
       await refreshNetworkSettings()
+      if (current !== visit) return
       await onChanged?.(targetId)
+      if (current !== visit) return
       onSuccess?.(t('modemDetail.settings.networkRegistrationAutomaticSuccess'))
     } catch (err) {
+      if (current !== visit) return
       console.error('[useModemNetwork] Failed to set automatic registration:', err)
       onError?.(t('modemDetail.settings.networkRegistrationUpdateFailed'))
     } finally {
-      isRegistrationUpdating.value = false
+      if (current === visit) isRegistrationUpdating.value = false
     }
   }
 
-  const refreshNetworkSettings = async () => {
+  const refreshNetworkSettings = async (saved?: 'mode' | 'bands') => {
     const targetId = modemId.value
     if (!targetId) return
     const requestId = ++networkSettingsRequestID
@@ -245,7 +263,7 @@ export const useModemNetwork = ({
       if (requestId !== networkSettingsRequestID || modemId.value !== targetId) return
 
       if (registration.status === 'fulfilled') {
-        const registrationData = registration.value.data.value
+        const registrationData = registration.value
         registrationMode.value = registrationData?.mode === 'manual' ? 'manual' : 'automatic'
         registeredOperatorCode.value =
           registrationMode.value === 'manual' ? (registrationData?.operatorCode ?? '') : ''
@@ -255,13 +273,18 @@ export const useModemNetwork = ({
         registeredOperatorCode.value = ''
       }
 
+      // Applying one section must not discard an unrelated edit.
+      const keepMode = saved !== 'mode' && selectedMode.value !== currentMode.value
+      const keepBands =
+        saved !== 'bands' && !sameBandValues(selectedBands.value, currentBands.value)
       if (modes.status === 'fulfilled') {
-        const modesData = modes.value.data.value
+        const modesData = modes.value
         const options = modesData?.supported ?? []
         const current = modesData ? modeKey(modesData.current) : ''
         if (current && options.some((mode) => modeKey(mode) === current)) {
           modeOptions.value = options
-          selectedMode.value = current
+          if (!keepMode || !options.some((option) => modeKey(option) === selectedMode.value))
+            selectedMode.value = current
           currentMode.value = current
         } else {
           console.error('[useModemNetwork] Current network mode is not supported')
@@ -269,7 +292,7 @@ export const useModemNetwork = ({
           selectedMode.value = ''
           currentMode.value = ''
         }
-      } else {
+      } else if (!keepMode) {
         console.error('[useModemNetwork] Failed to load network modes:', modes.reason)
         modeOptions.value = []
         selectedMode.value = ''
@@ -277,11 +300,17 @@ export const useModemNetwork = ({
       }
 
       if (bands.status === 'fulfilled') {
-        const bandsData = bands.value.data.value
+        const bandsData = bands.value
         supportedBands.value = bandsData?.supported ?? []
-        selectedBands.value = cloneBandValues(bandsData?.current ?? [])
+        if (
+          !keepBands ||
+          !selectedBands.value.every((band) =>
+            supportedBands.value.some((item) => bandKey(item.value) === bandKey(band)),
+          )
+        )
+          selectedBands.value = cloneBandValues(bandsData?.current ?? [])
         currentBands.value = cloneBandValues(bandsData?.current ?? [])
-      } else {
+      } else if (!keepBands) {
         console.error('[useModemNetwork] Failed to load network bands:', bands.reason)
         supportedBands.value = []
         selectedBands.value = []
@@ -289,7 +318,7 @@ export const useModemNetwork = ({
       }
 
       if (airplane.status === 'fulfilled') {
-        const airplaneData = airplane.value.data.value
+        const airplaneData = airplane.value
         airplaneModeSupported.value = airplaneData?.supported ?? false
         airplaneModeEnabled.value = airplaneData?.enabled ?? false
       } else {
@@ -321,15 +350,19 @@ export const useModemNetwork = ({
     const targetId = modemId.value
     const mode = modeFromKey(selectedMode.value)
     if (!targetId || !mode || !canUpdateMode.value) return
+    const current = visit
     isModeUpdating.value = true
     try {
       await networkApi.setCurrentModes(targetId, mode)
-      await refreshNetworkSettings()
+      if (current !== visit) return
+      await refreshNetworkSettings('mode')
+      if (current !== visit) return
       onSuccess?.(t('modemDetail.settings.networkModeSuccess'))
     } catch (err) {
+      if (current !== visit) return
       console.error('[useModemNetwork] Failed to set current modes:', err)
     } finally {
-      isModeUpdating.value = false
+      if (current === visit) isModeUpdating.value = false
     }
   }
 
@@ -347,15 +380,19 @@ export const useModemNetwork = ({
   const handleBandUpdate = async () => {
     const targetId = modemId.value
     if (!targetId || !canUpdateBands.value) return
+    const current = visit
     isBandUpdating.value = true
     try {
       await networkApi.setCurrentBands(targetId, { bands: selectedBands.value })
-      await refreshNetworkSettings()
+      if (current !== visit) return
+      await refreshNetworkSettings('bands')
+      if (current !== visit) return
       onSuccess?.(t('modemDetail.settings.networkBandSuccess'))
     } catch (err) {
+      if (current !== visit) return
       console.error('[useModemNetwork] Failed to set current bands:', err)
     } finally {
-      isBandUpdating.value = false
+      if (current === visit) isBandUpdating.value = false
     }
   }
 
@@ -363,27 +400,50 @@ export const useModemNetwork = ({
     const targetId = modemId.value
     if (!targetId) return
     if (!canUpdateAirplaneMode.value) return
+    const current = visit
     isAirplaneModeUpdating.value = true
     try {
       await networkApi.setAirplaneMode(targetId, { enabled })
+      if (current !== visit) return
       await refreshNetworkSettings()
+      if (current !== visit) return
       await onChanged?.(targetId)
+      if (current !== visit) return
       onSuccess?.(
         enabled
           ? t('modemDetail.settings.networkAirplaneModeEnabledSuccess')
           : t('modemDetail.settings.networkAirplaneModeDisabledSuccess'),
       )
     } catch (err) {
+      if (current !== visit) return
       console.error('[useModemNetwork] Failed to set airplane mode:', err)
       onError?.(t('modemDetail.settings.networkAirplaneModeUpdateFailed'))
     } finally {
-      isAirplaneModeUpdating.value = false
+      if (current === visit) isAirplaneModeUpdating.value = false
     }
   }
 
   watch(
-    modemId,
-    async (id) => {
+    [modemId, sessionRevision],
+    async ([id]) => {
+      visit++
+      networkDialogOpen.value = false
+      isBandUpdating.value =
+        isModeUpdating.value =
+        isRegistrationUpdating.value =
+        isAirplaneModeUpdating.value =
+        isNetworkRegistering.value =
+          false
+      registrationMode.value = 'automatic'
+      registeredOperatorCode.value = ''
+      isNetworkSettingsLoading.value = false
+      modeOptions.value = []
+      selectedMode.value = currentMode.value = ''
+      selectedBands.value = []
+      currentBands.value = []
+      supportedBands.value = []
+      airplaneModeSupported.value = false
+      airplaneModeEnabled.value = false
       stopNetworkScanPolling()
       networkSettingsRequestID += 1
       resetNetworks()
@@ -392,12 +452,17 @@ export const useModemNetwork = ({
       }
       await refreshNetworkSettings()
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
-  onUnmounted(stopNetworkScanPolling)
+  onUnmounted(() => {
+    visit++
+    networkSettingsRequestID++
+    stopNetworkScanPolling()
+  })
 
   return {
+    isDirty,
     networkDialogOpen,
     availableNetworks,
     selectedNetwork,

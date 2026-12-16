@@ -23,6 +23,11 @@ describe('useModemApi', () => {
     expect(notifier.error).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects malformed settings before they can become editable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"alias":null,"mss":"128"}')))
+    await expect(useModemApi().getSettings('a')).rejects.toThrow('Invalid modem settings')
+  })
+
   it('replaces the SIM slot selection with an explicit desired state', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetchMock)

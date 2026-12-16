@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { Trash2, UserPlus } from 'lucide-vue-next'
+import { Trash2, UserPlus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import CommunicationPageHeader from '@/components/communication/CommunicationPageHeader.vue'
 import CommunicationSearchInput from '@/components/communication/CommunicationSearchInput.vue'

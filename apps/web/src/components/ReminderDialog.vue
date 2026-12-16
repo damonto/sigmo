@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
 import { useForm } from '@tanstack/vue-form'
-import { Bell, Save } from 'lucide-vue-next'
+import { Bell, Save } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { z } from 'zod'
 
@@ -109,14 +109,10 @@ const handleOpenAutoFocus = (event: Event) => {
   focusTarget.value?.focus({ preventScroll: true })
 }
 
-watch(
-  () => [open.value, props.reminder] as const,
-  ([isOpen]) => {
-    if (!isOpen) return
-    form.reset(formValues(props.reminder))
-  },
-  { deep: true },
-)
+// A background inventory refresh must not overwrite an open draft.
+watch(open, (isOpen) => {
+  if (isOpen) form.reset(formValues(props.reminder))
+})
 </script>
 
 <template>

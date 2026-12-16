@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, Trash2 } from 'lucide-vue-next'
+import { Plus, Trash2 } from '@lucide/vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -22,6 +22,7 @@ import type { MCPAPIKey } from '@/types/mcp'
 const props = defineProps<{
   apiKeys: MCPAPIKey[]
   revokingId: string
+  canCreate: boolean
 }>()
 
 const emit = defineEmits<{
@@ -55,16 +56,29 @@ const confirmRevoke = () => {
         <CardTitle>{{ t('settings.mcp.keysTitle') }}</CardTitle>
         <CardDescription>{{ t('settings.mcp.keysDescription') }}</CardDescription>
       </div>
-      <Button size="sm" class="w-fit" data-testid="open-mcp-key-form" @click="emit('create')">
+      <Button
+        size="sm"
+        class="w-fit"
+        data-testid="open-mcp-key-form"
+        :disabled="!props.canCreate"
+        @click="emit('create')"
+      >
         <Plus class="size-4" />
         {{ t('settings.mcp.createKey') }}
       </Button>
     </CardHeader>
     <CardContent class="space-y-3">
-      <p v-if="props.apiKeys.length === 0" class="py-6 text-center text-sm text-muted-foreground">
+      <p
+        v-if="props.apiKeys.length === 0"
+        class="py-6 text-center text-sm text-muted-foreground"
+      >
         {{ t('settings.mcp.noKeys') }}
       </p>
-      <div v-for="key in props.apiKeys" :key="key.id" class="space-y-2 rounded-lg border p-3">
+      <div
+        v-for="key in props.apiKeys"
+        :key="key.id"
+        class="space-y-2 rounded-lg border p-3"
+      >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p class="font-medium">{{ key.name }}</p>
@@ -83,8 +97,14 @@ const confirmRevoke = () => {
               :disabled="props.revokingId !== ''"
               @click="revokeTarget = key"
             >
-              <Spinner v-if="props.revokingId === key.id" class="size-4" />
-              <Trash2 v-else class="size-4" />
+              <Spinner
+                v-if="props.revokingId === key.id"
+                class="size-4"
+              />
+              <Trash2
+                v-else
+                class="size-4"
+              />
             </Button>
           </div>
         </div>
@@ -93,7 +113,11 @@ const confirmRevoke = () => {
           {{ t('settings.mcp.expiresAt', { value: formatTime(key.expiresAt) }) }}
         </p>
         <div class="flex flex-wrap gap-1">
-          <Badge v-for="permission in key.permissions" :key="permission" variant="outline">
+          <Badge
+            v-for="permission in key.permissions"
+            :key="permission"
+            variant="outline"
+          >
             {{ permissionLabel(permission) }}
           </Badge>
         </div>
@@ -101,7 +125,10 @@ const confirmRevoke = () => {
     </CardContent>
   </Card>
 
-  <AlertDialog :open="revokeTarget !== null" @update:open="!$event && (revokeTarget = null)">
+  <AlertDialog
+    :open="revokeTarget !== null"
+    @update:open="!$event && (revokeTarget = null)"
+  >
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>{{ t('settings.mcp.revokeTitle') }}</AlertDialogTitle>
@@ -111,7 +138,10 @@ const confirmRevoke = () => {
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('settings.cancel') }}</AlertDialogCancel>
-        <AlertDialogAction data-testid="confirm-revoke-mcp-key" @click="confirmRevoke">
+        <AlertDialogAction
+          data-testid="confirm-revoke-mcp-key"
+          @click="confirmRevoke"
+        >
           {{ t('settings.mcp.revoke') }}
         </AlertDialogAction>
       </AlertDialogFooter>

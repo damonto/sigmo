@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CheckCircle2, CircleX } from 'lucide-vue-next'
+import { CheckCircle2, CircleX } from '@lucide/vue'
 import { computed } from 'vue'
 
 import {

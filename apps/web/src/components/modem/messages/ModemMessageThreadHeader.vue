@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Ellipsis, Trash2 } from 'lucide-vue-next'
+import { Ellipsis, Trash2 } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import BackButton from '@/components/BackButton.vue'

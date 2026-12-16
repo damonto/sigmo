@@ -44,6 +44,7 @@ export const registerWebPushServiceWorker = async () => {
       ...(import.meta.env.DEV ? { type: 'module' as const } : {}),
     })
     .catch((err: unknown) => {
+      registrationPromise = null
       console.error('[webPush] register service worker:', err)
       return null
     })

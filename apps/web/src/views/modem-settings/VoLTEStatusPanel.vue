@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { CheckCircle2, CircleX, LoaderCircle } from 'lucide-vue-next'
+import { CheckCircle2, CircleX, LoaderCircle } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import VoLTEIcon from '@/components/modem/VoLTEIcon.vue'

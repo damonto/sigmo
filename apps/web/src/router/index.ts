@@ -5,6 +5,7 @@ import {
   type RouteLocationNormalized,
 } from 'vue-router'
 
+import { protectPageWork } from '@/composables/useNavigationGuard'
 import { useAuthStore } from '@/stores/auth'
 import { useLicenseStore } from '@/stores/license'
 import { useCapabilities } from '@/composables/useCapabilities'
@@ -202,5 +203,6 @@ export const enforceRouteAccess = async (
 }
 
 router.beforeEach(enforceRouteAccess)
+router.beforeResolve(protectPageWork)
 
 export default router

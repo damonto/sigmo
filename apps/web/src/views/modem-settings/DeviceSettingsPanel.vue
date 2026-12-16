@@ -21,7 +21,7 @@ const mss = defineModel<string>('mss', { required: true })
 const { t } = useI18n()
 
 const isInputDisabled = computed(() => props.isLoading || props.isUpdating)
-const isActionDisabled = computed(() => !props.isValid || props.isUpdating)
+const isActionDisabled = computed(() => !props.isValid || isInputDisabled.value)
 </script>
 
 <template>
@@ -70,7 +70,10 @@ const isActionDisabled = computed(() => !props.isValid || props.isUpdating)
         :disabled="isActionDisabled"
         @click="emit('update')"
       >
-        <span v-if="props.isUpdating" class="inline-flex items-center gap-2">
+        <span
+          v-if="props.isUpdating"
+          class="inline-flex items-center gap-2"
+        >
           <Spinner class="size-4" />
           {{ t('modemDetail.actions.update') }}
         </span>

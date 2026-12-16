@@ -13,7 +13,6 @@ struct MessagesView: View {
     @Binding var pushed: SMSConversation?
     @Binding var composing: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.nativePush) private var push
     @State private var selected: SMSConversation?
     @State private var deleteCandidate: SMSConversation?
@@ -25,6 +24,12 @@ struct MessagesView: View {
         let revision: Int
         let search: String
         let historical: Bool
+        let event: Int?
+    }
+
+    private var refreshIdentity: RefreshIdentity {
+        RefreshIdentity(revision: state.session.accessRevision, search: state.searchQuery,
+                        historical: state.historical, event: push?.eventRevision)
     }
 
     var body: some View {
@@ -34,8 +39,10 @@ struct MessagesView: View {
             if sizeClass == .regular {
                 Divider()
                 if let selected {
-                    MessageThreadView(state: state.thread(selected), inline: true)
-                        .id(selected.id)
+                    MessageThreadView(state: state.thread(selected), list: state, inline: true) { target in
+                        if self.selected?.id == selected.id { self.selected = target }
+                    }
+                    .id(selected.id)
                 } else {
                     ContentUnavailableView("messages.chooseConversation", systemImage: "message")
                         .frame(maxWidth: .infinity)
@@ -59,13 +66,8 @@ struct MessagesView: View {
             }
             Button("common.cancel", role: .cancel) { deleteCandidate = nil }
         } message: { Text("messages.deleteExplanation") }
-        .foregroundTask(id: RefreshIdentity(revision: state.session.accessRevision, search: state.searchQuery, historical: state.historical)) {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            await state.load()
-        }
-        .task(id: push?.eventRevision) {
-            guard scenePhase == .active else { return }
-            await state.load()
+        .foregroundTask(id: refreshIdentity, debouncingSearch: state.searchQuery) {
+            await state.load(event: push?.eventRevision)
         }
         .task(id: action?.id) {
             guard let action else { return }
@@ -152,7 +154,7 @@ struct MessagesView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .accessibilityIdentifier("messages-list")
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await state.load() }
+        .refreshable { await state.load(event: push?.eventRevision) }
         .disabled(action != nil)
     }
 

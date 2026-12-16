@@ -81,8 +81,8 @@ export const useAuthTest = (auth: Ref<SettingsAuth | null>, isSaving: Ref<boolea
 
   const testAccess = async (): Promise<SettingsAuthTestResult | null> => {
     if (!auth.value) return null
-    const { data } = await api.testCloudflareAccess(clone(auth.value))
-    return isAuthTestResult(data.value) && data.value.status !== 'pending' ? data.value : null
+    const data = await api.testCloudflareAccess(clone(auth.value))
+    return isAuthTestResult(data) && data.status !== 'pending' ? data : null
   }
 
   const pollOIDCTest = async (
@@ -93,9 +93,9 @@ export const useAuthTest = (auth: Ref<SettingsAuth | null>, isSaving: Ref<boolea
   ): Promise<SettingsAuthTestResult> => {
     const deadline = Date.parse(expiresAt)
     while (!signal.aborted) {
-      const { data } = await api.getOIDCTest(id)
-      if (!isAuthTestResult(data.value)) throw new Error('Invalid OIDC test result')
-      if (data.value.status !== 'pending') return data.value
+      const data = await api.getOIDCTest(id)
+      if (!isAuthTestResult(data)) throw new Error('Invalid OIDC test result')
+      if (data.status !== 'pending') return data
       if (Date.now() >= deadline) return { status: 'failed', reason: 'expired' }
       if (currentPopup.closed) return { status: 'failed', reason: 'cancelled' }
       await delay(AUTH_TEST_POLL_MS, signal)
@@ -118,13 +118,13 @@ export const useAuthTest = (auth: Ref<SettingsAuth | null>, isSaving: Ref<boolea
     const endpoint = new URL(resolveAPIURL('settings/auth-tests/oidc'))
     const marker = '/api/v1/settings/auth-tests/oidc'
     if (!endpoint.pathname.endsWith(marker)) throw new Error('Invalid authentication endpoint')
-    const { data } = await api.createOIDCTest({
+    const data = await api.createOIDCTest({
       client: 'web',
       basePath: endpoint.pathname.slice(0, -marker.length),
       state: '',
       auth: clone(auth.value),
     })
-    const session = data.value
+    const session = data
     if (!isOIDCTestSession(session)) throw new Error('Invalid OIDC test response')
     const target = new URL(session.authorizationUrl)
     if (

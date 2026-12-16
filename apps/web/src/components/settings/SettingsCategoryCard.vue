@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight } from 'lucide-vue-next'
+import { ChevronRight } from '@lucide/vue'
 import type { Component } from 'vue'
 import { RouterLink, type RouteLocationRaw } from 'vue-router'
 

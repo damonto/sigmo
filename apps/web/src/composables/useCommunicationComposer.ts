@@ -72,13 +72,13 @@ export const useCommunicationComposer = (
       try {
         let available: Modem[]
         if (fixedModemID.value) {
-          const { data } = await api.getModem(fixedModemID.value)
+          const data = await api.getModem(fixedModemID.value)
           if (cancelled) return
-          if (!data.value) throw new Error(t('communication.currentModemUnavailable'))
-          available = [data.value]
+          if (!data) throw new Error(t('communication.currentModemUnavailable'))
+          available = [data]
         } else {
-          const { data } = await api.getModems()
-          available = data.value ?? []
+          const data = await api.getModems()
+          available = data ?? []
         }
         if (cancelled) return
         modems.value = available
@@ -114,9 +114,9 @@ export const useCommunicationComposer = (
     error.value = ''
     try {
       // Refresh the chosen device, then pin its current SIM for the actual request.
-      const { data } = await api.getModem(id)
+      const data = await api.getModem(id)
       if (!isCurrent()) return false
-      const modem = data.value
+      const modem = data
       if (!modem?.sim.identifier || modem.state === 'locked')
         throw new Error(
           t(

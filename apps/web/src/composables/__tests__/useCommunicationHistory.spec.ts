@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   deleteThread: vi.fn(),
 }))
 const route = reactive({ params: { threadId: 'one' } })
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('vue-router', () => ({ useRoute: () => route }))
 vi.mock('@/apis/communication', () => ({ communicationApi: api }))
 vi.mock('@/composables/useContacts', () => ({
@@ -208,6 +209,38 @@ describe('communication split view', () => {
     list.unreadOnly.value = false
     expect(list.visibleThreads.value.map((item) => item.id)).toEqual(['one', 'read', 'marked'])
     expect(api.read).not.toHaveBeenCalled()
+  })
+
+  it('resumes large bursts without disturbing the older-page cursor', async () => {
+    api.messages.mockResolvedValueOnce({ items: [message], nextCursor: 'older' })
+    const { detail } = mountHistory()
+    await flushPromises()
+    for (let id = 22; id > 1; id--) {
+      api.messages.mockResolvedValueOnce({
+        items: [{ ...message, id }],
+        nextCursor: String(id - 1),
+      })
+    }
+    await detail.load()
+    expect(detail.error.value).toBe('')
+    expect(detail.messages.value).toEqual([message])
+    await detail.load()
+    expect(api.messages).toHaveBeenNthCalledWith(22, 'one', '2')
+    expect(detail.messages.value.map((item) => item.id)).toEqual(
+      Array.from({ length: 22 }, (_, i) => i + 1),
+    )
+    expect(detail.cursor.value).toBe('older')
+  })
+
+  it('rejects a cycling refresh without publishing partial messages', async () => {
+    const { detail } = mountHistory()
+    await flushPromises()
+    api.messages
+      .mockResolvedValueOnce({ items: [{ ...message, id: 3 }], nextCursor: 'loop' })
+      .mockResolvedValueOnce({ items: [{ ...message, id: 2 }], nextCursor: 'loop' })
+    await detail.load()
+    expect(detail.messages.value).toEqual([message])
+    expect(detail.error.value).toBe('communication.invalidHistoryResponse')
   })
 
   it('ignores a late thread response after navigation', async () => {

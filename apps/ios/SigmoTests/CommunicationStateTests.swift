@@ -124,7 +124,7 @@ final class CommunicationStateTests: XCTestCase {
             let current = CommunicationState(session: second, section: section)
             await current.load()
             await firstServer.releaseHistoryRead()
-            await pending.value
+            _ = await pending.value
             XCTAssertTrue(previous.isEmpty)
             XCTAssertTrue(current.cursor.isEmpty)
             let date = section == .messages ? current.threads.first?.latestMessage.timestamp : current.calls.first?.startedAt
@@ -143,7 +143,7 @@ final class CommunicationStateTests: XCTestCase {
         await session.logout()
         XCTAssertTrue(state.contacts.isEmpty)
         await server.releaseContacts()
-        await pending.value
+        _ = await pending.value
         XCTAssertTrue(state.contacts.isEmpty)
     }
 
@@ -186,7 +186,7 @@ final class CommunicationStateTests: XCTestCase {
 
             state.search = "no-match"
             await server.releaseHistoryRead()
-            await pending.value
+            _ = await pending.value
             XCTAssertTrue(state.isEmpty, "The old page must be rejected even before the new search starts.")
             XCTAssertTrue(state.cursor.isEmpty)
             await state.load()
@@ -207,7 +207,7 @@ final class CommunicationStateTests: XCTestCase {
             await state.load(more: true)
             await state.load(automatic: true)
             await server.releaseHistoryRead()
-            await pending.value
+            _ = await pending.value
 
             let requests = await server.historyRequests()
             XCTAssertEqual(requests.count, 2)
@@ -266,7 +266,7 @@ final class CommunicationStateTests: XCTestCase {
             await server.waitForHistoryRead()
             session.foreground = false
             await server.releaseHistoryRead()
-            await pending.value
+            _ = await pending.value
             XCTAssertFalse(state.isEmpty)
             await state.load(automatic: true)
             let backgroundRequests = await server.historyRequests()

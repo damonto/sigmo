@@ -1,4 +1,3 @@
-import { ref } from 'vue'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getCapabilities: vi.fn() }))
@@ -15,7 +14,7 @@ it('waits for the shared capability request before either pane decides support',
     await new Promise<void>((resolve) => {
       release = resolve
     })
-    return { data: ref({ features: ['wifiCalling', 'esimTransfer'] }) }
+    return { features: ['wifiCalling', 'esimTransfer'] }
   })
   const list = useCapabilities()
   const detail = useCapabilities()
@@ -42,9 +41,9 @@ it('refreshes again when authorization changes during an in-flight request', asy
       await new Promise<void>((resolve) => {
         release = resolve
       })
-      return { data: ref({ features: ['wifiCalling'] }) }
+      return { features: ['wifiCalling'] }
     })
-    .mockResolvedValueOnce({ data: ref({ features: [] }) })
+    .mockResolvedValueOnce({ features: [] })
   const capabilities = useCapabilities()
   const original = capabilities.fetchCapabilities()
   const refreshed = capabilities.fetchCapabilities(true)

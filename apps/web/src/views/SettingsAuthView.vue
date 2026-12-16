@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { FlaskConical } from 'lucide-vue-next'
+import { FlaskConical } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import SettingsAuthSection from '@/components/settings/SettingsAuthSection.vue'

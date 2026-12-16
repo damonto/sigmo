@@ -7,6 +7,16 @@ extension View {
         modifier(ForegroundTask(id: id, action: action))
     }
 
+    func foregroundTask<ID: Equatable>(id: ID, debouncingSearch search: String,
+                                       action: @escaping @MainActor () async -> Void) -> some View {
+        foregroundTask(id: id) {
+            if !search.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            await action()
+        }
+    }
+
     func foregroundTask(action: @escaping @MainActor () async -> Void) -> some View {
         foregroundTask(id: false, action: action)
     }

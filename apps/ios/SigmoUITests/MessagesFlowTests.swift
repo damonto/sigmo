@@ -191,11 +191,25 @@ final class MessagesFlowTests: XCTestCase {
         assertInactiveLineStatus(in: app, title: "SIM line inactive", detail: "Enable this line to reply.")
         capture(app, "Inactive line history")
 
-        app.buttons["message-line-picker"].tap()
-        app.buttons["message-use-current-sim"].tap()
+        let elements = app.descendants(matching: .any)
+        elements["message-line-picker"].firstMatch.tap()
+        let useCurrent = elements.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@",
+            "message-use-current-sim", "Use the current active SIM · Example Mobile"
+        )).firstMatch
+        XCTAssertTrue(useCurrent.waitForExistence(timeout: 5), app.debugDescription)
+        useCurrent.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.descendants(matching: .any)["message-inactive-line"].firstMatch.exists)
         assertConversationTitle(app, line: "Example Mobile")
+        input.tap()
+        input.typeText("Cross SIM reply")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Cross SIM reply"].waitForExistence(timeout: 8), app.debugDescription)
+        assertConversationTitle(app, line: "Home / 主线路")
+        openInactiveConversation(in: app)
+        assertConversationTitle(app, line: "Travel / 旅行")
+        XCTAssertFalse(app.staticTexts["Cross SIM reply"].exists)
     }
 
     func testMessageCopyMenuIsLocalized() {
@@ -268,7 +282,8 @@ final class MessagesFlowTests: XCTestCase {
         let inline = app.staticTexts["message-participant"].firstMatch.exists
         let labels = inline ? app.staticTexts : app.navigationBars.staticTexts
         let participant = labels[inline ? "message-participant" : "10086"].firstMatch
-        let line = labels[inline ? "message-line" : expectedLine].firstMatch
+        let picker = app.buttons["message-line-picker"].firstMatch
+        let line = picker.exists ? picker : labels[inline ? "message-line" : expectedLine].firstMatch
         XCTAssertTrue(participant.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(participant.label, "10086")
         XCTAssertTrue(line.exists, app.debugDescription)

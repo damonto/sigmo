@@ -54,9 +54,9 @@ describe('useModemInternet', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    api.getCurrentConnection.mockResolvedValue({ data: { value: connected() } })
+    api.getCurrentConnection.mockResolvedValue(connected())
     api.getPublic.mockResolvedValue({})
-    api.disconnect.mockResolvedValue({ data: { value: undefined } })
+    api.disconnect.mockResolvedValue(undefined)
   })
 
   it('refreshes the public IP when the session changes on the same interface', async () => {
@@ -64,8 +64,8 @@ describe('useModemInternet', () => {
     const scope = effectScope()
     try {
       api.getCurrentConnection
-        .mockResolvedValueOnce({ data: { value: connected({ bearer: 0, sessionId: 'before' }) } })
-        .mockResolvedValue({ data: { value: connected({ bearer: 0, sessionId: 'after' }) } })
+        .mockResolvedValueOnce(connected({ bearer: 0, sessionId: 'before' }))
+        .mockResolvedValue(connected({ bearer: 0, sessionId: 'after' }))
       api.getPublic
         .mockResolvedValueOnce({ ip: '203.0.113.1' })
         .mockResolvedValue({ ip: '203.0.113.2' })
@@ -82,8 +82,7 @@ describe('useModemInternet', () => {
   })
 
   it('loads the new SIM preferences and ignores the previous SIM response', async () => {
-    let resolvePrevious:
-      ((response: { data: { value: InternetConnectionResponse } }) => void) | undefined
+    let resolvePrevious: ((response: InternetConnectionResponse) => void) | undefined
     api.getCurrentConnection
       .mockImplementationOnce(
         () =>
@@ -91,9 +90,7 @@ describe('useModemInternet', () => {
             resolvePrevious = resolve
           }),
       )
-      .mockResolvedValue({
-        data: { value: connected({ status: 'disconnected', apn: 'new-apn', defaultRoute: false }) },
-      })
+      .mockResolvedValue(connected({ status: 'disconnected', apn: 'new-apn', defaultRoute: false }))
     const simId = ref('old-iccid')
     const internet = useModemInternet({
       modemId: computed(() => 'modem-1'),
@@ -102,7 +99,7 @@ describe('useModemInternet', () => {
 
     simId.value = 'new-iccid'
     await vi.waitFor(() => expect(internet.internetAPN.value).toBe('new-apn'))
-    resolvePrevious?.({ data: { value: connected({ apn: 'old-apn' }) } })
+    resolvePrevious?.(connected({ apn: 'old-apn' }))
     await Promise.resolve()
 
     expect(internet.internetAPN.value).toBe('new-apn')
@@ -110,8 +107,7 @@ describe('useModemInternet', () => {
   })
 
   it('optimistically saves connected preferences and applies the response', async () => {
-    let resolveUpdate:
-      ((value: { data: { value: InternetConnectionResponse } }) => void) | undefined
+    let resolveUpdate: ((value: InternetConnectionResponse) => void) | undefined
     api.updatePreferences.mockReturnValue(
       new Promise((resolve) => {
         resolveUpdate = resolve
@@ -140,16 +136,14 @@ describe('useModemInternet', () => {
       alwaysOn: true,
     })
 
-    resolveUpdate?.({
-      data: {
-        value: connected({
-          defaultRoute: false,
-          proxyEnabled: true,
-          alwaysOn: true,
-          routeMetric: 1000,
-        }),
-      },
-    })
+    resolveUpdate?.(
+      connected({
+        defaultRoute: false,
+        proxyEnabled: true,
+        alwaysOn: true,
+        routeMetric: 1000,
+      }),
+    )
     await update
 
     expect(internet.internetConnection.value?.routeMetric).toBe(1000)
@@ -179,9 +173,9 @@ describe('useModemInternet', () => {
       expect(internet.internetCustomDNS.value).toBe(entered)
 
       const confirmed = ['9.9.9.9', '2001:db8::53']
-      api.updatePreferences.mockResolvedValueOnce({
-        data: { value: connected({ customDNS: confirmed, dns: confirmed }) },
-      })
+      api.updatePreferences.mockResolvedValueOnce(
+        connected({ customDNS: confirmed, dns: confirmed }),
+      )
       await internet.handleInternetPreferencesUpdate(next)
       expect(internet.internetCustomDNS.value).toBe(confirmed.join(', '))
     } finally {
@@ -215,19 +209,15 @@ describe('useModemInternet', () => {
 
   it('discards a poll response started before saving preferences', async () => {
     vi.useFakeTimers()
-    let resolvePoll: ((value: { data: { value: InternetConnectionResponse } }) => void) | undefined
-    api.getCurrentConnection
-      .mockResolvedValueOnce({ data: { value: connected() } })
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolvePoll = resolve
-        }),
-      )
-    api.updatePreferences.mockResolvedValue({
-      data: {
-        value: connected({ defaultRoute: false, proxyEnabled: true, alwaysOn: true }),
-      },
-    })
+    let resolvePoll: ((value: InternetConnectionResponse) => void) | undefined
+    api.getCurrentConnection.mockResolvedValueOnce(connected()).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePoll = resolve
+      }),
+    )
+    api.updatePreferences.mockResolvedValue(
+      connected({ defaultRoute: false, proxyEnabled: true, alwaysOn: true }),
+    )
     const internet = useModemInternet({ modemId: computed(() => 'modem-1') })
     await vi.advanceTimersByTimeAsync(0)
     await Promise.resolve()
@@ -240,7 +230,7 @@ describe('useModemInternet', () => {
       proxyEnabled: true,
       alwaysOn: true,
     })
-    resolvePoll?.({ data: { value: connected() } })
+    resolvePoll?.(connected())
     await Promise.resolve()
 
     expect(internet.internetDefaultRoute.value).toBe(false)
@@ -251,12 +241,8 @@ describe('useModemInternet', () => {
   it('does not roll back preferences onto a newly selected modem', async () => {
     let rejectUpdate: ((reason?: unknown) => void) | undefined
     api.getCurrentConnection
-      .mockResolvedValueOnce({ data: { value: connected() } })
-      .mockResolvedValueOnce({
-        data: {
-          value: connected({ defaultRoute: false, proxyEnabled: true, alwaysOn: true }),
-        },
-      })
+      .mockResolvedValueOnce(connected())
+      .mockResolvedValueOnce(connected({ defaultRoute: false, proxyEnabled: true, alwaysOn: true }))
     api.updatePreferences.mockReturnValueOnce(
       new Promise((_, reject) => {
         rejectUpdate = reject

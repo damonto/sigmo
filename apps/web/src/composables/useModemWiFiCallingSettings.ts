@@ -77,6 +77,7 @@ export const useModemWiFiCallingSettings = ({
   const startPolling = () => {
     if (pollTimer.value !== undefined) return
     pollTimer.value = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
       const targetId = modemId.value
       if (!targetId || !enabled.value || isWiFiCallingSettingsUpdating.value) return
       void fetchSettings(targetId, { silent: true })
@@ -124,7 +125,7 @@ export const useModemWiFiCallingSettings = ({
 
     const result = modemApi
       .getWiFiCallingSettings(id, { quiet: options?.silent })
-      .then(({ data }) => {
+      .then((data) => {
         if (
           settingsRead?.result !== result ||
           epoch !== settingsRequestEpoch ||
@@ -133,7 +134,7 @@ export const useModemWiFiCallingSettings = ({
         ) {
           return false
         }
-        const payload: WiFiCallingSettingsResponse | undefined = data.value
+        const payload: WiFiCallingSettingsResponse | undefined = data
         if (!payload) return false
         if (applySettings) {
           confirmedSettings.value = {
@@ -275,8 +276,8 @@ export const useModemWiFiCallingSettings = ({
     if (isWiFiCallingWebsheetStarting.value) return
     isWiFiCallingWebsheetStarting.value = true
     try {
-      const { data } = await modemApi.startWiFiCallingWebsheet(targetId)
-      settingsWiFiCallingWebsheet.value = data.value ?? null
+      const data = await modemApi.startWiFiCallingWebsheet(targetId)
+      settingsWiFiCallingWebsheet.value = data ?? null
     } finally {
       isWiFiCallingWebsheetStarting.value = false
     }
@@ -288,8 +289,8 @@ export const useModemWiFiCallingSettings = ({
     if (isWiFiCallingEmergencyAddressWebsheetStarting.value) return
     isWiFiCallingEmergencyAddressWebsheetStarting.value = true
     try {
-      const { data } = await modemApi.startWiFiCallingEmergencyAddressWebsheet(targetId)
-      settingsWiFiCallingEmergencyAddressWebsheet.value = data.value ?? null
+      const data = await modemApi.startWiFiCallingEmergencyAddressWebsheet(targetId)
+      settingsWiFiCallingEmergencyAddressWebsheet.value = data ?? null
     } finally {
       isWiFiCallingEmergencyAddressWebsheetStarting.value = false
     }

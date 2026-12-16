@@ -1,15 +1,17 @@
 import { computed, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useNotificationApi } from '@/apis/notification'
 import type { NotificationGroupResponse } from '@/types/notification'
 
 export type NotificationItem = {
-  key: string
-  seId: string
+  readonly modemId: string
+  readonly key: string
+  readonly seId: string
   seLabel: string
   seEid?: string
-  sequenceNumber: string
+  readonly sequenceNumber: string
   iccid: string
   smdp: string
   operationLabel: string
@@ -31,7 +33,8 @@ export const useModemNotifications = (modemId: ComputedRef<string>) => {
       group.notifications.map((notification) => {
         const operation = notification.operation.trim()
         return {
-          key: `${notification.seId || group.id}:${notification.sequenceNumber}`,
+          modemId: modemId.value,
+          key: `${modemId.value}:${notification.seId || group.id}:${notification.sequenceNumber}`,
           seId: notification.seId || group.id,
           seLabel: notification.seLabel || group.label,
           seEid: notification.seEid || group.eid,
@@ -46,42 +49,54 @@ export const useModemNotifications = (modemId: ComputedRef<string>) => {
     ),
   )
 
-  const fetchNotifications = async (id?: string) => {
-    const targetId = id ?? modemId.value
-    if (!targetId || targetId === 'unknown') return
-    if (isLoading.value) return
+  let visit: AbortController | undefined
+  let readId = 0
+  const fetchNotifications = async () => {
+    const signal = visit?.signal
+    if (!signal || signal.aborted) return
+    const current = ++readId
     isLoading.value = true
     try {
-      const { data } = await notificationApi.getNotifications(targetId)
-      notificationGroups.value = data.value?.ses ?? []
+      const data = await notificationApi.getNotifications(modemId.value, signal)
+      if (!signal.aborted && current === readId) notificationGroups.value = data?.ses ?? []
+    } catch {
+      // Keep the last successful list for this visit when a refresh fails.
     } finally {
-      isLoading.value = false
+      if (!signal.aborted && current === readId) isLoading.value = false
     }
   }
-
-  const resendNotification = async (seId: string, sequence: string) => {
-    const targetId = modemId.value
-    if (!targetId || targetId === 'unknown') return
-    if (!sequence.trim()) return
-    await notificationApi.resendNotification(targetId, seId, sequence)
-  }
-
-  const deleteNotification = async (seId: string, sequence: string) => {
-    const targetId = modemId.value
-    if (!targetId || targetId === 'unknown') return
-    if (!sequence.trim()) return
-    await notificationApi.deleteNotification(targetId, seId, sequence)
-    await fetchNotifications(targetId)
-  }
-
   watch(
-    modemId,
-    async (id) => {
+    [modemId, sessionRevision],
+    ([id], _, cleanup) => {
+      notificationGroups.value = []
+      isLoading.value = false
       if (!id || id === 'unknown') return
-      await fetchNotifications(id)
+      const controller = new AbortController()
+      visit = controller
+      cleanup(() => controller.abort())
+      void fetchNotifications()
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
+
+  const perform = async (item: NotificationItem, action: 'resend' | 'delete') => {
+    const signal = visit?.signal
+    if (
+      !signal ||
+      signal.aborted ||
+      isLoading.value ||
+      item.modemId !== modemId.value ||
+      !item.sequenceNumber.trim() ||
+      !items.value.includes(item)
+    )
+      return false
+    const send =
+      action === 'resend' ? notificationApi.resendNotification : notificationApi.deleteNotification
+    await send(item.modemId, item.seId, item.sequenceNumber)
+    if (signal.aborted) return false
+    if (action === 'delete') await fetchNotifications()
+    return !signal.aborted
+  }
 
   return {
     notificationGroups,
@@ -89,7 +104,7 @@ export const useModemNotifications = (modemId: ComputedRef<string>) => {
     count,
     isLoading,
     fetchNotifications,
-    resendNotification,
-    deleteNotification,
+    resendNotification: (item: NotificationItem) => perform(item, 'resend'),
+    deleteNotification: (item: NotificationItem) => perform(item, 'delete'),
   }
 }

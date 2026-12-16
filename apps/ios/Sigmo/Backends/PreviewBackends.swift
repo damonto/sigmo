@@ -115,7 +115,7 @@ enum PreviewBackends {
                 store.reloadConfiguration()
                 if scenario != "empty" {
                     store.saveBackend(id: homeID, name: "Home", address: "https://home.sigmo.test")
-                    if ["communication-multiple", "calls-multiple"].contains(scenario) {
+                    if ["dashboard-pair", "communication-multiple", "calls-multiple"].contains(scenario) {
                         store.saveBackend(id: studioID, name: "Studio", address: "https://studio.sigmo.test")
                     } else if communicationUnavailable {
                         store.saveBackend(id: offlineID, name: "Offline", address: "https://offline.sigmo.test")

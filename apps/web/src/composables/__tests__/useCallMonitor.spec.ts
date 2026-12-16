@@ -45,7 +45,7 @@ const call: CallRecord = {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   updating.value = false
-  api.getModems.mockReset().mockResolvedValue({ data: { value: [{ id: 'a' }, { id: 'b' }] } })
+  api.getModems.mockReset().mockResolvedValue([{ id: 'a' }, { id: 'b' }])
   Socket.instances = []
   vi.stubGlobal('WebSocket', Socket)
 })
@@ -98,6 +98,11 @@ describe('backend-wide call observation', () => {
     busy.value = false
     await flushPromises()
     expect(receive).toHaveBeenCalledWith('b', call)
+    busy.value = true
+    await flushPromises()
+    busy.value = false
+    await flushPromises()
+    expect(receive).toHaveBeenCalledTimes(1)
     wrapper.unmount()
     expect(Socket.instances.every((item) => item.closed)).toBe(true)
   })

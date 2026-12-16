@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useModemPhoneCountry } from '@/composables/useModemPhoneCountry'
@@ -57,7 +57,7 @@ describe('useModemResource', () => {
   })
 
   it('shares one modem request for the same modem id', async () => {
-    api.getModem.mockResolvedValueOnce({ data: ref(modem('shared-modem', 'US')) })
+    api.getModem.mockResolvedValueOnce(modem('shared-modem', 'US'))
     let first!: ReturnType<typeof useModemResource>
     let second!: ReturnType<typeof useModemPhoneCountry>
 
@@ -79,8 +79,8 @@ describe('useModemResource', () => {
 
   it('refreshes the cached modem resource on demand', async () => {
     api.getModem
-      .mockResolvedValueOnce({ data: ref(modem('refresh-modem', 'US')) })
-      .mockResolvedValueOnce({ data: ref(modem('refresh-modem', 'CN')) })
+      .mockResolvedValueOnce(modem('refresh-modem', 'US'))
+      .mockResolvedValueOnce(modem('refresh-modem', 'CN'))
     let resource!: ReturnType<typeof useModemResource>
     let country!: ReturnType<typeof useModemPhoneCountry>
 
@@ -104,14 +104,44 @@ describe('useModemResource', () => {
     expect(country.phoneCountry.value).toBe('CN')
   })
 
+  it('preserves a saved reminder when a stale modem read completes', async () => {
+    const initial = modem('reminder-modem')
+    const reminder = { nextAt: '2099-10-01T00:00:00Z', content: 'Renew' }
+    const latest = { ...initial, name: 'Updated', sim: { ...initial.sim, reminder } }
+    api.getModem
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(latest)
+    let resource: ReturnType<typeof useModemResource> | undefined
+    mount({
+      template: '<div />',
+      setup() {
+        resource = useModemResource(computed(() => initial.id))
+      },
+    })
+    if (!resource) throw new Error('Missing modem resource')
+    await flushPromises()
+    const refreshing = resource.refresh()
+    resource.setPhysicalReminder('sim-1', reminder)
+    expect(resource.modem.value?.sim.reminder).toEqual(reminder)
+    expect(initial.sim.reminder).toBeUndefined()
+    await refreshing
+    expect(resource.modem.value).toEqual(latest)
+    resource.setPhysicalReminder('different-sim')
+    expect(resource.modem.value?.sim.reminder).toEqual(reminder)
+    resource.setPhysicalReminder('sim-1')
+    expect(resource.modem.value?.sim.reminder).toBeUndefined()
+    expect(api.getModem).toHaveBeenCalledTimes(3)
+  })
+
   it('continues polling after the fast retries while SIM classification is pending', async () => {
     vi.useFakeTimers()
     api.getModem
-      .mockResolvedValueOnce({ data: ref(modem('slow-pending-modem', 'US', 'unknown')) })
-      .mockResolvedValueOnce({ data: ref(modem('slow-pending-modem', 'US', 'unknown')) })
-      .mockResolvedValueOnce({ data: ref(modem('slow-pending-modem', 'US', 'unknown')) })
-      .mockResolvedValueOnce({ data: ref(modem('slow-pending-modem', 'US', 'unknown')) })
-      .mockResolvedValueOnce({ data: ref(modem('slow-pending-modem', 'US', 'euicc')) })
+      .mockResolvedValueOnce(modem('slow-pending-modem', 'US', 'unknown'))
+      .mockResolvedValueOnce(modem('slow-pending-modem', 'US', 'unknown'))
+      .mockResolvedValueOnce(modem('slow-pending-modem', 'US', 'unknown'))
+      .mockResolvedValueOnce(modem('slow-pending-modem', 'US', 'unknown'))
+      .mockResolvedValueOnce(modem('slow-pending-modem', 'US', 'euicc'))
     let resource!: ReturnType<typeof useModemResource>
 
     mount({
@@ -133,9 +163,7 @@ describe('useModemResource', () => {
 
   it('stops polling when the last resource consumer is unmounted', async () => {
     vi.useFakeTimers()
-    api.getModem.mockResolvedValue({
-      data: ref(modem('disposed-pending-modem', 'US', 'unknown')),
-    })
+    api.getModem.mockResolvedValue(modem('disposed-pending-modem', 'US', 'unknown'))
 
     const wrapper = mount({
       template: '<div />',

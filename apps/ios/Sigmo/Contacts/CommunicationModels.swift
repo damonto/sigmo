@@ -35,7 +35,8 @@ struct CommunicationLine: Codable, Hashable, Identifiable, Sendable {
 struct CommunicationMessage: Decodable, Identifiable, Hashable, Sendable {
     let id: Int64
     let conversationId, profileId, historyProfileId, modemId: String
-    let sender, recipient, text, timestamp, status, lineLabel, lineNumber: String
+    let sender, recipient, text, status, lineLabel, lineNumber: String
+    @BackendTimestamp var timestamp: String
     let incoming: Bool
     var read: Bool
     var participant: String { incoming ? sender : recipient }

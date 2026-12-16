@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 
 import ModemSettingsHeader from '@/components/modem/settings/ModemSettingsHeader.vue'
 import ModemSettingsShell from '@/components/modem/settings/ModemSettingsShell.vue'
+import { useNavigationGuard } from '@/composables/useNavigationGuard'
 import { useFeedbackBanner } from '@/composables/useFeedbackBanner'
 import { useModemInternet } from '@/composables/useModemInternet'
 import { useModems } from '@/composables/useModems'
@@ -20,6 +21,7 @@ const { getModemById } = useModems()
 const { showFeedback, showError } = useFeedbackBanner()
 
 const {
+  isDirty,
   internetConnection,
   internetPublicInfo,
   internetAPN,
@@ -49,6 +51,13 @@ const {
 const { result, running, failure, readFailed, canRun, run } = useModemSpeedTest(
   modemId,
   isInternetConnected,
+)
+useNavigationGuard(
+  () =>
+    isInternetConnecting.value ||
+    isInternetDisconnecting.value ||
+    isInternetPreferencesUpdating.value,
+  () => isDirty.value,
 )
 </script>
 

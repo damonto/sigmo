@@ -53,7 +53,7 @@ const mountDialog = () =>
 describe('CarrierWebsheetDialog', () => {
   beforeEach(() => {
     fetchJson.mockReset()
-    fetchJson.mockResolvedValue({ data: { value: undefined } })
+    fetchJson.mockResolvedValue(undefined)
     localStorage.clear()
   })
 

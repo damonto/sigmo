@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRight, CardSim, Phone } from 'lucide-vue-next'
+import { ArrowRight, CardSim, Phone } from '@lucide/vue'
+import { useMessageScroll } from '@/composables/useMessageScroll'
 import { useI18n } from 'vue-i18n'
 
 import {
@@ -107,33 +108,14 @@ const callParticipant = () => {
 const deleteOpen = ref(false)
 const messagesContainerRef = useTemplateRef<HTMLElement>('messagesContainerRef')
 useMessageVisibility(messagesContainerRef, items, markDisplayed)
-const atBottom = ref(true)
-const updateScrollPosition = () => {
-  const element = messagesContainerRef.value
-  if (element) atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 80
-}
-
-const loadOlder = async () => {
-  const target = route.fullPath
-  const element = messagesContainerRef.value
-  const previousHeight = element?.scrollHeight ?? 0
-  const previousTop = element?.scrollTop ?? 0
-  await fetchThreadMessages(true)
-  await nextTick()
-  if (element && element === messagesContainerRef.value && route.fullPath === target) {
-    element.scrollTop = previousTop + element.scrollHeight - previousHeight
-  }
-}
+const { hasNewMessages, updateScrollPosition, scrollToBottom, loadOlder } = useMessageScroll(
+  messagesContainerRef,
+  () => items.value[items.value.length - 1]?.key,
+  () => route.fullPath,
+  () => fetchThreadMessages(true),
+)
 
 const canDelete = computed(() => !isNewConversation.value && participant.value.trim().length > 0)
-
-const scrollToBottom = () => {
-  nextTick(() => {
-    if (messagesContainerRef.value) {
-      messagesContainerRef.value.scrollTop = messagesContainerRef.value.scrollHeight
-    }
-  })
-}
 
 const handleBack = () => {
   router.back()
@@ -148,16 +130,6 @@ const confirmDelete = async () => {
   await deleteThread()
   deleteOpen.value = false
 }
-
-watch(
-  () => items.value[items.value.length - 1]?.key,
-  (_value, previous) => {
-    if (items.value.length > 0 && (!previous || atBottom.value)) {
-      scrollToBottom()
-    }
-  },
-  { flush: 'post' },
-)
 </script>
 
 <template>
@@ -222,6 +194,14 @@ watch(
         />
       </div>
 
+      <Button
+        v-if="hasNewMessages"
+        size="sm"
+        class="shrink-0 self-center"
+        @click="scrollToBottom"
+      >
+        {{ t('communication.jumpToLatest') }}
+      </Button>
       <div
         v-if="!canSend"
         class="mx-2 my-1 flex shrink-0 flex-col gap-2 rounded-lg border border-primary/15 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 lg:mx-0"

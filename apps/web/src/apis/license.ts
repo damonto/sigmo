@@ -1,6 +1,7 @@
+import { requestHeaders } from '@/lib/requestHeaders'
 import type { LicensePairing, LicenseStatus } from '@/types/license'
 import { createApiError } from '@/lib/errorHandler'
-import { API_ACCEPT, fetchWithBoundedErrors } from '@/lib/apiProblem'
+import { fetchWithBoundedErrors } from '@/lib/apiProblem'
 
 const rawBaseURL = import.meta.env.VITE_API_BASE_URL
 const baseURL = rawBaseURL?.trim() ? rawBaseURL.replace(/\/+$/, '') : '/api/v1'
@@ -88,13 +89,13 @@ export const useLicenseApi = () => ({
   async status(): Promise<Response> {
     return fetchWithBoundedErrors(`${baseURL}/license`, {
       cache: 'no-store',
-      headers: { Accept: API_ACCEPT },
+      headers: requestHeaders(),
     })
   },
   async createPairing(): Promise<LicensePairing> {
     const response = await fetchWithBoundedErrors(`${baseURL}/license/pairings`, {
       method: 'POST',
-      headers: { Accept: API_ACCEPT },
+      headers: requestHeaders(),
     })
     if (!response.ok) throw await responseError(response)
     return decodePairing(response)
@@ -104,7 +105,7 @@ export const useLicenseApi = () => ({
       `${baseURL}/license/pairings/${encodeURIComponent(id)}`,
       {
         cache: 'no-store',
-        headers: { Accept: API_ACCEPT },
+        headers: requestHeaders(),
       },
     )
     if (!response.ok) throw await responseError(response)

@@ -1,6 +1,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useModemApi } from '@/apis/modem'
 import type { Modem, SlotInfo } from '@/types/modem'
 
@@ -29,12 +30,25 @@ export const useSimSlotSwitch = ({ modemId, modem, refreshModem, onSuccess }: Op
     return `SIM ${slot}`
   }
 
+  let visit = 0
+  watch(
+    [modemId, sessionRevision],
+    (_, __, cleanup) =>
+      cleanup(() => {
+        visit++
+      }),
+    { immediate: true, flush: 'sync' },
+  )
+
   const handleSimSwitch = async (slot: SlotInfo) => {
     if (!modemId.value || modemId.value === 'unknown') {
       throw new Error('Modem ID is unavailable')
     }
+    const current = visit
     await modemApi.switchSimSlot(modemId.value, slot.slot)
+    if (current !== visit) return
     await refreshModem()
+    if (current !== visit) return
     onSuccess?.(t('modemDetail.sim.switchSuccess', { sim: getSimLabel(slot.slot) }))
   }
 

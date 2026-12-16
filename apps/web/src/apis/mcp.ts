@@ -1,4 +1,4 @@
-import { fetchJson, useFetch } from '@/lib/fetch'
+import { fetchBlob, fetchJson } from '@/lib/fetch'
 
 import type {
   CreateMCPAPIKey,
@@ -31,15 +31,7 @@ export const useMCPApi = () => {
   const getAuditEvents = () =>
     fetchJson<MCPAuditEventsResponse>('settings/mcp/audit-events?limit=50')
 
-  const downloadSkill = async () => {
-    const request = useFetch<Blob>(
-      'settings/mcp/skills/sigmo-control',
-      { method: 'GET' },
-      { immediate: false },
-    ).blob()
-    await request.execute(true)
-    return request.data.value
-  }
+  const downloadSkill = () => fetchBlob('settings/mcp/skills/sigmo-control')
 
   return {
     createAPIKey,

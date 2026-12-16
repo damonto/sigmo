@@ -1,15 +1,9 @@
-import { shallowRef, type Ref } from 'vue'
-
-import { invalidateSession } from '@/lib/authSession'
+import { requestHeaders } from '@/lib/requestHeaders'
+import { sessionRevision } from '@/lib/authSession'
 import { resolveAPIURL, resolveAPIWebSocketURL } from '@/lib/apiUrl'
-import { handleError } from '@/lib/errorHandler'
+import { handleError, handleResponseError } from '@/lib/errorHandler'
 import { callClientId } from '@/lib/callClient'
-import {
-  API_ACCEPT,
-  createApiError,
-  fetchWithBoundedErrors,
-  isLocalAuthenticationError,
-} from '@/lib/apiProblem'
+import { fetchWithBoundedErrors } from '@/lib/apiProblem'
 
 import type {
   CallRecord,
@@ -18,15 +12,6 @@ import type {
   UpdateCallRequest,
   WebRTCICEServersPayload,
 } from '@/types/call'
-
-type CallApiResult<T> = {
-  data: Ref<T | undefined>
-}
-
-const buildCallApiError = (response: Response, data: unknown) => {
-  const apiError = createApiError(response, data)
-  return Object.assign(new Error(apiError.message), apiError)
-}
 
 const buildCallHttpUrl = (id: string, path: string, query?: string) => {
   const apiUrl = new URL(resolveAPIURL(`modems/${id}/calls${path}`))
@@ -55,24 +40,20 @@ const requestCallApi = async <T>(
   path: string,
   init: RequestInit = {},
   query?: string,
-): Promise<CallApiResult<T>> => {
+): Promise<T | undefined> => {
   return requestApi<T>(buildCallHttpUrl(id, path, query), init)
 }
 
 const requestCallMediaApi = async <T>(
   path: string,
   init: RequestInit = {},
-): Promise<CallApiResult<T>> => {
+): Promise<T | undefined> => {
   return requestApi<T>(buildCallMediaHttpUrl(path), init)
 }
 
-const requestApi = async <T>(url: string, init: RequestInit = {}): Promise<CallApiResult<T>> => {
-  const headers = new Headers(init.headers)
-  headers.set('Accept', API_ACCEPT)
-  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json')
-  }
-
+const requestApi = async <T>(url: string, init: RequestInit = {}): Promise<T | undefined> => {
+  const revision = sessionRevision()
+  const headers = requestHeaders(init)
   let response: Response
   let data: unknown
   try {
@@ -89,21 +70,13 @@ const requestApi = async <T>(url: string, init: RequestInit = {}): Promise<CallA
         : undefined
       : await response.text()
   } catch (err) {
-    handleError(err, 'Network error occurred')
+    if (revision === sessionRevision()) handleError(err, 'Network error occurred')
     throw err instanceof Error ? err : new Error('Request failed')
   }
 
-  if (!response.ok) {
-    const error = buildCallApiError(response, data)
-    if (isLocalAuthenticationError(error)) {
-      invalidateSession()
-    }
-    throw error
-  }
+  if (!response.ok) throw handleResponseError(response, data, { revision, quiet: true })
 
-  const dataRef = shallowRef<T>()
-  dataRef.value = data as T
-  return { data: dataRef }
+  return data as T | undefined
 }
 
 export const useCallApi = () => {

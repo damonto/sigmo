@@ -1,105 +1,71 @@
+import { detectLocale } from '@/i18n/locale'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 
-import { createApiError, isLocalAuthenticationError, type ApiError } from './apiProblem'
-import { invalidateSession } from './authSession'
+import { createApiError, isLocalAuthenticationError } from './apiProblem'
+import { expireSession, sessionRevision } from './authSession'
 import { notifyError } from './notify'
 
 export { createApiError } from './apiProblem'
 export type { ApiError } from './apiProblem'
 
 const titleFromStatus = (status?: number) => {
+  const titles = detectLocale() === 'zh' ? zh.http : en.http
   switch (status) {
     case 400:
     case 422:
-      return 'Invalid Request'
+      return titles.invalid
     case 401:
-      return 'Unauthorized'
+      return titles.unauthorized
     case 404:
-      return 'Not Found'
+      return titles.missing
     case 408:
-      return 'Request Timeout'
+      return titles.timeout
     case 409:
-      return 'Conflict'
+      return titles.conflict
     case 429:
-      return 'Too Many Requests'
+      return titles.rate
     default:
       if (typeof status === 'number' && status >= 500) {
-        return 'Server Error'
+        return titles.server
       }
-      return 'Error'
+      return titles.error
   }
 }
 
 export const localizeErrorMessage = (error: unknown, defaultMessage = 'An error occurred') => {
   if (error && typeof error === 'object') {
-    const apiError = error as Partial<ApiError>
-    if (typeof apiError.error_code === 'string') {
-      const languages = typeof navigator === 'undefined' ? [] : navigator.languages
-      const language = languages.find((candidate) => {
-        const normalized = candidate.toLowerCase()
-        return normalized.startsWith('en') || normalized.startsWith('zh')
-      })
-      const messages: Record<string, string> = language?.toLowerCase().startsWith('zh')
-        ? zh.errors
-        : en.errors
-      const translated = messages[apiError.error_code]
+    if ('error_code' in error && typeof error.error_code === 'string') {
+      const messages: Record<string, string> = detectLocale() === 'zh' ? zh.errors : en.errors
+      const translated = messages[error.error_code]
       if (translated) return translated
     }
-    if (typeof apiError.message === 'string') return apiError.message
+    if ('message' in error && typeof error.message === 'string') return error.message
   }
   return defaultMessage
 }
 
-const resolveErrorInfo = (error: unknown, defaultMessage: string) => {
-  let message = defaultMessage
-  let title = 'Error'
-  let requestId = ''
-
-  if (error && typeof error === 'object') {
-    const apiError = error as Partial<ApiError>
-    message = localizeErrorMessage(error, defaultMessage)
-    if (typeof apiError.request_id === 'string') {
-      requestId = apiError.request_id
-    }
-    if (typeof apiError.status === 'number') {
-      title = titleFromStatus(apiError.status)
-    }
-  }
-
-  return { message, title, requestId }
-}
-
-/**
- * Error handler for API errors
- * Shows error messages to users
- */
+/** Shows localized feedback without logging response bodies or form values. */
 export const handleError = (error: unknown, defaultMessage = 'An error occurred') => {
-  const { message, title, requestId } = resolveErrorInfo(error, defaultMessage)
-
-  notifyError(title, message)
-
-  // Log to console for debugging
-  console.error('[Error]', requestId ? { requestId, error } : error)
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+  const title = titleFromStatus(typeof status === 'number' ? status : undefined)
+  notifyError(title, localizeErrorMessage(error, defaultMessage))
 }
 
-/**
- * Handle API response errors
- */
-export const handleResponseError = (response: Response, data?: unknown) => {
-  const apiError = createApiError(response, data)
-
-  if (isLocalAuthenticationError(apiError)) {
-    invalidateSession()
+/** Stale requests still reject, but cannot expire or notify a later session. */
+export function handleResponseError(
+  response: Response,
+  data: unknown,
+  { revision, quiet }: { revision: number; quiet: boolean },
+) {
+  const problem = createApiError(response, data)
+  if (revision === sessionRevision()) {
+    if (isLocalAuthenticationError(problem)) expireSession()
+    // Removable cards may advertise eUICC support without exposing an ISD-R application.
+    if (!quiet && problem.error_code !== 'euicc_not_supported') {
+      handleError(problem)
+      console.error('[API]', problem.status, problem.error_code, problem.request_id)
+    }
   }
-
-  // A removable card can advertise eUICC capability in its ATR while not
-  // exposing an ISD-R application. Callers still receive the typed error and
-  // can render an empty eSIM state without showing a global failure toast.
-  if (apiError.error_code !== 'euicc_not_supported') {
-    handleError(apiError)
-  }
-  console.error('[API Error]', response.status, apiError)
-
-  return Object.assign(new Error(apiError.message), apiError)
+  return Object.assign(new Error(problem.message), problem)
 }

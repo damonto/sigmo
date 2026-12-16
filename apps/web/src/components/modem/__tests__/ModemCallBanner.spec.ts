@@ -114,7 +114,7 @@ const mountBanner = (session: ModemCallSession) =>
     },
   })
 
-vi.mock('lucide-vue-next', () => ({
+vi.mock('@lucide/vue', () => ({
   Circle: { template: '<span />' },
   Square: { template: '<span />' },
   Download: { template: '<span />' },

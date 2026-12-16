@@ -6,7 +6,7 @@
 - **Styling**: Tailwind CSS (preferred) + Sass (supplementary) + CSS Variables.
 - **Runtime/Package Manager**: Bun (for builds and dependency management; never use Bun-specific server APIs in browser runtime code).
 - **Quality**: ESLint + Prettier Standard.
-- **API**: useFetch
+- **API**: Keep VueUse inside the HTTP adapter. Return plain values from endpoint clients.
 - **UI component library**: shadcn-vue
 
 **Audience**: Beginner and intermediate Vue.js developers, or peers modernizing existing applications.
@@ -165,6 +165,11 @@ When using Shadcn Vue, call **shadcn** to look up and add the relevant component
 ---
 
 ## 6. Testing and quality assurance
+
+- Use `bun run check:lint` for read-only linting. Run `bun run test:unit --run` and `bun run type-check` after Web changes.
+- Run `bun run build --mode prod` before `bun run test:e2e`. Keep browser tests in `e2e/` with mocked HTTP and WebSocket traffic. See [README.md](README.md) for setup and state ownership.
+- Exercise device switches and session changes during pending reads and writes. Preserve shared read deduplication and verify post-write invalidation separately.
+
 
 ### 6.1 Tools: Vitest + Vue Test Utils
 

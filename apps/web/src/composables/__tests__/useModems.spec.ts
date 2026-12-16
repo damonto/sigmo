@@ -1,5 +1,4 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { refreshModemList, useModems } from '@/composables/useModems'
@@ -73,9 +72,9 @@ describe('useModems', () => {
     api.getModems
       .mockImplementationOnce(async () => {
         await blocked
-        return { data: ref([beforeSwitch]) }
+        return [beforeSwitch]
       })
-      .mockResolvedValueOnce({ data: ref([afterSwitch]) })
+      .mockResolvedValueOnce([afterSwitch])
 
     const state = useModems()
     const firstRequest = state.fetchModems()
@@ -93,11 +92,11 @@ describe('useModems', () => {
   it('continues polling after the fast retries while SIM classification is pending', async () => {
     vi.useFakeTimers()
     api.getModems
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
-      .mockResolvedValueOnce({ data: ref([modem('euicc')]) })
+      .mockResolvedValueOnce([modem('unknown')])
+      .mockResolvedValueOnce([modem('unknown')])
+      .mockResolvedValueOnce([modem('unknown')])
+      .mockResolvedValueOnce([modem('unknown')])
+      .mockResolvedValueOnce([modem('euicc')])
     let state!: ReturnType<typeof useModems>
 
     mount({
@@ -120,7 +119,7 @@ describe('useModems', () => {
 
   it('stops polling when the last list consumer is unmounted', async () => {
     vi.useFakeTimers()
-    api.getModems.mockResolvedValue({ data: ref([modem('unknown')]) })
+    api.getModems.mockResolvedValue([modem('unknown')])
     let state!: ReturnType<typeof useModems>
 
     const wrapper = mount({
@@ -139,9 +138,7 @@ describe('useModems', () => {
 
   it('pauses SIM classification retries during updates and resumes afterward', async () => {
     vi.useFakeTimers()
-    api.getModems
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
-      .mockResolvedValueOnce({ data: ref([modem('euicc')]) })
+    api.getModems.mockResolvedValueOnce([modem('unknown')]).mockResolvedValueOnce([modem('euicc')])
     let state!: ReturnType<typeof useModems>
     mount({
       template: '<div />',
@@ -166,9 +163,9 @@ describe('useModems', () => {
   it('continues SIM classification retries after a request fails', async () => {
     vi.useFakeTimers()
     api.getModems
-      .mockResolvedValueOnce({ data: ref([modem('unknown')]) })
+      .mockResolvedValueOnce([modem('unknown')])
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockResolvedValueOnce({ data: ref([modem('euicc')]) })
+      .mockResolvedValueOnce([modem('euicc')])
     let state!: ReturnType<typeof useModems>
     mount({
       template: '<div />',

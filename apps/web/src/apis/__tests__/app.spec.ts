@@ -17,12 +17,12 @@ describe('useAppApi', () => {
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    const { data } = await useAppApi().getAppInfo()
+    const data = await useAppApi().getAppInfo()
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/v1/app'),
       expect.any(Object),
     )
-    expect(data.value).toEqual({ version: 'v1.2.3' })
+    expect(data).toEqual({ version: 'v1.2.3' })
   })
 })

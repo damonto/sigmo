@@ -1,15 +1,14 @@
-import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { communicationApi } from '@/apis/communication'
 import { invalidateSession } from '@/lib/authSession'
 
 const fetchJson = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/fetch', () => ({ fetchJson, useFetch: vi.fn() }))
+vi.mock('@/lib/fetch', () => ({ fetchJson, fetchBlob: vi.fn() }))
 
 beforeEach(() => {
   invalidateSession()
   fetchJson.mockReset()
-  fetchJson.mockResolvedValue({ data: ref({ items: [] }) })
+  fetchJson.mockResolvedValue({ items: [] })
 })
 
 describe('communication directory requests', () => {

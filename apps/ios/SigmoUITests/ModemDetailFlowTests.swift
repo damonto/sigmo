@@ -388,11 +388,37 @@ final class ModemDetailFlowTests: XCTestCase {
         let traffic = app.descendants(matching: .any)["internetTrafficCard"].firstMatch
         XCTAssertTrue(traffic.waitForExistence(timeout: 5))
         XCTAssertTrue(network.exists)
+        let red = try redSampler(in: app)
+        for card in [network, traffic] {
+            let bounds = card.frame
+            // Sample either side of the list row's outer edge, outside the glass itself.
+            let nearEdge = try red(CGPoint(x: bounds.minX - 3, y: bounds.midY))
+            let gutter = try red(CGPoint(x: bounds.minX - 11, y: bounds.midY))
+            XCTAssertEqual(nearEdge, gutter, accuracy: 4, card.identifier)
+        }
+    }
+
+    func testPhysicalSIMSeparatesSettingsFromBackground() throws {
+        for dark in [false, true] {
+            let app = launch("detail-physical", dark: dark)
+            let row = app.buttons["profileInternet"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            let bounds = row.frame
+            let red = try redSampler(in: app)
+            // Sample the space between the two labels and the outside list gutter.
+            let surface = try red(CGPoint(x: bounds.midX, y: bounds.midY))
+            let gutter = try red(CGPoint(x: app.frame.minX + 4, y: bounds.midY))
+            XCTAssertGreaterThan(surface, gutter, "Expected distinct grouped surfaces in dark mode: \(dark)")
+            app.terminate()
+        }
+    }
+
+    private func redSampler(in app: XCUIApplication) throws -> (CGPoint) throws -> Int {
         let image = try XCTUnwrap(app.screenshot().image.cgImage)
         let frame = app.frame
         let scale = CGFloat(image.width) / frame.width
 
-        func red(at point: CGPoint) throws -> Int {
+        return { point in
             let x = ((point.x - frame.minX) * scale).rounded(.down)
             let y = ((point.y - frame.minY) * scale).rounded(.down)
             let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
@@ -406,14 +432,6 @@ final class ModemDetailFlowTests: XCTestCase {
                 context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
             }
             return Int(pixel[0])
-        }
-
-        for card in [network, traffic] {
-            let bounds = card.frame
-            // Sample either side of the list row's outer edge, outside the glass itself.
-            let nearEdge = try red(at: CGPoint(x: bounds.minX - 3, y: bounds.midY))
-            let gutter = try red(at: CGPoint(x: bounds.minX - 11, y: bounds.midY))
-            XCTAssertEqual(nearEdge, gutter, accuracy: 4, card.identifier)
         }
     }
 
@@ -752,7 +770,8 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(install.waitForExistence(timeout: 5))
         screenshot(app, name: "Compact eSIM overview")
         XCTAssertEqual(install.label, "Add eSIM")
-        XCTAssertGreaterThanOrEqual(install.frame.height, 44)
+        // Accessibility converts screen coordinates to points with floating-point roundoff.
+        XCTAssertGreaterThanOrEqual(install.frame.height, 44 - 1e-9)
         let idleWidth = install.frame.width
         XCTAssertFalse(app.buttons["installESIM"].exists)
         tapOverviewRow(install, in: app)
@@ -830,7 +849,7 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Renew plan"].waitForExistence(timeout: 5))
         for _ in 0..<5 { app.swipeDown() }
         openActions(app, profile: "se-a:8986000000000000001")
-        app.buttons["SIM Applications"].tap()
+        tap(app.buttons["SIM Applications"], in: app)
         tap(app.buttons["Balance"], in: app)
         XCTAssertTrue(app.staticTexts["Balance: 10.00"].waitForExistence(timeout: 5), app.debugDescription)
         screenshot(app, name: "SIM application")
@@ -1351,11 +1370,17 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertEqual(labelHeight, app.buttons["Phone number"].frame.height, accuracy: 1)
         XCTAssertEqual(labelHeight, internet.frame.height, accuracy: 1)
         XCTAssertEqual(labelHeight, app.buttons["Reminder"].frame.height, accuracy: 1)
-        XCTAssertEqual(labelHeight, app.buttons["profileManagementInfo"].frame.height, accuracy: 1)
         for entry in ["profileNetworkSelection", "profileInternet", "profileWiFiCalling", "profileVoLTE"] {
             XCTAssertTrue(app.buttons[entry].exists)
         }
         screenshot(app, name: "Profile connection settings")
+
+        // SwiftUI creates the last row lazily on compact screens.
+        let details = app.buttons["profileManagementInfo"]
+        if !details.isHittable { app.swipeUp() }
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertEqual(labelHeight, details.frame.height, accuracy: 1)
+        if !app.buttons["Phone number"].isHittable { app.swipeDown() }
         tap(app.buttons["Phone number"], in: app)
         let number = app.textFields["detailInput"]
         XCTAssertTrue(number.waitForExistence(timeout: 5))

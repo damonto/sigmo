@@ -54,7 +54,10 @@ export const useCallMonitor = (
   const deliver = async () => {
     if (stopped || busy.value) return
     const next = ringing.values().next().value
-    if (next) await receive(next.modemID, next.call)
+    if (!next) return
+    // Ownership transfers once. A later idle transition must not replay this invitation.
+    ringing.delete(next.call.callID)
+    await receive(next.modemID, next.call)
   }
   const forgetModem = (id: string) => {
     for (const [callID, value] of ringing) {
@@ -66,9 +69,9 @@ export const useCallMonitor = (
     refreshing = true
     const revision = sessionRevision()
     try {
-      const { data } = await useModemApi().getModems({ quiet: true })
+      const data = await useModemApi().getModems({ quiet: true })
       if (stopped || revision !== sessionRevision()) return
-      const ids = new Set((data.value ?? []).map((modem) => modem.id))
+      const ids = new Set((data ?? []).map((modem) => modem.id))
       for (const [id, socket] of sockets) {
         if (!ids.has(id)) {
           socket.close()

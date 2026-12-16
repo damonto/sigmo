@@ -53,6 +53,23 @@ final class CommunicationThreadTests: XCTestCase {
         XCTAssertEqual(state.cursor, "refreshed")
     }
 
+    func testPostSendRefreshSupersedesPendingPoll() async throws {
+        let server = ThreadServer(), state = try await make(server)
+        await server.setPage([message(1)], cursor: "old")
+        await server.holdNextRead()
+        let poll = Task { await state.poll() }
+        await server.waitForRead()
+
+        await server.setPage([message(1), message(2)], cursor: "new")
+        await state.load(preserve: true, force: true)
+        XCTAssertFalse(state.loading)
+        await server.releaseRead()
+        await poll.value
+        XCTAssertEqual(state.messages.map(\.id), [1, 2])
+        XCTAssertEqual(state.cursor, "new")
+        XCTAssertNil(state.failure)
+    }
+
     func testLateReadSnapshotCannotUndoAcknowledgmentOrRepeatIt() async throws {
         let server = ThreadServer(), state = try await make(server)
         await server.setPage([message(1)])

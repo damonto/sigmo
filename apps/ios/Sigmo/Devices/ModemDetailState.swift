@@ -99,13 +99,18 @@ final class ModemDetailState {
 
     private func loadSnapshot(_ current: Int, force: Bool = true, reconciliation: ModemReconciliation = .inventory) async {
         guard current == revision, !Task.isCancelled else { return }
-        await session.refreshModem(modemID)
+        let result = await session.refreshModem(modemID)
         guard current == revision, !Task.isCancelled else { return }
         guard session.canAccessDevices else {
             clear()
             return
         }
-        if let error = session.detailFailures[modemID] {
+        switch result {
+        case .refreshed: break
+        case .invalidated:
+            failure = .local("connection.refreshRequired")
+            return
+        case .failed(let error):
             failure = error
             if error.status == 404 { clearSIMData() }
             return

@@ -45,16 +45,17 @@ export const useCapabilities = () => {
 
   const loadCapabilities = async () => {
     try {
-      const { data } = await capabilityApi.getCapabilities()
+      const data = await capabilityApi.getCapabilities()
       // Authorization changed while this response was in flight. Wait for the
       // queued refresh before publishing capabilities from the current state.
       if (!refreshRequested) {
-        features.value = data.value?.features ?? []
+        features.value = data?.features ?? []
         hasLoaded.value = true
       }
     } catch (err) {
       if (!refreshRequested) {
         console.error('[useCapabilities] Failed to fetch capabilities:', err)
+        hasLoaded.value = false
         features.value = []
       }
     }

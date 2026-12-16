@@ -9,9 +9,10 @@ final class InternetState {
     private var customDNSDraft: [String]?
     private var dnsInput: String?
     private var dnsSaveTask: Task<Bool, Never>?
-    private(set) var loading = false
+    private let reads = ConnectionReadState()
+    var loading: Bool { reads.loading }
     private(set) var updating = false
-    private(set) var loadFailure: BackendFailure?
+    var loadFailure: BackendFailure? { reads.failure }
     private(set) var publicInfo: InternetPublicInfo?
     private(set) var publicFailure: BackendFailure?
     private(set) var publicLoading = false
@@ -20,7 +21,6 @@ final class InternetState {
     private(set) var speedTesting = false
     private(set) var observedAt = Date()
     var failure: BackendFailure?
-    @ObservationIgnored private var readRevision = 0
     @ObservationIgnored private var publicRevision = 0
     @ObservationIgnored private var publicSessionID: String?
     @ObservationIgnored private var draftBaseline: InternetPreferences?
@@ -59,35 +59,25 @@ final class InternetState {
     func load(reconciling: Bool = false, acceptPreferences: Bool = false, refreshModem: Bool = true) async {
         clearIfUnavailable()
         guard scope.available, !Task.isCancelled, reconciling || !busy else { return }
-        loading = true
-        readRevision += 1
-        await loadSnapshot(revision: readRevision, acceptPreferences: acceptPreferences, refreshModem: refreshModem)
+        await loadSnapshot(revision: reads.begin(showLoading: true), acceptPreferences: acceptPreferences, refreshModem: refreshModem)
     }
 
     func reload() async {
         clearIfUnavailable()
         guard scope.available, !Task.isCancelled, !busy, !loading else { return }
-        loading = true
-        readRevision += 1
-        let revision = readRevision
+        let revision = reads.begin(showLoading: true)
         await loadSnapshot(revision: revision)
-        guard revision == readRevision, !Task.isCancelled else { return }
+        guard reads.isCurrent(revision), !Task.isCancelled else { return }
         failure = loadFailure
         if connected, publicSessionID == nil, loadFailure == nil, !busy { await loadPublic() }
     }
 
     private func loadSnapshot(revision: Int, acceptPreferences: Bool = false, refreshModem: Bool = true) async {
-        defer {
-            if revision == readRevision { loading = false }
-            clearIfUnavailable()
-        }
-        guard revision == readRevision else { return }
-        do {
-            if refreshModem { try await scope.refreshModem() }
-            guard revision == readRevision else { return }
-            let id = scope.modemID
-            let value = try await scope.read { api, token in try await api.detailInternet(id, token: token) }
-            guard revision == readRevision else { return }
+        defer { clearIfUnavailable() }
+        let id = scope.modemID
+        await reads.perform(revision, in: scope, refreshModem: refreshModem) { api, token in
+            try await api.detailInternet(id, token: token)
+        } apply: { value in
             // Refreshes can update counters while an offline APN/options draft remains untouched.
             if acceptPreferences || draftBaseline == nil || draft == draftBaseline {
                 draft = value.preferences
@@ -102,10 +92,6 @@ final class InternetState {
             }
             connection = value
             observedAt = Date()
-            loadFailure = nil
-        } catch {
-            guard revision == readRevision, scope.available, !Task.isCancelled else { return }
-            loadFailure = .wrapping(error)
         }
     }
 
@@ -226,8 +212,7 @@ final class InternetState {
 
     private func change(acceptPreferences: Bool = false,
                         _ operation: @escaping @Sendable (BackendAPI, String?) async throws -> Void) async {
-        readRevision += 1
-        loading = false
+        reads.invalidate()
         updating = true
         failure = nil
         defer { updating = false; clearIfUnavailable() }
@@ -244,7 +229,7 @@ final class InternetState {
 
     private func clearIfUnavailable() {
         guard !scope.available else { return }
-        readRevision += 1
+        reads.invalidate()
         publicRevision += 1
         connection = nil
         draft = .automatic
@@ -254,9 +239,7 @@ final class InternetState {
         publicSessionID = nil
         publicInfo = nil
         publicFailure = nil
-        loadFailure = nil
         failure = nil
-        loading = false
         publicLoading = false
         speedTestStatus = nil
         speedTestFailure = nil

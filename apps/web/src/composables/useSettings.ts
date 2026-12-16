@@ -1,7 +1,6 @@
 import { computed, ref, toRaw } from 'vue'
 
 import { useSettingsApi } from '@/apis/settings'
-import type { ApiFetchReturn } from '@/lib/fetch'
 import type {
   CreateSettingsChannel,
   SettingsChannelInput,
@@ -71,9 +70,9 @@ export const useSettings = () => {
     if (isLoading.value || isSaving.value) return
     isLoading.value = true
     try {
-      const { data } = await configApi.getSettings()
-      if (!data.value) return
-      acceptSettings(data.value)
+      const data = await configApi.getSettings()
+      if (!data) return
+      acceptSettings(data)
     } finally {
       isLoading.value = false
     }
@@ -81,16 +80,16 @@ export const useSettings = () => {
 
   const saveSettings = async (
     section: SettingsSave,
-    request: (draft: SettingsDraft) => Promise<ApiFetchReturn<SettingsResponse>>,
+    request: (draft: SettingsDraft) => Promise<SettingsResponse | undefined>,
   ) => {
     const draft = values.value
     if (!draft || isLoading.value || isSaving.value) return null
     savingSection.value = section
     try {
-      const { data } = await request(draft)
-      if (!data.value) return null
-      acceptSettings(data.value, section)
-      return data.value
+      const data = await request(draft)
+      if (!data) return null
+      acceptSettings(data, section)
+      return data
     } finally {
       savingSection.value = null
     }

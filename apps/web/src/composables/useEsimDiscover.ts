@@ -1,5 +1,6 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useEsimApi } from '@/apis/esim'
 import type { EsimDiscoverItem } from '@/types/esim'
 
@@ -22,6 +23,7 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
   const hasDiscoverOptions = computed(() => discoverOptions.value.length > 0)
   const hasDiscoverSelection = computed(() => selectedDiscoverAddress.value.trim().length > 0)
 
+  let generation = 0
   const resetDiscoverState = () => {
     discoverOptions.value = []
     selectedDiscoverAddress.value = ''
@@ -32,6 +34,7 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
     if (!targetId || targetId === 'unknown') return
     if (!seId.trim()) return
     if (isDiscoverLoading.value) return
+    const current = ++generation
     restoreInstallDialog.value = true
     installDialogOpen.value = false
     discoverDialogOpen.value = true
@@ -39,13 +42,13 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
     discoverSEID.value = seId
     isDiscoverLoading.value = true
     try {
-      const { data } = await esimApi.discoverEsims(targetId, seId)
-      if (!discoverDialogOpen.value) return
-      discoverOptions.value = data.value ?? []
+      const data = await esimApi.discoverEsims(targetId, seId)
+      if (current !== generation || !discoverDialogOpen.value) return
+      discoverOptions.value = data ?? []
     } catch {
-      discoverDialogOpen.value = false
+      if (current === generation) discoverDialogOpen.value = false
     } finally {
-      isDiscoverLoading.value = false
+      if (current === generation) isDiscoverLoading.value = false
     }
   }
 
@@ -69,15 +72,16 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
   })
 
   watch(
-    modemId,
-    (id) => {
-      if (id && id !== 'unknown') return
+    [modemId, sessionRevision],
+    () => {
+      generation++
+      isDiscoverLoading.value = false
       discoverDialogOpen.value = false
       restoreInstallDialog.value = false
       discoverSEID.value = ''
       resetDiscoverState()
     },
-    { immediate: true },
+    { flush: 'sync' },
   )
 
   return {

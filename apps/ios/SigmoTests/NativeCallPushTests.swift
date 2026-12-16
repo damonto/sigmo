@@ -4,6 +4,50 @@ import XCTest
 
 @MainActor
 final class NativeCallPushTests: XCTestCase {
+    func testBadgeMergingKeepsLatestRevisionPerBackend() {
+        let badges = PushBadgeState()
+        let first = PushBinding(id: "a", backendID: "first", sendToken: "fixture")
+        var second = PushBinding(id: "b", backendID: "second", sendToken: "fixture")
+        badges.merge(MessageBadge(backendId: "first", revision: 2, unreadCount: 3))
+        badges.merge(MessageBadge(backendId: "second", revision: 1, unreadCount: 2))
+        badges.merge(MessageBadge(backendId: "first", revision: 1, unreadCount: 9))
+        XCTAssertEqual(badges.count(for: [first, second]), 5)
+        second.sms = false
+        XCTAssertEqual(badges.count(for: [first, second]), 3)
+        badges.remove("first")
+        XCTAssertEqual(badges.count(for: [first, second]), 0)
+    }
+
+    func testSlowBadgeWriteCannotOverwriteTheLatestCount() async throws {
+        let gate = SettingsRequestGate()
+        let finished = expectation(description: "Both badge writes finished")
+        finished.expectedFulfillmentCount = 2
+        var applied: [Int] = []
+        let access = PushNotificationAccess(status: { .authorized }, request: {}, register: {}, setBadge: { count in
+            if count == 3 { await gate.wait() }
+            applied.append(count)
+            finished.fulfill()
+        })
+        let binding = PushBinding(id: "binding", backendID: "backend", sendToken: "fixture")
+        let identity = PushIdentity(id: "installation", managementToken: "fixture", bindings: [binding])
+        let push = NativePushState(identity: identity, persistence: PushMemoryPersistence().persistence, notificationAccess: access)
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = BackendStore(file: ConfigurationFile(url: directory.appending(path: "backends.json")),
+                                 credentials: MemoryCredentials().store)
+        await push.registration.reconcile(in: push, store: store)
+        push.badges.merge(MessageBadge(backendId: "backend", revision: 1, unreadCount: 3))
+        push.applyBadge()
+        await gate.waitForCaller()
+        push.badges.merge(MessageBadge(backendId: "backend", revision: 2, unreadCount: 1))
+        push.applyBadge()
+        push.badges.merge(MessageBadge(backendId: "backend", revision: 3, unreadCount: 0))
+        push.applyBadge()
+        await gate.release()
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(applied, [3, 0])
+    }
+
     func testPreviewWriteFailureDoesNotBlockRevocationOrVoIPSubscription() async throws {
         let fixture = CallPushRegistrationFixture()
         let directory = URL.temporaryDirectory.appending(path: "PushPreviewFailure-\(UUID())")
@@ -142,6 +186,58 @@ final class NativeCallPushTests: XCTestCase {
         XCTAssertTrue(push.voipReady)
         XCTAssertFalse(push.registered.isEmpty)
         XCTAssertNil(push.failure)
+    }
+
+    func testDelayedRegistrationFailureCannotBlockReplacementVoIPToken() async throws {
+        let gate = SettingsRequestGate()
+        let fixture = CallPushRegistrationFixture()
+        let directory = URL.temporaryDirectory.appending(path: "PushRotation-\(UUID())")
+        let store = BackendStore(file: ConfigurationFile(url: directory.appending(path: "backends.json")),
+                                 credentials: MemoryCredentials().store)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PushGateway(address: URL(string: "https://gateway.example"), transport: { request in
+            if let body = request.httpBody, String(decoding: body, as: UTF8.self).contains("\"voipToken\":\"01\"") {
+                await gate.wait()
+                var limited = HTTPProblem.response(status: 429, code: "push_rate_limited", detail: "Wait")
+                limited.retryAfter = "Wed, 01 Jan 2031 00:00:00 GMT"
+                return limited
+            }
+            return try await fixture.gateway(request)
+        })
+        let access = PushNotificationAccess(status: { .denied }, request: {}, register: {}, setBadge: { _ in })
+        let push = NativePushState(identity: PushIdentity(id: "installation", managementToken: "test-credential"),
+                                   persistence: PushMemoryPersistence().persistence, gateway: gateway, notificationAccess: access)
+        push.registeredVoIP(token: Data([1]))
+        await gate.waitForCaller()
+        push.registeredVoIP(token: Data([2]))
+        push.registeredVoIP(token: Data([2]))
+        await gate.release()
+        await push.registration.reconcile(in: push, store: store)
+        XCTAssertTrue(push.voipReady)
+        XCTAssertNil(push.voipFailure)
+        let requests = await fixture.installations()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests.first?.contains("\"voipToken\":\"02\"") == true)
+    }
+
+    func testRepeatedVoIPCallbacksOnlyRegisterChangesIncludingInvalidation() async throws {
+        let fixture = CallPushRegistrationFixture()
+        let directory = URL.temporaryDirectory.appending(path: "PushDuplicates-\(UUID())")
+        let store = BackendStore(file: ConfigurationFile(url: directory.appending(path: "backends.json")),
+                                 credentials: MemoryCredentials().store)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PushGateway(address: URL(string: "https://gateway.example"), transport: { try await fixture.gateway($0) })
+        let access = PushNotificationAccess(status: { .denied }, request: {}, register: {}, setBadge: { _ in })
+        let push = NativePushState(identity: PushIdentity(id: "installation", managementToken: "test-credential"),
+                                   persistence: PushMemoryPersistence().persistence, gateway: gateway, notificationAccess: access)
+        for token in [Data([1]), Data([1]), nil, nil, Data([1])] {
+            push.registeredVoIP(token: token)
+            await push.registration.reconcile(in: push, store: store)
+            XCTAssertEqual(push.voipReady, token != nil)
+        }
+        let requests = await fixture.installations()
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertTrue(requests.dropFirst().first?.contains("\"voipToken\":\"\"") == true)
     }
 
     func testTokenUpdatesAndInvalidationOmitTheOtherChannel() async throws {

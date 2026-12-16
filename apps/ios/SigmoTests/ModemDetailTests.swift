@@ -3,6 +3,32 @@ import XCTest
 
 @MainActor
 final class ModemDetailTests: XCTestCase {
+    func testTransferTransportClaimsEachStartOnce() throws {
+        let transport = ESIMFlowSession()
+        transport.prepare()
+        let first = try XCTUnwrap(transport.runID)
+        XCTAssertTrue(transport.claim(first))
+        XCTAssertFalse(transport.claim(first))
+        transport.prepare()
+        XCTAssertFalse(transport.claim(first))
+        XCTAssertTrue(transport.claim(try XCTUnwrap(transport.runID)))
+        transport.interrupt()
+        XCTAssertNil(transport.runID)
+    }
+
+    func testLeavingOverviewCancelsPreparationButNotPresentedInstallation() async throws {
+        let detail = try await make()
+        let flow = ESIMFlowState(detail: detail, seID: "se-a")
+        var presentation = ESIMPresentation.discoveries(flow)
+        presentation.cancelPreparation()
+        XCTAssertFalse(presentation.active)
+        presentation = .presenting(flow, showDiscoveries: true)
+        presentation.cancelPreparation()
+        XCTAssertTrue(presentation.presented === flow)
+        XCTAssertTrue(presentation.showDiscoveries)
+        XCTAssertNil(presentation.available)
+    }
+
     func testInternetTrafficUsesSessionTimeAndKeepsThirtySeconds() {
         var history = InternetTrafficHistory()
         history.append(trafficSample(at: 500, received: 1_000, sent: 200), sessionID: "first")
@@ -290,6 +316,32 @@ final class ModemDetailTests: XCTestCase {
         sim.stop()
         await oldStream.value
         await replacement.value
+    }
+
+    func testLateSendFailureCannotDismissAnotherPromptInTheSamePhase() async throws {
+        let server = DetailFixtureServer()
+        let flow = ESIMFlowState(detail: try await make(server), seID: "se-a")
+        flow.input.smdp = "smdp.example"
+        flow.startDownload()
+        let run = Task { await flow.run() }
+        try await wait { flow.phase == .preview }
+        await flow.send(.init(type: "confirm", accept: true))
+        try await wait { flow.phase == .confirmation }
+
+        flow.confirmation = "1234"
+        await server.holdNextSocketSend()
+        let reply = Task { await flow.send(.init(type: "confirmation_code", code: flow.confirmation)) }
+        await server.waitForHeldRequest()
+        await server.emitRaw(#"{"type":"confirmation_code_required"}"#)
+        try await wait { flow.confirmation.isEmpty }
+        await server.release()
+        await reply.value
+
+        XCTAssertEqual(flow.phase, .confirmation)
+        XCTAssertNil(flow.failure)
+        XCTAssertFalse(flow.sending)
+        await flow.cancel()
+        await run.value
     }
 
     func testOldDownloadReplyFailureDoesNotChangeRestartedFlow() async throws {
@@ -1301,6 +1353,33 @@ final class ModemDetailTests: XCTestCase {
             XCTAssertNotNil(flow.failure)
             let commands = try await server.allMessages().map { try JSONDecoder().decode(DetailCommand.self, from: $0).type }
             XCTAssertEqual(commands.filter { $0 == "start" }.count, 1)
+        }
+    }
+
+    func testReplacedWebsheetIgnoresPreviousCallbackResult() async throws {
+        let sheet = try event(#"{"type":"websheet","websheet":{"id":"sheet","embedUrl":"/api/v1/websheets/sheet","url":"https://carrier.example","method":"POST"}}"#)
+        for status in [204, 503] {
+            let server = DetailFixtureServer()
+            let flow = ESIMFlowState(detail: try await make(server), seID: "se-a")
+            await flow.loadSources()
+            flow.selectSource(try XCTUnwrap(flow.sources.first))
+            await flow.loadProfiles()
+            flow.selectProfile(try XCTUnwrap(flow.profiles.first))
+            flow.startTransfer()
+            try flow.consume(sheet)
+
+            await server.setStatus("/callback", status)
+            await server.holdNext("/callback")
+            let reply = Task { await flow.completeWebsheet(CarrierCallback(event: "finishFlow")) }
+            await server.waitForHeldRequest()
+            try flow.consume(sheet)
+            XCTAssertFalse(flow.sending, "The new page must be ready for its own callback")
+            await server.release()
+            await reply.value
+
+            XCTAssertEqual(flow.phase, .websheet)
+            XCTAssertNil(flow.failure)
+            XCTAssertFalse(flow.sending)
         }
     }
 

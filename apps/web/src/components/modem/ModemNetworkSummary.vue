@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Activity, Plane } from 'lucide-vue-next'
+import { Activity, Plane } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 

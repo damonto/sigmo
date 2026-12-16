@@ -15,8 +15,8 @@ const statusSchema = z.object({
 /** SIM credential requests have no retries or global response logging. */
 export const useSimPinApi = () => ({
   async status(id: string, signal?: AbortSignal): Promise<SimPinStatus> {
-    const { data } = await fetchJson<unknown>(`modems/${id}/sim-pin`, { signal }, true)
-    return statusSchema.parse(data.value)
+    const data = await fetchJson<unknown>(`modems/${id}/sim-pin`, { signal }, true)
+    return statusSchema.parse(data)
   },
   async submit(id: string, command: SimPinCommand): Promise<void> {
     const { kind, ...body } = command

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleAlert, Download, RefreshCw, ShieldCheck } from 'lucide-vue-next'
+import { CircleAlert, Download, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -96,8 +96,8 @@ const load = async () => {
   loading.value = true
   loadFailed.value = false
   try {
-    const { data } = await api.settings()
-    if (active && data.value) update.observe(data.value)
+    const data = await api.settings()
+    if (active && data) update.observe(data)
   } catch {
     if (active) loadFailed.value = true
   } finally {
@@ -110,9 +110,9 @@ const save = async (automatic: boolean, channel: UpdateChannel) => {
   const channelChanged = snapshot.value.settings.channel !== channel
   saving.value = true
   try {
-    const { data } = await api.saveSettings({ automatic, channel })
+    const data = await api.saveSettings({ automatic, channel })
     if (!active) return
-    if (data.value) update.observe(data.value)
+    if (data) update.observe(data)
     toast.success(t('settings.updates.saved'))
     if (channelChanged) await check()
   } catch {
@@ -133,8 +133,8 @@ const setChannel = (value: unknown) => {
 const check = async () => {
   action.value = 'check'
   try {
-    const { data } = await api.check()
-    if (active && data.value) update.observe(data.value)
+    const data = await api.check()
+    if (active && data) update.observe(data)
   } catch {
     // The shared fetch layer already presents the localized API error.
   } finally {

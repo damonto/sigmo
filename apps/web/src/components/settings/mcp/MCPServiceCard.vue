@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bot, Check, Copy, Download } from 'lucide-vue-next'
+import { Bot, Check, Copy, Download } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

@@ -8,7 +8,7 @@ import type { Modem } from '@/types/modem'
 
 // Global modems state
 const modems = ref<Modem[]>([])
-const pendingRequest = shallowRef<{ revision: number }>()
+const pendingRequest = shallowRef<{ revision: number; done: Promise<void> }>()
 const simKindRetry = createSIMKindRetry()
 const modemApi = useModemApi()
 const { updating } = useAppUpdate()
@@ -23,24 +23,34 @@ const scheduleSIMKindRetry = () => {
   })
 }
 
-const loadModems = async (quiet = false) => {
+watch(
+  sessionRevision,
+  () => {
+    simKindRetry.reset()
+    pendingRequest.value = undefined
+    modems.value = []
+  },
+  { flush: 'sync' },
+)
+
+const loadModems = (quiet = false): Promise<void> => {
   const revision = sessionRevision()
-  if (updating.value || pendingRequest.value?.revision === revision) return
-
-  const request = { revision }
-  pendingRequest.value = request
-  try {
-    const { data } = await modemApi.getModems({ quiet })
-
-    if (pendingRequest.value === request && revision === sessionRevision() && data.value) {
-      modems.value = data.value
-    }
-  } finally {
-    if (pendingRequest.value === request) {
-      pendingRequest.value = undefined
-      scheduleSIMKindRetry()
-    }
-  }
+  if (updating.value) return Promise.resolve()
+  if (pendingRequest.value?.revision === revision) return pendingRequest.value.done
+  const done = modemApi
+    .getModems({ quiet })
+    .then((data) => {
+      if (pendingRequest.value?.done === done && revision === sessionRevision() && data)
+        modems.value = data
+    })
+    .finally(() => {
+      if (pendingRequest.value?.done === done) {
+        pendingRequest.value = undefined
+        scheduleSIMKindRetry()
+      }
+    })
+  pendingRequest.value = { revision, done }
+  return done
 }
 
 const fetchModems = () => {

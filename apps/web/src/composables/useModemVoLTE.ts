@@ -58,9 +58,9 @@ export const useModemVoLTE = ({ modemId, simId, enabled, onSuccess, onError }: O
     fetchingEpoch = epoch
     if (!silent) isVoLTELoading.value = true
     try {
-      const { data } = await api.settings(id)
+      const data = await api.settings(id)
       if (!enabled.value || modemId.value !== id || epoch !== settingsEpoch) return
-      const settings = data.value
+      const settings = data
       volteEnabled.value = settings?.enabled ?? false
       volteConnected.value = settings?.connected ?? false
       volteState.value = settings?.state ?? ''
@@ -134,7 +134,10 @@ export const useModemVoLTE = ({ modemId, simId, enabled, onSuccess, onError }: O
       }
       await fetchSettings(id)
       if (!enabled.value || modemId.value !== id || epoch !== settingsEpoch) return
-      pollTimer.value = window.setInterval(() => void fetchSettings(id, true), pollIntervalMs)
+      pollTimer.value = window.setInterval(() => {
+        if (document.visibilityState === 'visible' && !isVoLTEUpdating.value)
+          void fetchSettings(id, true)
+      }, pollIntervalMs)
     },
     { immediate: true },
   )

@@ -4,16 +4,8 @@ import { buildWebRTCSessionUrl, useCallApi } from '@/apis/call'
 import { callClientId } from '@/lib/callClient'
 import type { WebRTCSessionDescriptionPayload, WebRTCSignalMessage } from '@/types/call'
 
-export type AudioStatus = 'idle' | 'preparing' | 'connecting' | 'ready' | 'closed' | 'error'
-
-export type AudioStatusEvent =
-  | { type: 'prepare' }
-  | { type: 'idle_after_prepare' }
-  | { type: 'connect' }
-  | { type: 'ready' }
-  | { type: 'closed' }
-  | { type: 'error' }
-  | { type: 'peer_closed' }
+import { reduceAudioStatus, type AudioStatus, type AudioStatusEvent } from '@/lib/callAudioStatus'
+export { reduceAudioStatus, type AudioStatus, type AudioStatusEvent } from '@/lib/callAudioStatus'
 
 export type AudioDeviceNotice =
   '' | 'list_failed' | 'input_switch_failed' | 'output_switch_failed' | 'device_fallback'
@@ -45,25 +37,6 @@ const microphoneConstraints: MediaTrackConstraints = {
 const disconnectedGraceMs = 5000
 const inputDeviceStorageKey = 'sigmo:call-audio-input-device'
 const outputDeviceStorageKey = 'sigmo:call-audio-output-device'
-
-export const reduceAudioStatus = (current: AudioStatus, event: AudioStatusEvent): AudioStatus => {
-  switch (event.type) {
-    case 'prepare':
-      return 'preparing'
-    case 'idle_after_prepare':
-      return current === 'preparing' ? 'idle' : current
-    case 'connect':
-      return 'connecting'
-    case 'ready':
-      return 'ready'
-    case 'closed':
-      return 'closed'
-    case 'error':
-      return 'error'
-    case 'peer_closed':
-      return current === 'error' ? 'error' : 'closed'
-  }
-}
 
 export const useCallAudioSession = (modemId: Ref<string>, options: Options = {}) => {
   const status = ref<AudioStatus>('idle')
@@ -176,8 +149,8 @@ export const useCallAudioSession = (modemId: Ref<string>, options: Options = {})
     if (options.deps?.getIceServers) {
       return await options.deps.getIceServers()
     }
-    const { data } = await calls.getWebRTCICEServers()
-    return data.value?.iceServers ?? []
+    const data = await calls.getWebRTCICEServers()
+    return data?.iceServers ?? []
   }
 
   const clearConnectionLossTimer = () => {

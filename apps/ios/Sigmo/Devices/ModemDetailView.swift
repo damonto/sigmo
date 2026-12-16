@@ -31,15 +31,15 @@ struct ModemDetailView: View {
     }
 }
 
-private enum DetailSheet {
+enum DetailSheet {
     case pin, number, reminder, automation, sim
 }
 
-private enum DetailTab {
+enum DetailTab {
     case overview, messages, calls, contacts
 }
 
-private struct SlotChange: Identifiable {
+struct SlotChange: Identifiable {
     let id = UUID()
     let slot: SIMSlot
 }
@@ -66,24 +66,13 @@ private struct ModemDetailScreen: View {
     @State private var automationLine: SIMAutomationLine?
     @State private var confirmation: SIMSlot?
     @State private var pending: SlotChange?
-    @State private var selectedProfileID: String?
     @State private var profileOperation: ESIMProfileOperation?
     @State private var presentedFailure: BackendFailure?
-    @State private var preparingFlow: ESIMFlowState?
-    @State private var availableFlow: ESIMFlowState?
-    @State private var flow: ESIMFlowState?
-    @State private var showDiscoveries = false
+    @State private var installation = ESIMPresentation.idle
     @State private var pinDismissed = false
     @State private var refreshID = 0
-    @State private var loadedRefreshID = -1
     @State private var tab = DetailTab.overview
-    @State private var networkCardHeight: CGFloat = 0
-    @State private var networkCardScrolled = false
-    @State private var internetTraffic = InternetTrafficState()
-    @State private var internetEgress: (target: InternetEgressTarget, info: InternetPublicInfo)?
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(session: BackendSession, modemID: String, initialConversationID: String?,
          callRequest: ModemDialRequest?, callRequestHandled: @escaping () -> Void,
@@ -103,57 +92,15 @@ private struct ModemDetailScreen: View {
         _messages = State(initialValue: MessagesState(session: session, modemID: modemID))
         _callHistory = State(initialValue: CallHistoryState(session: session, modemID: modemID))
     }
-    private struct RefreshIdentity: Equatable {
-        let accessRevision: Int
-        let refreshID: Int
-        let tab: DetailTab
-    }
 
-    private struct SIMObservationIdentity: Equatable {
-        let refresh: RefreshIdentity
-        let suspended: Bool
-        let canAccessDevices: Bool
-        let sim: ModemSIMIdentity?
-        let installing: Bool
-    }
+    private var addingESIM: Bool { installation.active }
 
-    private var refreshIdentity: RefreshIdentity {
-        RefreshIdentity(
-            accessRevision: session.accessRevision,
-            refreshID: refreshID,
-            tab: tab
-        )
-    }
-
-    private var simObservationIdentity: SIMObservationIdentity {
-        SIMObservationIdentity(
-            refresh: refreshIdentity,
-            suspended: sim.observationSuspended,
-            canAccessDevices: session.canAccessDevices,
-            sim: state.simIdentity,
-            installing: addingESIM
-        )
-    }
-
-    private var addingESIM: Bool { preparingFlow != nil || availableFlow != nil || flow != nil }
-    private var isPhysicalSIM: Bool { state.modem?.simKind == "physical" }
-    private var showsNetworkBar: Bool { !state.needsSIMUnlock && (state.esim || isPhysicalSIM) }
-
-    private var trafficTarget: ModemSIMTarget? {
-        guard tab == .overview, scenePhase == .active, session.canAccessDevices,
-              let modem = state.modem, modem.state != "locked", !modem.airplaneMode else { return nil }
-        return state.simTarget
-    }
-
-    private struct InternetEgressTarget: Equatable {
-        let sim: ModemSIMTarget
-        let sessionID: String
-    }
-
-    private var internetEgressTarget: InternetEgressTarget? {
-        guard let target = trafficTarget, internetTraffic.connectedTarget == target,
-              let sessionID = internetTraffic.sessionID else { return nil }
-        return .init(sim: target, sessionID: sessionID)
+    private var overview: some View {
+        ModemOverviewView(state: state, sim: sim, pinState: pinState, tab: tab, refreshID: refreshID,
+                          addingESIM: addingESIM, preparingElementID: installation.preparing?.seID,
+                          prepareFlow: prepareFlow, cancelPreparation: cancelPreparation, offerPIN: offerPIN,
+                          sheet: $sheet, automationLine: $automationLine, confirmation: $confirmation,
+                          pending: $pending, profileOperation: $profileOperation, presentedFailure: $presentedFailure)
     }
 
     private var tabs: some View {
@@ -169,7 +116,9 @@ private struct ModemDetailScreen: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .navigationDestination(item: $messageConversation) { conversation in
-                            MessageThreadView(state: messages.thread(conversation)).id(conversation.id)
+                            MessageThreadView(state: messages.thread(conversation), list: messages) { target in
+                                if messageConversation?.id == conversation.id { messageConversation = target }
+                            }.id(conversation.id)
                         }
                 }
             }
@@ -203,7 +152,12 @@ private struct ModemDetailScreen: View {
                 .navigationTitle(state.modem?.displayName ?? detailText("devices.title"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarVisibility(.visible, for: .navigationBar)
-                .toolbar { toolbar(for: tab) }
+                .toolbar {
+                    ModemDetailToolbar(tab: tab, state: state, settings: settings, messages: messages,
+                                       callHistory: callHistory, switching: pending != nil, close: close,
+                                       selectModem: selectModem, composingMessage: $composingMessage,
+                                       recordingsPresented: $recordingsPresented, dialpad: $dialpad)
+                }
         }
     }
     private var presentedContent: some View {
@@ -245,8 +199,10 @@ private struct ModemDetailScreen: View {
         }
         .alert(
             "detail.discoveriesAvailable",
-            isPresented: Binding(get: { availableFlow != nil }, set: { if !$0 { availableFlow = nil } }),
-            presenting: availableFlow
+            isPresented: Binding(get: { installation.available != nil }, set: { shown in
+                if !shown, installation.available != nil { installation = .idle }
+            }),
+            presenting: installation.available
         ) { available in
             Button("detail.download") { presentFlow(available, showDiscoveries: true) }
                 .accessibilityIdentifier("showESIMDiscoveries")
@@ -272,8 +228,10 @@ private struct ModemDetailScreen: View {
             .presentationDetents(sheet == .reminder || sheet == .automation ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(item: $flow, onDismiss: { refreshID += 1 }) { flow in
-            ESIMFlowView(state: flow, showDiscoveries: showDiscoveries)
+        .sheet(item: Binding(get: { installation.presented }, set: { value in
+            if value == nil, installation.presented != nil { installation = .idle }
+        }), onDismiss: { refreshID += 1 }) { flow in
+            ESIMFlowView(state: flow, showDiscoveries: installation.showDiscoveries)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
                 .presentationBackground(Color(uiColor: .systemGroupedBackground))
@@ -314,309 +272,6 @@ private struct ModemDetailScreen: View {
         .onDisappear { pending = nil; profileOperation = nil; cancelPreparation(); sim.stop() }
     }
 
-    private var overview: some View {
-        overviewList
-            // Multiple profile buttons share a list row, so the overview owns their destination.
-            .navigationDestination(item: $selectedProfileID) { profileID in
-                ESIMProfileActionsView(state: state, profileID: profileID) { profileOperation = $0 }
-            }
-    }
-
-    private var overviewList: some View {
-        let target = trafficTarget
-        let showsTraffic = target != nil && internetTraffic.connectedTarget == target
-        let egressTarget = internetEgressTarget
-        let publicInfo = internetEgress?.target == egressTarget ? internetEgress?.info : nil
-        return List {
-            if let modem = state.modem {
-                if state.needsSIMUnlock {
-                    Section {
-                        Label("detail.simLocked", systemImage: "lock")
-                        Button("detail.unlock") { sheet = .pin }
-                    }
-                }
-                if showsNetworkBar || showsTraffic || state.esim {
-                    Section {
-                        if showsNetworkBar {
-                            networkCard(modem)
-                                .modifier(ModemOverviewCardRow())
-                        }
-                        if showsTraffic {
-                            InternetTrafficCard(traffic: internetTraffic, target: target, accent: .accentColor,
-                                                showsEgress: true, publicInfo: publicInfo)
-                                .modifier(ModemOverviewCardSurface())
-                                .modifier(ModemOverviewCardRow())
-                        }
-                        if state.esim {
-                            ESIMProfilesSection(
-                                state: state,
-                                accent: .accentColor,
-                                operation: profileOperation,
-                                isAddingESIM: addingESIM,
-                                preparingElementID: preparingFlow?.seID,
-                                selectProfile: { selectedProfileID = $0 },
-                                addESIM: { await prepareFlow(seID: $0) }
-                            )
-                        }
-                    }
-                }
-                if isPhysicalSIM {
-                    physicalActions(modem)
-                        .disabled(state.loading || state.busy)
-                } else if !state.esim {
-                    if !state.needsSIMUnlock { slotSection(modem) }
-                    ModemInfoSections(modem: modem, elements: [], capabilities: session.capabilities ?? [])
-                }
-            } else if state.loading {
-                Section("modem.device") {
-                    ForEach(["modem.id", "configuration.name", "modem.carrier"], id: \.self) { title in
-                        DetailValue(title: title, value: "Example Mobile")
-                    }
-                }.detailSkeleton("detail.loadingInformation")
-            } else {
-                ContentUnavailableView("devices.unavailable", systemImage: "simcard", description: Text(session.canAccessDevices ? "devices.removed" : "devices.accessRequired"))
-            }
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Color(uiColor: .systemBackground))
-        .environment(\.defaultMinListRowHeight, 44)
-        .environment(\.horizontalSizeClass, horizontalSizeClass)
-        .labelStyle(.titleAndIcon)
-        .contentMargins(.top, showsNetworkBar ? 8 : nil, for: .scrollContent)
-        // Observe the list because it can recycle the card before reporting it offscreen.
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            let distanceFromTop = geometry.contentOffset.y + geometry.contentInsets.top
-            return showsNetworkBar && networkCardHeight > 0 && distanceFromTop > networkCardHeight * 0.9
-        } action: { _, scrolled in
-            networkCardScrolled = scrolled
-        }
-        .onChange(of: showsNetworkBar) { _, shows in
-            if !shows { networkCardScrolled = false }
-        }
-        // Overlay the scrolled list so switching presentations never changes its top inset.
-        .overlay(alignment: .top) {
-            if showsNetworkBar, networkCardScrolled, let modem = state.modem {
-                compactNetworkBar(modem)
-            }
-        }
-        .refreshable { await reload() }
-        .task(id: target) {
-            if let target { await internetTraffic.observe(state, target: target) }
-        }
-        .task(id: egressTarget) {
-            internetEgress = nil
-            guard let egressTarget else { return }
-            let modemID = state.modemID
-            let info = try? await session.protectedRequest { api, token in
-                try await api.internetPublicInfo(modemID, token: token)
-            }
-            guard !Task.isCancelled, internetEgressTarget == egressTarget, let info else { return }
-            internetEgress = (egressTarget, info)
-        }
-        .detailErrorAlert($presentedFailure)
-        .foregroundTask(id: refreshIdentity) {
-            guard tab == .overview else { return }
-            await reload(force: loadedRefreshID != refreshID)
-            if !Task.isCancelled { loadedRefreshID = refreshID }
-            offerPIN()
-        }
-        .task(id: simObservationIdentity) {
-            guard !sim.observationSuspended, tab == .overview, !addingESIM, state.modem != nil else { sim.stop(); return }
-            await sim.observe()
-        }
-        .onDisappear { pending = nil; cancelPreparation(); sim.stop() }
-    }
-
-    @ToolbarContentBuilder private func toolbar(for tab: DetailTab) -> some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button("devices.title", systemImage: "chevron.backward", action: close)
-                .accessibilityIdentifier("backToDevices")
-        }
-        ToolbarItem(placement: .principal) {
-            Menu {
-                ForEach(session.modems) { modem in
-                    Button(modem.selectionLabel) {
-                        selectModem(modem.id)
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(state.modem?.displayName ?? detailText("devices.title")).font(.headline).lineLimit(1).truncationMode(.tail)
-                        .accessibilityIdentifier("detailModemTitle")
-                    Image(systemName: "chevron.down").font(.caption)
-                }.frame(width: horizontalSizeClass == .regular ? 320 : 200, height: 44).clipped()
-            }
-            .disabled(state.busy || settings.busy || pending != nil)
-            .accessibilityLabel(Text("detail.switchModem"))
-            .accessibilityValue(state.modem?.displayName ?? "")
-        }
-        if tab == .overview {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                NavigationLink {
-                    ModemSettingsView(state: settings)
-                        .navigationTitle(settings.modem?.displayName ?? detailText("common.settings"))
-                        .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    Label("common.settings", systemImage: "gearshape").labelStyle(.iconOnly)
-                }
-                .accessibilityIdentifier("modemSettings")
-                if state.esim || isPhysicalSIM {
-                    NavigationLink { ModemInfoView(state: state) } label: {
-                        Label("common.details", systemImage: "info.circle").labelStyle(.iconOnly)
-                    }
-                    .accessibilityIdentifier("modemInfo")
-                }
-            }
-        }
-        if tab == .messages {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("messages.new", systemImage: "square.and.pencil") { composingMessage = true }
-                    .disabled(messages.modem?.sim.identifier.isEmpty != false)
-                    .accessibilityIdentifier("new-message")
-            }
-        }
-        if tab == .calls {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("calls.recordings", systemImage: "waveform") { recordingsPresented = true }
-                Button("calls.keypad", systemImage: "circle.grid.3x3.fill") {
-                    dialpad = CallDialpadRequest()
-                }
-                    .disabled(callHistory.line == nil).accessibilityIdentifier("calls-keypad")
-            }
-        }
-    }
-    private func slotSection(_ modem: Modem) -> some View {
-        Section("modem.sim") {
-            LabeledContent {
-                HStack(spacing: 12) {
-                    networkItems(modem)
-                }
-            } label: { Text(modem.carrier) }
-        }
-    }
-
-    private func networkCard(_ modem: Modem) -> some View {
-        ModemNetworkCard(modem: modem, capabilities: session.capabilities ?? [], accent: .accentColor) {
-            if let slots = modem.slots, slots.count > 1 {
-                slotMenu(slots, selectedSlot: modem.sim.slot)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-            }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { networkCardHeight = $0 }
-        .opacity(networkCardScrolled ? 0 : 1)
-        .allowsHitTesting(!networkCardScrolled)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("esimNetworkBar")
-        .accessibilityHidden(networkCardScrolled)
-    }
-
-    private func compactNetworkBar(_ modem: Modem) -> some View {
-        let carrier = modem.networkOverviewCarrier.map { Text(verbatim: $0) } ?? Text("detail.networkStatus")
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                carrier.fixedSize()
-                Spacer(minLength: 0)
-                networkControls(modem)
-            }
-            VStack(spacing: 8) {
-                carrier
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                networkControls(modem)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .font(.subheadline)
-        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 44 : 20)
-        .padding(.vertical, 10)
-        .frame(minHeight: 44)
-        .glassBackground(in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("esimCompactNetworkBar")
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-    }
-
-    private func networkControls(_ modem: Modem) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { networkItems(modem) }
-            VStack(spacing: 8) { networkItems(modem) }
-        }
-    }
-
-    @ViewBuilder private func networkItems(_ modem: Modem) -> some View {
-        ModemStatusIcons(modem: modem, capabilities: session.capabilities ?? [])
-        if let slots = modem.slots, slots.count > 1 {
-            slotMenu(slots, selectedSlot: modem.sim.slot)
-        }
-    }
-
-    private func slotMenu(_ slots: [SIMSlot], selectedSlot: Int) -> some View {
-        Menu {
-            ForEach(slots) { slot in
-                Button { confirmation = slot } label: {
-                    if slot.active {
-                        Label("SIM \(slot.slot)", systemImage: "checkmark")
-                    } else {
-                        Text("SIM \(slot.slot)")
-                    }
-                }
-                .disabled(slot.active)
-                .accessibilityIdentifier("simSlot-\(slot.slot)")
-            }
-        } label: {
-            HStack(spacing: 4) {
-                if pending != nil { ProgressView() }
-                Text("SIM \(selectedSlot)")
-                Image(systemName: "chevron.down").font(.caption)
-            }
-            .fixedSize()
-        }
-        .disabled(state.busy || pending != nil || addingESIM)
-        .accessibilityLabel(Text("detail.switchSlot"))
-        .accessibilityValue("SIM \(selectedSlot)")
-        .accessibilityIdentifier("simSlotPicker")
-    }
-
-    @ViewBuilder private func physicalActions(_ modem: Modem) -> some View {
-        Section {
-            DetailEditRow(
-                title: "modem.number",
-                value: PhoneNumberDisplay.format(modem.number)
-            ) { sheet = .number }
-        }
-        .disabled(state.needsSIMUnlock || modem.sim.identifier.isEmpty)
-        LineConnectionSection(state: state, profileID: nil)
-            .disabled(modem.sim.identifier.isEmpty)
-        if !modem.sim.identifier.isEmpty {
-            Section("detail.reminder") {
-                ReminderRow(reminder: modem.sim.reminder) { sheet = .reminder }
-            }
-            Section("automation.title") {
-                SIMAutomationRow(summary: state.automationSummary(profileID: modem.sim.identifier)) {
-                    automationLine = SIMAutomationLine(
-                        profileID: modem.sim.identifier, modemID: state.modemID, label: modem.sim.operatorName
-                    )
-                    sheet = .automation
-                }
-                .accessibilityIdentifier("physicalSIMAutomations")
-            }
-        }
-        if pinState.available || sim.available {
-            Section {
-                if pinState.available {
-                    NavigationLink("simPin.title") { SIMPINView(state: pinState) }
-                        .accessibilityIdentifier("physicalSIMPIN")
-                }
-                if sim.available {
-                    DetailEditRow(title: "detail.simApplication") { sim.open(); sheet = .sim }
-                }
-            }
-            .disabled(state.needsSIMUnlock)
-        }
-    }
     private func offerPIN() {
         if state.needsSIMUnlock, !pinDismissed, sheet == nil, !addingESIM { sheet = .pin }
     }
@@ -624,35 +279,27 @@ private struct ModemDetailScreen: View {
         guard state.canInstall, !addingESIM else { return }
         let simIdentity = state.simIdentity
         let prepared = ESIMFlowState(detail: state, seID: seID)
-        preparingFlow = prepared
+        installation = .preparing(prepared)
         defer {
-            if preparingFlow?.id == prepared.id { preparingFlow = nil }
+            if installation.preparing?.id == prepared.id { installation = .idle }
         }
         await prepared.discover()
-        guard preparingFlow?.id == prepared.id, !Task.isCancelled,
+        guard installation.preparing?.id == prepared.id, !Task.isCancelled,
               tab == .overview,
               session.canAccessDevices, state.canInstall, prepared.validSE,
               state.simIdentity == simIdentity else { return }
         if let discoveries = prepared.discoveries, !discoveries.isEmpty {
-            availableFlow = prepared
+            installation = .discoveries(prepared)
         } else {
             presentFlow(prepared, showDiscoveries: false)
         }
     }
     private func presentFlow(_ prepared: ESIMFlowState, showDiscoveries: Bool) {
-        self.showDiscoveries = showDiscoveries
-        flow = prepared
+        installation = .presenting(prepared, showDiscoveries: showDiscoveries)
     }
-    private func cancelPreparation() {
-        preparingFlow?.interrupt()
-        preparingFlow = nil
-        availableFlow = nil
-    }
-    private func reload(force: Bool = true) async {
-        await state.load(force: force)
-        guard !Task.isCancelled else { return }
-        presentedFailure = session.failure ?? state.failure ?? state.elementsFailure ?? state.profilesFailure
-    }
+
+    private func cancelPreparation() { installation.cancelPreparation() }
+
     private func updatePINPresentation() {
         if state.needsSIMUnlock {
             offerPIN()
@@ -664,8 +311,7 @@ private struct ModemDetailScreen: View {
     }
     private func clear() {
         cancelPreparation()
-        pinState.reset(); flow?.interrupt(); flow = nil; sheet = nil; pending = nil; profileOperation = nil; confirmation = nil; presentedFailure = nil
-        selectedProfileID = nil
+        pinState.reset(); installation.presented?.interrupt(); installation = .idle; sheet = nil; pending = nil; profileOperation = nil; confirmation = nil; presentedFailure = nil
         state.clear(); settings.clear(); sim.stop()
         if session.authentication == .required {
             messages.clear()

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeft, Bell, Bot, Download, Globe2, Keyboard, MessageSquare } from 'lucide-vue-next'
+import { ArrowLeft, Bell, Bot, Download, Globe2, Keyboard, MessageSquare } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 

@@ -37,7 +37,7 @@ vi.mock('@/lib/webPush', () => ({
   webPushSupportReason: () => 'supported',
 }))
 
-const response = <T>(value: T) => ({ data: { value } })
+const response = <T>(value: T) => value
 
 describe('useWebPush', () => {
   beforeEach(() => {

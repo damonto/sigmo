@@ -8,6 +8,8 @@ import type { EsimProfile } from '@/types/esim'
 enableAutoUnmount(afterEach)
 
 const updateEsimNickname = vi.hoisted(() => vi.fn())
+const enableEsim = vi.hoisted(() => vi.fn())
+const saveEsimReminder = vi.hoisted(() => vi.fn())
 const deleteEsim = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-i18n', () => ({
@@ -18,7 +20,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('@/apis/esim', () => ({
   useEsimApi: () => ({
-    enableEsim: vi.fn(),
+    enableEsim,
     updateEsimNickname,
     deleteEsim,
   }),
@@ -26,7 +28,7 @@ vi.mock('@/apis/esim', () => ({
 
 vi.mock('@/apis/reminder', () => ({
   useReminderApi: () => ({
-    saveEsimReminder: vi.fn(),
+    saveEsimReminder,
     deleteEsimReminder: vi.fn(),
   }),
 }))
@@ -236,10 +238,76 @@ describe('EsimProfileSection', () => {
   })
 
   beforeEach(() => {
+    enableEsim.mockReset()
+    saveEsimReminder.mockReset()
     updateEsimNickname.mockReset()
-    updateEsimNickname.mockResolvedValue({ data: { value: undefined } })
+    updateEsimNickname.mockResolvedValue(undefined)
     deleteEsim.mockReset()
     deleteEsim.mockResolvedValue(undefined)
+  })
+
+  it('withdraws delete confirmation when the refreshed profile is active', async () => {
+    const wrapper = mountSection()
+    await buttonWithText(wrapper, 'actions.delete', 1).trigger('click')
+    expect(wrapper.text()).toContain('modemDetail.confirm.delete')
+    await wrapper.setProps({ profiles: profiles.map((item) => ({ ...item, enabled: true })) })
+    expect(wrapper.text()).not.toContain('modemDetail.confirm.delete')
+    expect(deleteEsim).not.toHaveBeenCalled()
+  })
+
+  it('does not remove another secure element with the same local ID', async () => {
+    const other = { ...profiles[1], seId: 'other' }
+    const wrapper = mountSection({ profiles: [...profiles, other] })
+    await buttonWithText(wrapper, 'actions.delete', 1).trigger('click')
+    await buttonWithText(wrapper, 'actions.confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:profiles')).toEqual([[[profiles[0], other]]])
+  })
+
+  it('keeps reminder edits across refreshes and patches the latest inventory', async () => {
+    const wrapper = mountSection()
+    await buttonWithText(wrapper, 'reminder.title').trigger('click')
+    const nextAt = new Date(2099, 10, 20, 10, 30).toISOString()
+    await wrapper.get('#reminder-content').setValue('Keep this draft')
+    await wrapper.get('#reminder-time').setValue('2099-11-20T10:30')
+    const current = { ...profiles[0], name: 'New carrier', reminder: { nextAt, content: 'Old' } }
+    await wrapper.setProps({ profiles: [current] })
+    expect(wrapper.get('#reminder-content').element).toHaveProperty('value', 'Keep this draft')
+    saveEsimReminder.mockResolvedValueOnce({ nextAt, content: 'Keep this draft' })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('update:profiles')).toEqual([
+      [
+        [
+          {
+            ...current,
+            reminder: { nextAt, content: 'Keep this draft' },
+          },
+        ],
+      ],
+    ])
+    expect(current.reminder.content).toBe('Old')
+  })
+
+  it('ignores a late enable after returning to the original device', async () => {
+    let finish = () => {}
+    enableEsim.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+    )
+    const wrapper = mountSection()
+    const switches = wrapper.findAll('[role="switch"]')
+    await switches[switches.length - 1].trigger('click')
+    await buttonWithText(wrapper, 'actions.confirm').trigger('click')
+    await wrapper.setProps({ modemId: 'modem-2' })
+    await wrapper.setProps({ modemId: 'modem-1' })
+    await buttonWithText(wrapper, 'actions.delete', 1).trigger('click')
+    finish()
+    await flushPromises()
+    expect(wrapper.emitted('update:profiles')).toBeUndefined()
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect(wrapper.text()).toContain('modemDetail.confirm.delete')
   })
 
   it('starts a fresh assignment flow when the same profile is restored and deleted again', async () => {
@@ -298,8 +366,8 @@ describe('EsimProfileSection', () => {
 
   it('keeps the rename target and dialog open while the request is pending', async () => {
     let completeRequest: (() => void) | undefined
-    const request = new Promise<{ data: { value: undefined } }>((resolve) => {
-      completeRequest = () => resolve({ data: { value: undefined } })
+    const request = new Promise<undefined>((resolve) => {
+      completeRequest = () => resolve(undefined)
     })
     updateEsimNickname.mockReturnValueOnce(request)
     const items = profiles.map((profile) => ({ ...profile }))
@@ -333,10 +401,17 @@ describe('EsimProfileSection', () => {
     await buttonWithText(wrapper, 'actions.rename', 1).trigger('click')
     expect(wrapper.get<HTMLInputElement>('input[name="name"]').element.value).toBe('New name')
 
+    const refreshed = [{ ...items[0], number: '+12025550123' }, items[1]]
+    await wrapper.setProps({ profiles: refreshed })
     completeRequest?.()
     await flushPromises()
     expect(wrapper.find('input[name="name"]').exists()).toBe(false)
-    expect(items.map((profile) => profile.name)).toEqual(['New name', 'Inactive'])
+    const updated = [{ ...refreshed[0], name: 'New name', profileNickname: 'New name' }, items[1]]
+    expect(wrapper.emitted('update:profiles')).toEqual([[updated]])
+    expect(items[0].name).toBe('Active')
+    expect(refreshed[0].name).toBe('Active')
+    await wrapper.setProps({ profiles: updated })
+    expect(wrapper.text()).toContain('New name')
     expect(updateEsimNickname).toHaveBeenCalledExactlyOnceWith(
       'modem-1',
       'default',

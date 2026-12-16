@@ -6,7 +6,7 @@ import {
   SignalMedium,
   SignalZero,
   type LucideIcon,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 
 import type { Modem } from '@/types/modem'
 

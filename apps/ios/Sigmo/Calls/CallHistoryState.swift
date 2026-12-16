@@ -3,20 +3,34 @@ import Observation
 
 @MainActor @Observable
 final class CallHistoryState {
+    private struct Filter: Equatable, Sendable {
+        let search: String
+        let missed: Bool
+        let line: String
+    }
+
+    private struct Query: Equatable, Sendable {
+        let filter: Filter
+        let cursor: String
+    }
+
+    private let history = HistoryRead<Query, CommunicationPage<CallRecord>>()
     let session: BackendSession
     let modemID: String
     var search = ""
     var missedOnly = false
     private(set) var items: [CallRecord] = []
-    private(set) var loading = false
-    private(set) var loaded = false
+    var loading: Bool { history.loading }
+    private var loadedFilter: Filter?
+    var loaded: Bool { loadedFilter != nil }
     private(set) var cursor = ""
     private(set) var deleting = false
     var failure: BackendFailure?
     @ObservationIgnored private var revision = 0
-    @ObservationIgnored private var loadedSearch = ""
-    @ObservationIgnored private var loadedMissed = false
-    var hasMore: Bool { !cursor.isEmpty }
+    private var currentFilter: Filter? {
+        line.map { Filter(search: CallDigits.normalize(search), missed: missedOnly, line: $0.id) }
+    }
+    var hasMore: Bool { !cursor.isEmpty && loadedFilter == currentFilter }
 
     init(session: BackendSession, modemID: String) {
         self.session = session
@@ -42,36 +56,37 @@ final class CallHistoryState {
         return draft
     }
 
-    func load(more: Bool = false) async {
-        guard session.canAccessDevices, let line, !deleting, !Task.isCancelled else { return }
-        let query = CallDigits.normalize(search), missed = missedOnly
-        guard !more || (loaded && !loading && hasMore && loadedSearch == query && loadedMissed == missed) else { return }
-        revision += 1
-        let current = revision, modemID = modemID, next = more ? cursor : ""
-        loading = true
-        defer { if current == revision { loading = false } }
-        do {
-            let page = try await session.protectedRequest { api, token in
-                try await api.callHistory(search: query, cursor: next, missed: missed, modemID: modemID, token: token)
+    func load(more: Bool = false, event: Int? = nil) async {
+        guard session.canAccessDevices, let filter = currentFilter, !deleting, !Task.isCancelled else { return }
+        guard !more || (!loading && hasMore) else { return }
+        let request = Query(filter: filter, cursor: more ? cursor : "")
+        await history.load(request, in: session, event: event) { [session, modemID] in
+            try await session.protectedRequest { api, token in
+                try await api.callHistory(search: filter.search, cursor: request.cursor, missed: filter.missed,
+                                          modemID: modemID, token: token)
             }
-            guard current == revision, self.line?.matches(line) == true, !Task.isCancelled else { return }
-            var byID = Dictionary((more ? items : []).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            for record in page.items { byID[record.id] = record }
-            items = byID.values.map { (record: $0, date: $0.date) }
-                .sorted { ($0.date, $0.record.id) > ($1.date, $1.record.id) }.map(\.record)
-            cursor = page.nextCursor
-            loadedSearch = query
-            loadedMissed = missed
-            loaded = true
-            failure = nil
-        } catch { if current == revision, !Task.isCancelled { failure = .wrapping(error) } }
+        } publish: { result in
+            guard filter == currentFilter else { return }
+            switch result {
+            case .success(let page):
+                var byID = Dictionary(uniqueKeysWithValues: (more ? items : []).map { ($0.id, $0) })
+                for record in page.items { byID[record.id] = record }
+                items = byID.values.map { (record: $0, date: $0.date) }
+                    .sorted { ($0.date, $0.record.id) > ($1.date, $1.record.id) }.map(\.record)
+                cursor = page.nextCursor
+                loadedFilter = filter
+                failure = nil
+            case .failure(let error):
+                failure = .wrapping(error)
+            }
+        }
     }
 
     func delete(_ record: CallRecord) async -> Bool {
         guard record.terminal, let line, !deleting else { return false }
         revision += 1
-        loading = false
         let current = revision
+        history.invalidate()
         deleting = true
         defer { if current == revision { deleting = false } }
         do {
@@ -85,7 +100,15 @@ final class CallHistoryState {
         } catch { if current == revision, !Task.isCancelled { failure = .wrapping(error) }; return false }
     }
 
-    func clear() { revision += 1; items = []; cursor = ""; loaded = false; loading = false; deleting = false; failure = nil }
+    func clear() {
+        history.invalidate()
+        revision += 1
+        items = []
+        cursor = ""
+        loadedFilter = nil
+        deleting = false
+        failure = nil
+    }
 }
 
 @MainActor @Observable

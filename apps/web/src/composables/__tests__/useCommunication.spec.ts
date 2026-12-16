@@ -80,8 +80,8 @@ describe('communication modem choice', () => {
   it.each(['message', 'call'] as const)(
     'submits %s using the selected modem’s active SIM after a swap',
     async (mode) => {
-      api.getModems.mockResolvedValue({ data: ref([modem('a'), modem('b')]) })
-      api.getModem.mockResolvedValue({ data: ref(modem('b', 'replacement')) })
+      api.getModems.mockResolvedValue([modem('a'), modem('b')])
+      api.getModem.mockResolvedValue(modem('b', 'replacement'))
       api.send.mockResolvedValue({})
       dial.mockResolvedValue(true)
       const scope = effectScope(),
@@ -104,8 +104,8 @@ describe('communication modem choice', () => {
     },
   )
   it('does not send after leaving the composer while refreshing the modem', async () => {
-    api.getModems.mockResolvedValue({ data: ref([modem('a')]) })
-    let finish: ((response: { data: ReturnType<typeof ref<Modem>> }) => void) | undefined
+    api.getModems.mockResolvedValue([modem('a')])
+    let finish: ((response: Modem) => void) | undefined
     api.getModem.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -119,13 +119,13 @@ describe('communication modem choice', () => {
     state.message.value = 'Keep me'
     const pending = state.submit()
     scope.stop()
-    finish?.({ data: ref(modem('a')) })
+    finish?.(modem('a'))
     expect(await pending).toBe(false)
     expect(api.send).not.toHaveBeenCalled()
   })
   it('keeps a failed draft and never retries a submission', async () => {
-    api.getModems.mockResolvedValue({ data: ref([modem('a')]) })
-    api.getModem.mockResolvedValue({ data: ref(modem('a')) })
+    api.getModems.mockResolvedValue([modem('a')])
+    api.getModem.mockResolvedValue(modem('a'))
     api.send.mockRejectedValue(new Error('SIM changed'))
     const scope = effectScope()
     const state = scope.run(() => useCommunicationComposer(ref('10086'), ref('message')))
@@ -142,8 +142,8 @@ describe('communication modem choice', () => {
     'uses only the current modem for a device contact %s',
     async (mode) => {
       api.getModem
-        .mockResolvedValueOnce({ data: ref(modem('b')) })
-        .mockResolvedValueOnce({ data: ref(modem('b', 'replacement')) })
+        .mockResolvedValueOnce(modem('b'))
+        .mockResolvedValueOnce(modem('b', 'replacement'))
       api.send.mockResolvedValue({})
       dial.mockResolvedValue(true)
       const scope = effectScope()
@@ -170,8 +170,8 @@ describe('communication modem choice', () => {
   it.each(['missing', 'offline'])(
     'does not fall back to another modem when the current modem is %s',
     async (failure) => {
-      api.getModems.mockResolvedValue({ data: ref([modem('a')]) })
-      if (failure === 'missing') api.getModem.mockResolvedValue({ data: ref(null) })
+      api.getModems.mockResolvedValue([modem('a')])
+      if (failure === 'missing') api.getModem.mockResolvedValue(null)
       else api.getModem.mockRejectedValue(new Error('Offline'))
       const scope = effectScope()
       const state = scope.run(() =>
@@ -193,7 +193,7 @@ describe('communication modem choice', () => {
   )
 
   it('discards a pending submission when the modem context changes', async () => {
-    api.getModem.mockResolvedValue({ data: ref(modem('a')) })
+    api.getModem.mockResolvedValue(modem('a'))
     const fixedID = ref('a')
     const scope = effectScope()
     const state = scope.run(() =>
@@ -201,7 +201,7 @@ describe('communication modem choice', () => {
     )
     if (!state) throw new Error('missing composer')
     await flushPromises()
-    let finish: ((response: { data: ReturnType<typeof ref<Modem>> }) => void) | undefined
+    let finish: ((response: Modem) => void) | undefined
     api.getModem.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -210,10 +210,10 @@ describe('communication modem choice', () => {
     )
     state.message.value = 'Do not send'
     const pending = state.submit()
-    api.getModem.mockResolvedValue({ data: ref(modem('b')) })
+    api.getModem.mockResolvedValue(modem('b'))
     fixedID.value = 'b'
     await flushPromises()
-    finish?.({ data: ref(modem('a')) })
+    finish?.(modem('a'))
     expect(await pending).toBe(false)
     expect(state.selectedID.value).toBe('b')
     expect(state.message.value).toBe('')

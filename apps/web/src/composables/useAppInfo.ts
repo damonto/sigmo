@@ -14,8 +14,8 @@ export const useAppInfo = () => {
 
     isLoading.value = true
     try {
-      const { data } = await appApi.getAppInfo()
-      version.value = data.value?.version ?? ''
+      const data = await appApi.getAppInfo()
+      version.value = data?.version ?? ''
       hasLoaded.value = true
     } catch (err) {
       console.error('[useAppInfo] Failed to fetch app info:', err)

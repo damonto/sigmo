@@ -1,4 +1,23 @@
 const zh = {
+  http: {
+    invalid: '请求无效',
+    unauthorized: '未授权',
+    missing: '未找到',
+    timeout: '请求超时',
+    conflict: '请求冲突',
+    rate: '请求过于频繁',
+    server: '服务器错误',
+    error: '错误',
+    preload: '页面加载失败。请先保存修改并结束通话，再重新加载。',
+    reload: '重新加载',
+    later: '稍后',
+  },
+  draft: {
+    title: '放弃修改？',
+    message: '离开当前页面将丢失尚未保存的修改。',
+    stay: '留在当前页面',
+    discard: '放弃修改',
+  },
   automation: {
     clear: '清除自动化',
     title: '自动化',
@@ -255,6 +274,7 @@ const zh = {
     emptyMessages: '暂无短信。',
     emptyCalls: '暂无通话记录。',
     more: '加载更多',
+    jumpToLatest: '有新短信，跳到最新',
     older: '更早的短信',
     invalidHistoryResponse: '短信历史响应无效，请尝试刷新。',
     originalLine: '接管后仍保留原线路信息',
@@ -727,6 +747,13 @@ const zh = {
       actionFailed: 'Web Push 操作失败。',
     },
     mcp: {
+      retry: '重试',
+      failed: {
+        service: '无法加载 MCP 设置。',
+        keys: '无法加载 API 密钥。',
+        audit: '无法加载审计日志。',
+        devices: '无法加载设备列表，暂时不能创建密钥。',
+      },
       title: 'MCP 与 Agent Skills',
       description: '授权第三方 Agent 操作指定的 Sigmo Modem 功能。',
       securityTitle: '请保护 MCP 端点',
@@ -1073,6 +1100,7 @@ const zh = {
       copyIdentifier: '复制 {field}',
       identifierCopied: '已复制 {field}',
       update: '更新',
+      retry: '重试',
       loading: '加载中',
     },
     confirm: {
@@ -1381,6 +1409,7 @@ const zh = {
       internetDisconnectSuccess: 'Internet 已断开。',
       internetPreferencesSuccess: '连接偏好已更新。',
       internetPreferencesUpdateFailed: '连接偏好更新失败。',
+      deviceLoadFailed: '无法加载模块设置。',
       deviceTitle: '模块设置',
       aliasLabel: '模块别名',
       aliasPlaceholder: '输入模块别名',

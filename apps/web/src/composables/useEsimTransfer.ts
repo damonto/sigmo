@@ -244,10 +244,10 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     const revision = readRevision
     applyTransferEvent({ type: 'loading_sources' })
     try {
-      const { data } = await esimApi.getTransferSources(targetId)
+      const data = await esimApi.getTransferSources(targetId)
       if (!isCurrentRead(revision, targetId)) return
-      sources.value = data.value?.sources ?? []
-      ccidError.value = data.value?.ccidError ?? ''
+      sources.value = data?.sources ?? []
+      ccidError.value = data?.ccidError ?? ''
       applyTransferEvent({ type: 'ready' })
     } catch (err) {
       if (!isCurrentRead(revision, targetId)) return
@@ -272,13 +272,13 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     applyTransferEvent({ type: 'loading_profiles' })
     resetSelection()
     try {
-      const { data } = await esimApi.getTransferProfiles(targetId, {
+      const data = await esimApi.getTransferProfiles(targetId, {
         sourceType: source.type,
         sourceId: source.id,
         sourceImei: sourceImei.value.trim(),
       })
       if (!isCurrentRead(revision, targetId)) return
-      profiles.value = (data.value ?? []).filter((profile) => profile.supported === true)
+      profiles.value = (data ?? []).filter((profile) => profile.supported === true)
       applyTransferEvent({ type: 'ready' })
     } catch (err) {
       if (!isCurrentRead(revision, targetId)) return

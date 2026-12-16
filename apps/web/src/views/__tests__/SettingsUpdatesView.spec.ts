@@ -1,5 +1,4 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useAppUpdate } from '@/composables/useAppUpdate'
@@ -91,7 +90,7 @@ const stubs = {
 }
 
 const render = async (value: UpdateSnapshot) => {
-  api.settings.mockResolvedValue({ data: ref(value) })
+  api.settings.mockResolvedValue(value)
   const wrapper = mount(SettingsUpdatesView, { global: { stubs } })
   await flushPromises()
   return wrapper
@@ -208,9 +207,7 @@ describe('SettingsUpdatesView', () => {
 
   it('keeps monitoring across navigation and reuses progress when the page reopens', async () => {
     vi.useFakeTimers()
-    api.install.mockResolvedValue({
-      data: ref(snapshot({ state: 'downloading' })),
-    })
+    api.install.mockResolvedValue(snapshot({ state: 'downloading' }))
     api.installation.mockRejectedValue(new TypeError('Failed to fetch'))
     const wrapper = await render(snapshot())
     const install = wrapper
@@ -248,7 +245,7 @@ describe('SettingsUpdatesView', () => {
 
   it('resumes background requests when installation fails', async () => {
     vi.useFakeTimers()
-    api.install.mockResolvedValue({ data: ref(snapshot({ state: 'downloading' })) })
+    api.install.mockResolvedValue(snapshot({ state: 'downloading' }))
     api.installation.mockResolvedValue(snapshot({ state: 'failed', error: 'download failed' }))
     const wrapper = await render(snapshot())
     const install = wrapper
@@ -302,9 +299,7 @@ describe('SettingsUpdatesView', () => {
     expect(useAppUpdate().updating.value).toBe(false)
     expect(wrapper.text()).toContain('settings.updates.recoveryTimedOut')
 
-    api.settings.mockResolvedValue({
-      data: ref(snapshot({ state: 'failed', error: 'update failed' })),
-    })
+    api.settings.mockResolvedValue(snapshot({ state: 'failed', error: 'update failed' }))
     const retry = wrapper
       .findAll('button')
       .find((button) => button.text() === 'settings.updates.retry')

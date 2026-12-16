@@ -1,10 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref } from 'vue'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import type { VueWrapper } from '@vue/test-utils'
 import type {
   Conversation,
-  ConversationMessagesResponse,
   MessageResponse,
   MessageState,
 } from '@/types/message'
@@ -70,15 +69,13 @@ describe('useModemMessageThread', () => {
     conversation = fixtureConversation,
     state: Partial<MessageState> = {},
   ) => ({
-    data: ref<ConversationMessagesResponse>({
-      backendId: 'backend',
-      revision: 1,
-      unreadCount: ids.length,
-      ...state,
-      conversation: { ...conversation },
-      items: ids.map((id) => ({ ...fixtureMessage, id, conversationId: conversation.id })),
-      nextCursor,
-    }),
+    backendId: 'backend',
+    revision: 1,
+    unreadCount: ids.length,
+    ...state,
+    conversation: { ...conversation },
+    items: ids.map((id) => ({ ...fixtureMessage, id, conversationId: conversation.id })),
+    nextCursor,
   })
   const existingThread = (conversationId = ref('conversation-a')) => {
     let thread: ReturnType<typeof useModemMessageThread> | undefined
@@ -104,21 +101,15 @@ describe('useModemMessageThread', () => {
   })
   beforeEach(() => {
     vi.resetAllMocks()
-    api.sendMessage.mockResolvedValue({
-      data: { value: { to: '+8613800138000', conversationId: 'conversation-a' } },
-    })
+    api.sendMessage.mockResolvedValue({ to: '+8613800138000', conversationId: 'conversation-a' })
     api.getConversations.mockResolvedValue({
-      data: ref({
-        backendId: 'backend',
-        revision: 1,
-        unreadCount: 1,
-        items: [fixtureConversation],
-      }),
+      backendId: 'backend',
+      revision: 1,
+      unreadCount: 1,
+      items: [fixtureConversation],
     })
     api.getConversationMessages.mockResolvedValue(page([1]))
-    api.updateConversation.mockResolvedValue({
-      data: ref({ backendId: 'backend', revision: 2, unreadCount: 0 }),
-    })
+    api.updateConversation.mockResolvedValue({ backendId: 'backend', revision: 2, unreadCount: 0 })
   })
 
   it('loads known conversation pages directly and preserves exhausted progress during refresh', async () => {
@@ -168,7 +159,7 @@ describe('useModemMessageThread', () => {
   })
 
   it('caches the sent conversation ID when the initial lookup has no conversation', async () => {
-    api.getConversations.mockResolvedValueOnce({ data: ref({ items: [] }) })
+    api.getConversations.mockResolvedValueOnce({ items: [] })
     const thread = existingThread(ref(''))
     await flushPromises()
     await thread.fetchThreadMessages()
@@ -228,7 +219,7 @@ describe('useModemMessageThread', () => {
     expect(thread.items.value.map((message) => message.key)).toEqual(['3', '4', '5', '6'])
 
     const oldest = page([1, 2, 7])
-    const imported = oldest.data.value.items.find((message) => message.id === 7)
+    const imported = oldest.items.find((message) => message.id === 7)
     if (!imported) throw new Error('Missing late import fixture')
     imported.timestamp = '2026-05-28T10:00:00Z'
     api.getConversationMessages
@@ -335,7 +326,7 @@ describe('useModemMessageThread', () => {
     api.getConversationMessages.mockResolvedValueOnce(page([3, 4], 'older-page'))
     const thread = existingThread()
     await flushPromises()
-    api.getConversationMessages.mockResolvedValueOnce({ data: ref(null) })
+    api.getConversationMessages.mockResolvedValueOnce(null)
 
     await thread.fetchThreadMessages(true)
 
@@ -383,7 +374,9 @@ describe('useModemMessageThread', () => {
     )
     await thread.fetchThreadMessages()
     api.updateConversation.mockResolvedValueOnce({
-      data: ref({ backendId: 'backend', revision: 12, unreadCount: 0 }),
+      backendId: 'backend',
+      revision: 12,
+      unreadCount: 0,
     })
     await thread.markDisplayed(1)
     await thread.markDisplayed(1)
@@ -397,7 +390,7 @@ describe('useModemMessageThread', () => {
   it('keeps newer read state when an older acknowledgement or page completes', async () => {
     const thread = existingThread()
     await flushPromises()
-    let finish: ((result: { data: Ref<MessageState> }) => void) | undefined
+    let finish: ((result: MessageState) => void) | undefined
     api.updateConversation.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -414,11 +407,13 @@ describe('useModemMessageThread', () => {
     api.getConversationMessages.mockResolvedValueOnce(page([1], '', markedUnread, { revision: 3 }))
     await thread.fetchThreadMessages()
     if (!finish) throw new Error('Acknowledgement was not requested')
-    finish({ data: ref({ backendId: 'backend', revision: 2, unreadCount: 0 }) })
+    finish({ backendId: 'backend', revision: 2, unreadCount: 0 })
     await pending
 
     api.updateConversation.mockResolvedValueOnce({
-      data: ref({ backendId: 'backend', revision: 4, unreadCount: 0 }),
+      backendId: 'backend',
+      revision: 4,
+      unreadCount: 0,
     })
     await thread.markDisplayed(1)
     expect(api.updateConversation).toHaveBeenCalledTimes(2)
@@ -450,7 +445,9 @@ describe('useModemMessageThread', () => {
 
     await thread.fetchThreadMessages()
     api.updateConversation.mockResolvedValueOnce({
-      data: ref({ backendId: 'replacement', revision: 2, unreadCount: 0 }),
+      backendId: 'replacement',
+      revision: 2,
+      unreadCount: 0,
     })
     await thread.markDisplayed(2)
 
@@ -493,7 +490,7 @@ describe('useModemMessageThread', () => {
 
   it('uses the participant display number from fetched thread messages', async () => {
     api.getConversations.mockResolvedValueOnce({
-      data: ref({ items: [{ ...fixtureConversation, lineLabel: '', lineNumber: '+12025550123' }] }),
+      items: [{ ...fixtureConversation, lineLabel: '', lineNumber: '+12025550123' }],
     })
     api.getConversationMessages.mockResolvedValueOnce(
       page([1], '', { ...fixtureConversation, lineLabel: '', lineNumber: '+12025550123' }),

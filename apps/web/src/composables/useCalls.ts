@@ -6,39 +6,7 @@ import { callClientId, callInUseElsewhere } from '@/lib/callClient'
 import { hasWebPushSubscription } from '@/lib/webPush'
 import type { CallEventMessage, CallRecord, CallRoute } from '@/types/call'
 
-const terminalStates = new Set(['ended', 'failed'])
-const currentStates = new Set([
-  'dialing',
-  'ringing',
-  'answering',
-  'early_media',
-  'active',
-  'confirmed',
-  'ending',
-])
-
-const normalizeCall = (call: CallRecord): CallRecord => ({
-  ...call,
-  hold: call.hold || 'none',
-})
-
-const mergeCall = (items: CallRecord[], call: CallRecord) => {
-  call = normalizeCall(call)
-  const index = items.findIndex((item) => item.callID === call.callID)
-  if (index === -1) {
-    return [call, ...items]
-  }
-  const previous = items[index]
-  if (
-    previous &&
-    ((terminalStates.has(previous.state) && !terminalStates.has(call.state)) ||
-      Date.parse(previous.updatedAt) > Date.parse(call.updatedAt))
-  )
-    return items
-  const next = items.slice()
-  next[index] = call
-  return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-}
+import { terminalStates, currentStates, normalizeCall, mergeCall } from '@/lib/callState'
 
 export const useCalls = (
   modemId: ComputedRef<string>,
@@ -58,6 +26,7 @@ export const useCalls = (
   let eventReconnectTimer: number | null = null
   let eventReconnectAttempt = 0
   let loadRequestID = 0
+  let changesDuringLoad: Map<string, CallRecord> | undefined
   let connectionRevision = 0
   let dtmfQueue = Promise.resolve()
   const incomingNotifications = new Map<string, Notification>()
@@ -214,6 +183,7 @@ export const useCalls = (
         if (oldest) endedCalls.delete(oldest)
       }
     }
+    changesDuringLoad?.set(call.callID, call)
     const previousIncoming = incomingCall.value
     const previousActive = activeCall.value
     calls.value = callMatchesSearch(call)
@@ -266,12 +236,19 @@ export const useCalls = (
     if (!id || id === 'unknown') return
     const query = currentSearchQuery()
     const currentRequestID = ++loadRequestID
+    const changes = new Map<string, CallRecord>()
+    changesDuringLoad = changes
     isLoading.value = true
     errorMessage.value = ''
     try {
-      const { data } = await callApi.listCalls(id, query)
-      const nextCalls = (data.value ?? []).map(normalizeCall)
+      const data = await callApi.listCalls(id, query)
       if (currentRequestID !== loadRequestID) return
+      changesDuringLoad = undefined
+      // An incoming call can pin a new device while its initial list is still in flight.
+      let nextCalls = (data ?? []).map(normalizeCall)
+      for (const call of changes.values()) {
+        if (callMatchesSearch(call)) nextCalls = mergeCall(nextCalls, call)
+      }
       calls.value = nextCalls
       if (!query) {
         seedLiveCalls(nextCalls)
@@ -287,6 +264,7 @@ export const useCalls = (
       errorMessage.value = err instanceof Error ? err.message : 'Loading calls failed'
     } finally {
       if (currentRequestID === loadRequestID) {
+        changesDuringLoad = undefined
         isLoading.value = false
       }
     }
@@ -303,6 +281,7 @@ export const useCalls = (
     const conn = new WebSocket(buildCallEventsUrl(id))
     ws = conn
     conn.onopen = () => {
+      if (ws !== conn) return
       if (eventReconnectAttempt > 0) void loadCalls()
       eventReconnectAttempt = 0
     }
@@ -332,24 +311,24 @@ export const useCalls = (
     isDialing.value = true
     errorMessage.value = ''
     try {
-      const { data } = await callApi.dialCall(id, {
+      const data = await callApi.dialCall(id, {
         to: number,
         route,
         ...(expectedProfileId ? { expectedProfileId } : {}),
       })
       if (revision !== connectionRevision) return null
-      if (data.value) {
-        setCallState(data.value)
+      if (data) {
+        setCallState(data)
       }
-      return data.value ?? null
+      return data ?? null
     } catch (err) {
       if (revision !== connectionRevision) return null
       errorMessage.value = err instanceof Error ? err.message : 'Dial failed'
       // A lost HTTP response may hide an accepted dial. Reconcile, never replay.
       try {
-        const { data } = await callApi.listCalls(id)
+        const data = await callApi.listCalls(id)
         if (revision !== connectionRevision) return null
-        const accepted = data.value?.find(
+        const accepted = data?.find(
           (call) =>
             call.ownerClientId === callClientId() &&
             call.number === number &&
@@ -377,9 +356,9 @@ export const useCalls = (
     stopRing()
     errorMessage.value = ''
     try {
-      const { data } = await callApi.answerCall(id, call.callID)
+      const data = await callApi.answerCall(id, call.callID)
       if (revision !== connectionRevision) return
-      if (data.value) setCallState(data.value)
+      if (data) setCallState(data)
     } catch (err) {
       if (revision !== connectionRevision) return
       errorMessage.value = err instanceof Error ? err.message : 'Answer failed'
@@ -394,9 +373,9 @@ export const useCalls = (
     stopRing()
     errorMessage.value = ''
     try {
-      const { data } = await callApi.rejectCall(id, call.callID)
+      const data = await callApi.rejectCall(id, call.callID)
       if (revision !== connectionRevision) return
-      if (data.value) setCallState(data.value)
+      if (data) setCallState(data)
     } catch (err) {
       if (revision !== connectionRevision) return
       errorMessage.value = err instanceof Error ? err.message : 'Reject failed'
@@ -411,9 +390,9 @@ export const useCalls = (
     stopRing()
     errorMessage.value = ''
     try {
-      const { data } = await callApi.hangupCall(id, call.callID)
+      const data = await callApi.hangupCall(id, call.callID)
       if (revision !== connectionRevision) return
-      if (data.value) setCallState(data.value)
+      if (data) setCallState(data)
     } catch (err) {
       if (revision !== connectionRevision) return
       errorMessage.value = err instanceof Error ? err.message : 'Hang up failed'
@@ -427,9 +406,9 @@ export const useCalls = (
     const revision = connectionRevision
     errorMessage.value = ''
     try {
-      const { data } = await callApi.holdCall(id, call.callID)
+      const data = await callApi.holdCall(id, call.callID)
       if (revision !== connectionRevision) return
-      if (data.value) setCallState(data.value)
+      if (data) setCallState(data)
     } catch (err) {
       if (revision !== connectionRevision) return
       errorMessage.value = err instanceof Error ? err.message : 'Hold failed'
@@ -443,9 +422,9 @@ export const useCalls = (
     const revision = connectionRevision
     errorMessage.value = ''
     try {
-      const { data } = await callApi.resumeCall(id, call.callID)
+      const data = await callApi.resumeCall(id, call.callID)
       if (revision !== connectionRevision) return
-      if (data.value) setCallState(data.value)
+      if (data) setCallState(data)
     } catch (err) {
       if (revision !== connectionRevision) return
       errorMessage.value = err instanceof Error ? err.message : 'Resume failed'
@@ -494,6 +473,7 @@ export const useCalls = (
     modemId,
     () => {
       connectionRevision++
+      changesDuringLoad = undefined
       loadRequestID++
       isLoading.value = false
       isDialing.value = false

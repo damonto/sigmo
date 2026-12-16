@@ -38,9 +38,13 @@ struct ProfileConnectionScope {
 
     func refreshModem() async throws {
         try check()
-        await detail.session.refreshModem(modemID)
+        let result = await detail.session.refreshModem(modemID)
         try check()
-        if let failure = detail.session.detailFailures[modemID] { throw failure }
+        switch result {
+        case .refreshed: return
+        case .failed(let failure): throw failure
+        case .invalidated: throw CancellationError()
+        }
     }
 
     func read<Value: Sendable>(_ operation: @escaping @Sendable (BackendAPI, String?) async throws -> Value) async throws -> Value {

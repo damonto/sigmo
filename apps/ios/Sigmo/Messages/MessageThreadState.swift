@@ -7,6 +7,8 @@ final class MessageThreadState {
         case available, inactive, locked, unavailable
     }
 
+    private typealias Pagination = MessagePagination<ConversationMessagePage>
+    private let history = HistoryRead<String, Pagination>()
     let session: BackendSession
     private(set) var conversation: SMSConversation
     var draft = ""
@@ -14,13 +16,14 @@ final class MessageThreadState {
     private(set) var messages: [SMSMessage] = []
     private(set) var cursor = ""
     private(set) var loaded = false
-    private(set) var loading = false
+    var loading: Bool { history.loading }
     private(set) var sending = false
     private var loadFailure: BackendFailure?
     private(set) var sendFailure: BackendFailure?
     var failure: BackendFailure? { sendFailure ?? loadFailure }
     private(set) var badge: MessageBadge?
     private(set) var snapshotBadge: MessageBadge?
+    private var latestBadgeRevision: Int64 { max(badge?.revision ?? -1, snapshotBadge?.revision ?? -1) }
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var acknowledged: Int64
     @ObservationIgnored private var manuallyUnread: Bool
@@ -45,54 +48,32 @@ final class MessageThreadState {
     }
     var canSend: Bool { replyAvailability == .available }
 
-    func load(more: Bool = false) async {
-        guard !sending, !Task.isCancelled, session.canAccessDevices, !more || (!loading && !cursor.isEmpty) else { return }
-        revision += 1
-        let current = revision
-        loading = true
-        defer { if current == revision { loading = false } }
-        do {
-            try await loadPage(more: more, current: current)
-        } catch { if current == revision, !Task.isCancelled { loadFailure = .wrapping(error) } }
+    func load(more: Bool = false, event: Int? = nil) async {
+        guard !sending, !more || (!loading && !cursor.isEmpty) else { return }
+        let id = conversation.id
+        await history.load(more ? cursor : "", in: session, event: event) {
+            [session, messages, cursor, headCursor, loaded] in
+            try await Pagination.load(existing: messages, cursor: cursor, head: headCursor, more: more, preserve: loaded) { next in
+                let page = try await session.protectedRequest { api, token in
+                    try await api.conversationMessagePage(id, cursor: next, token: token)
+                }
+                guard page.conversation.id == id else { throw BackendFailure.local("api.invalidResponse") }
+                return page
+            }
+        } publish: { result in
+            switch result {
+            case .success(let page): apply(page)
+            case .failure(let error): loadFailure = .wrapping(error)
+            }
+        }
     }
 
-    private func loadPage(more: Bool, current: Int) async throws {
-        let id = conversation.id, next = more ? cursor : ""
-        var page = try await session.protectedRequest { api, token in
-            try await api.conversationMessagePage(id, cursor: next, token: token)
-        }
-        var received = page.items
-        var receivedIDs = Set(received.map(\.id))
-        let refreshedHead = page.nextCursor
-        let known = Set(messages.map(\.id))
-        var overlapping = !known.isDisjoint(with: page.items.map(\.id))
-        var visited: Set<String> = [next]
-        // Backdated arrivals require the new snapshot even when its head overlaps.
-        // Skip already displayed pages on demand instead of refetching them on every poll.
-        while !page.nextCursor.isEmpty {
-            let catchingUp = !more && loaded && !known.isEmpty && !overlapping && received.count < 1000
-            let skippingKnown = more && !page.items.isEmpty && page.items.allSatisfy { known.contains($0.id) }
-            guard catchingUp || skippingKnown else { break }
-            let next = page.nextCursor
-            guard visited.insert(next).inserted else { throw BackendFailure.local("api.invalidResponse") }
-            page = try await session.protectedRequest { api, token in
-                try await api.conversationMessagePage(id, cursor: next, token: token)
-            }
-            let ids = Set(page.items.map(\.id))
-            guard ids.isEmpty ? page.nextCursor.isEmpty : !ids.isSubset(of: receivedIDs) else {
-                throw BackendFailure.local("api.invalidResponse")
-            }
-            receivedIDs.formUnion(ids)
-            received.append(contentsOf: page.items)
-            overlapping = !known.isDisjoint(with: page.items.map(\.id))
-        }
-        guard current == revision, !Task.isCancelled, page.conversation.id == id else { return }
-        var byID = Dictionary(uniqueKeysWithValues: (more || overlapping ? messages : []).map { ($0.id, $0) })
-        for message in received { byID[message.id] = message }
-        messages = byID.values.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
-        if more || !loaded || !overlapping || refreshedHead != headCursor { cursor = page.nextCursor }
-        if !more { headCursor = refreshedHead }
-        if page.revision >= max(badge?.revision ?? -1, snapshotBadge?.revision ?? -1) {
+    private func apply(_ result: Pagination) {
+        let page = result.lastPage
+        messages = result.messages.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+        cursor = result.cursor
+        headCursor = result.head
+        if page.revision >= latestBadgeRevision {
             conversation.readThroughMessageId = page.conversation.readThroughMessageId
             conversation.markedUnread = page.conversation.markedUnread
             conversation.unreadCount = page.conversation.unreadCount
@@ -113,6 +94,7 @@ final class MessageThreadState {
                 try await api.updateConversation(conversationID, read: ConversationRead(readThroughMessageId: id, markedUnread: false), token: token)
             }
             guard !Task.isCancelled, current == revision else { return }
+            guard result.revision >= latestBadgeRevision else { return }
             acknowledged = max(acknowledged, id)
             manuallyUnread = false
             badge = result
@@ -120,30 +102,23 @@ final class MessageThreadState {
         } catch { /* A later visible-message acknowledgment retries a canceled/offline read. */ }
     }
 
-    func send() async {
-        guard canSend, !sending, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    @discardableResult
+    func send() async -> String? {
+        guard canSend, !sending, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         revision += 1
         let current = revision
         let submission = SMSSubmission(to: conversation.participant, text: draft, expectedProfileId: sendingProfileID)
         let modemID = conversation.modemId
+        history.invalidate()
         sending = true
         sendFailure = nil
         do {
             let sent = try await session.protectedRequest { api, token in try await api.sendMessage(modemID: modemID, submission: submission, token: token) }
-            guard current == revision else { return }
+            guard current == revision else { return nil }
             draft = ""
-            if let id = sent.conversationId, id != conversation.id,
-               let snapshot = try? await session.protectedRequest({ api, token in try await api.conversations(modemID: modemID, token: token) }) {
-                guard current == revision else { return }
-                if let replacement = snapshot.items.first(where: { $0.id == id }) {
-                    conversation = replacement
-                    messages = []; cursor = ""; headCursor = nil; loaded = false; badge = nil; snapshotBadge = nil
-                    replacementProfileID = nil
-                    acknowledged = replacement.readThroughMessageId
-                    manuallyUnread = replacement.markedUnread
-                }
-            }
+            replacementProfileID = nil
             sending = false
+            if let id = sent.conversationId, id != conversation.id { return id }
             await load()
         } catch {
             if current == revision {
@@ -153,10 +128,11 @@ final class MessageThreadState {
                 if !Task.isCancelled { await load() }
             }
         }
-        if current == revision || !sending { sending = false }
+        return nil
     }
 
     func clear() {
+        history.invalidate()
         revision += 1
         messages = []
         cursor = ""
@@ -164,7 +140,6 @@ final class MessageThreadState {
         draft = ""
         replacementProfileID = nil
         sending = false
-        loading = false
         loaded = false
         loadFailure = nil
         sendFailure = nil

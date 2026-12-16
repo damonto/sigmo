@@ -2,11 +2,13 @@ import SwiftUI
 
 struct MessageThreadView: View {
     @Bindable var state: MessageThreadState
+    let list: MessagesState
     var inline = false
+    let select: (SMSConversation) -> Void
     @Environment(CallsState.self) private var calls
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.nativePush) private var push
     @State private var confirmCall = false
+    @State private var confirmLineChange = false
     @State private var pendingSend: UUID?
     @State private var visibleReadPosition: ReadPosition?
 
@@ -39,10 +41,10 @@ struct MessageThreadView: View {
     var body: some View {
         Group {
             if inline {
-                content
-                    .insetBar(edge: .top) {
-                        conversationTitle.padding(.horizontal).padding(.vertical, 8)
-                    }
+                VStack(spacing: 0) {
+                    conversationTitle.padding(.horizontal).padding(.top, 8)
+                    content
+                }
             } else {
                 content
                     .navigationTitle(calls.name(number: state.conversation.participant, session: state.session, region: regionCode))
@@ -63,13 +65,14 @@ struct MessageThreadView: View {
             NavigationLink { SaveContactNumberView(session: state.session, number: state.conversation.participant) } label: { Label("communication.addContact", systemImage: "person.crop.circle.badge.plus") }
         }
         .detailErrorAlert(state.failure)
-        .foregroundTask {
-            await state.load()
+        .foregroundTask(id: push?.eventRevision) {
+            await state.load(event: push?.eventRevision)
         }
-        .task(id: push?.eventRevision) { if scenePhase == .active { await state.load() } }
         .task(id: pendingSend) {
             guard let pendingSend, !Task.isCancelled else { return }
-            await state.send()
+            if let target = await list.sendReply(from: state), self.pendingSend == pendingSend {
+                select(target)
+            }
             if self.pendingSend == pendingSend { self.pendingSend = nil }
         }
         .foregroundTask(id: ReadIdentity(position: visibleReadPosition, loading: state.loading)) {
@@ -155,26 +158,41 @@ struct MessageThreadView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("message-participant")
             if state.canUseActive {
-                Menu {
-                    Button { state.useActiveProfile() } label: {
-                        Text("\(detailText("communication.useCurrentLine")) · \(state.modem?.communicationLabel ?? "")")
-                    }
-                        .accessibilityIdentifier("message-use-current-sim")
+                Button {
+                    confirmLineChange = true
                 } label: {
                     HStack(spacing: 4) {
-                        Text(sendingLine)
-                            .accessibilityIdentifier("message-line")
+                        lineLabel
                         Image(systemName: "chevron.down")
-                    }.font(.caption)
+                    }
+                    .font(.caption)
+                    .frame(minHeight: inline ? 44 : nil)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel(Text(sendingLine))
                 .accessibilityIdentifier("message-line-picker")
+                .confirmationDialog("communication.useCurrentLine", isPresented: $confirmLineChange) {
+                    Button {
+                        state.useActiveProfile()
+                    } label: {
+                        Text("\(detailText("communication.useCurrentLine")) · \(state.modem?.communicationLabel ?? "")")
+                    }
+                    .accessibilityIdentifier("message-use-current-sim")
+                    Button("common.cancel", role: .cancel) {}
+                }
             } else {
-                Text(sendingLine)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("message-line")
+                lineLabel
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: inline ? 44 : nil)
             }
         }
         .lineLimit(1)
+    }
+
+    private var lineLabel: some View {
+        Text(sendingLine)
+            .font(.caption)
+            .accessibilityIdentifier("message-line")
     }
 
     private var timeline: some View {
@@ -186,7 +204,7 @@ struct MessageThreadView: View {
                                    if let previous = visibleReadPosition, previous.conversationID == conversationID,
                                       previous.messageID >= id { return }
                                    visibleReadPosition = ReadPosition(conversationID: conversationID, messageID: id)
-                               }, refresh: { await state.load() })
+                               }, refresh: { await state.load(event: push?.eventRevision) })
             .id(conversationID)
     }
 }

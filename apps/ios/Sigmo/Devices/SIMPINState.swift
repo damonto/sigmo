@@ -209,7 +209,11 @@ final class SIMPINState {
         await readStatus()
         guard page == revision, target == identity, !Task.isCancelled else { return }
         retainFailedAction(action, token: simToken)
-        await session.refreshModem(id)
+        await session.invalidateModemReads(id)
+        guard page == revision, target == identity, !Task.isCancelled else { return }
+        let result = await session.refreshModem(id)
+        guard page == revision, target == identity, !Task.isCancelled else { return }
+        if case .invalidated = result { status = nil }
     }
 
     private func retainFailedAction(_ submitted: SIMPINAction, token: String?) {

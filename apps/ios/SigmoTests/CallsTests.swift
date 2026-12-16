@@ -253,6 +253,26 @@ final class CallsTests: XCTestCase {
         XCTAssertFalse(history.hasMore)
     }
 
+    func testHistoryCursorCannotFollowAReplacementSIM() async throws {
+        let fixture = CallsFixture()
+        await fixture.setPagedHistory((0..<51).map { CallsFixture.record("history-\($0)", state: "ended") })
+        let (_, session, _) = try await setup(fixture)
+        let history = CallHistoryState(session: session, modemID: "device-1")
+        await history.load()
+        XCTAssertTrue(history.hasMore)
+
+        await fixture.changeSIM(to: "replacement")
+        await session.refresh(force: true)
+        XCTAssertFalse(history.hasMore)
+        let before = await fixture.count(method: "GET", suffix: "/api/v1/calls")
+        await history.load(more: true)
+        let after = await fixture.count(method: "GET", suffix: "/api/v1/calls")
+        XCTAssertEqual(after, before)
+
+        await history.load()
+        XCTAssertTrue(history.hasMore)
+    }
+
     private func beginRecording(_ calls: CallsState, audio: Bool = true) async throws -> UUID {
         await calls.toggleRecording()
         let id = try XCTUnwrap(calls.recordings.activeID)
@@ -642,6 +662,24 @@ final class CallsTests: XCTestCase {
         XCTAssertFalse(calls.hasCall)
     }
 
+    func testCallUpdatesCheckModemAndCompareUUIDsByValue() async throws {
+        let (calls, _, line) = try await setup(CallsFixture())
+        var record = CallsFixture.record("incoming", state: "ringing", direction: "incoming", owner: "")
+        record.callUUID = "11223344-ABCD-4321-8ABC-0123456789AB"
+        record.modemId = line.modemID
+        XCTAssertTrue(calls.ingest(record, line: line))
+
+        record.state = "ended"
+        record.modemId = "another-modem"
+        XCTAssertFalse(calls.ingest(record, line: line))
+        XCTAssertTrue(calls.hasCall)
+
+        record.modemId = line.modemID
+        record.callUUID = record.callUUID?.lowercased()
+        XCTAssertTrue(calls.ingest(record, line: line))
+        XCTAssertFalse(calls.hasCall)
+    }
+
     func testAnotherClientAnswerEndsOnlyTheLocalPresentation() async throws {
         let fixture = CallsFixture()
         let (calls, _, line) = try await setup(fixture)
@@ -838,7 +876,7 @@ final class CallsTests: XCTestCase {
 
     func testSystemCallbackBundleUsesAppActivitiesWithoutSiriExtension() throws {
         let activities = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSUserActivityTypes") as? [String])
-        XCTAssertEqual(activities, [INStartCallIntentIdentifier, CallsState.legacyAudioActivityType])
+        XCTAssertEqual(activities, [INSendMessageIntentIdentifier, INStartCallIntentIdentifier, CallsState.legacyAudioActivityType])
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSSiriUsageDescription"))
         if let directory = Bundle.main.builtInPlugInsURL {
             let extensions = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -1113,13 +1151,53 @@ final class CallsTests: XCTestCase {
         }
     }
 
+    func testDelayedRingingReadCannotEndConnectedSocketCall() async throws {
+        let gate = SettingsRequestGate()
+        let fixture = CallsFixture()
+        let (calls, _, line) = try await setup(fixture, afterResponse: { request in
+            if request.url?.path.hasSuffix("/calls/late-ring") == true { await gate.wait() }
+        })
+        var record = CallsFixture.record("late-ring", state: "ringing", direction: "incoming", owner: "")
+        record.startedAt = Date.now.addingTimeInterval(-70).ISO8601Format()
+        try await fixture.publish(record)
+        calls.ingest(record, line: line)
+        let id = try XCTUnwrap(calls.primary?.id)
+        let poll = Task { await calls.reconcile() }
+        await gate.waitForCaller()
+        record.state = "active"
+        record.ownerClientId = calls.clientID
+        record.updatedAt = Date.now.addingTimeInterval(1).ISO8601Format()
+        try await fixture.publish(record)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while calls.primary?.record?.connected != true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await gate.release()
+        await poll.value
+        XCTAssertEqual(calls.primary?.id, id)
+        XCTAssertEqual(calls.primary?.record?.state, "active")
+        record.state = "ended"
+        calls.ingest(record, line: line)
+        calls.foreground = false
+        await calls.reconcile()
+    }
+
     func testStaleSnapshotAndOriginalLineCallback() async throws {
         let (calls, session, line) = try await setup(CallsFixture())
         await calls.dial(number: "10086", line: line)
         var stale = try XCTUnwrap(calls.primary?.record)
         stale.state = "ringing"; stale.updatedAt = "2000-01-01T00:00:00Z"
-        calls.ingest(stale, line: line)
+        stale.direction = "incoming"
+        stale.startedAt = stale.updatedAt
+        let id = try XCTUnwrap(calls.primary?.id)
+        calls.reconcile(stale, line: line, id: id)
+        stale.updatedAt = "2099-01-01T00:00:00Z"
+        XCTAssertFalse(calls.ingest(stale, line: line, id: id))
+        stale.state = "ended"
+        stale.callUUID = UUID().uuidString
+        XCTAssertFalse(calls.ingest(stale, line: line, id: id))
         XCTAssertEqual(calls.primary?.record?.state, "active")
+        XCTAssertEqual(calls.primary?.id, id)
         XCTAssertEqual(calls.callbackLine(for: "10086"), line)
         await session.logout()
         XCTAssertNil(calls.callbackLine(for: "10086"))

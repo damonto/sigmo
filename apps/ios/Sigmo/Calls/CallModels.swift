@@ -21,6 +21,12 @@ struct CallRecord: Codable, Hashable, Identifiable, Sendable {
     var updatedAt: String
 
     var id: String { callID }
+    var uuid: UUID? { callUUID.flatMap(UUID.init(uuidString:)) }
+
+    func belongs(to line: CallLine) -> Bool {
+        profileId == line.profileID && (modemId == nil || modemId == line.modemID)
+    }
+
     var terminal: Bool { state == "ended" || state == "failed" }
     var incoming: Bool { direction == "incoming" && (state == "ringing" || state == "answering") }
     var connected: Bool { state == "active" || state == "confirmed" }
@@ -32,19 +38,11 @@ struct CallRecord: Codable, Hashable, Identifiable, Sendable {
     var stateLabel: String { NSLocalizedString("calls.state.\(state)", value: state, comment: "") }
     var routeLabel: String { NSLocalizedString("calls.route.\(route)", value: route, comment: "") }
     var reasonLabel: String { NSLocalizedString("calls.reason.\(reason)", value: reason, comment: "") }
-    var date: Date { Self.date(startedAt) ?? .distantPast }
-
-    static func date(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
-    }
+    var date: Date { BackendTimestamp.parse(startedAt) ?? .distantPast }
 
     func duration(at now: Date = .now) -> String {
-        guard let start = Self.date(answeredAt) else { return "" }
-        let end = Self.date(endedAt) ?? (terminal ? Self.date(updatedAt) ?? now : now)
+        guard let start = BackendTimestamp.parse(answeredAt) else { return "" }
+        let end = BackendTimestamp.parse(endedAt) ?? (terminal ? BackendTimestamp.parse(updatedAt) ?? now : now)
         let seconds = max(0, Int(end.timeIntervalSince(start)))
         if seconds >= 3600 { return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
@@ -52,7 +50,7 @@ struct CallRecord: Codable, Hashable, Identifiable, Sendable {
 
     func supersedes(_ previous: CallRecord) -> Bool {
         if previous.terminal && !terminal { return false }
-        return (Self.date(updatedAt) ?? .distantPast) >= (Self.date(previous.updatedAt) ?? .distantPast)
+        return (BackendTimestamp.parse(updatedAt) ?? .distantPast) >= (BackendTimestamp.parse(previous.updatedAt) ?? .distantPast)
     }
 }
 
@@ -94,7 +92,7 @@ struct CallbackRoute: Codable, Hashable, Sendable {
     let line: CallLine
     let startedAt: String
 
-    var date: Date { CallRecord.date(startedAt) ?? .distantPast }
+    var date: Date { BackendTimestamp.parse(startedAt) ?? .distantPast }
 }
 
 struct SystemCallbackRequest: Identifiable, Equatable, Sendable {

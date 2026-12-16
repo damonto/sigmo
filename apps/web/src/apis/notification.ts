@@ -3,8 +3,8 @@ import { fetchJson } from '@/lib/fetch'
 import type { NotificationsResponse } from '@/types/notification'
 
 export const useNotificationApi = () => {
-  const getNotifications = (id: string) => {
-    return fetchJson<NotificationsResponse>(`modems/${id}/notifications`)
+  const getNotifications = (id: string, signal?: AbortSignal) => {
+    return fetchJson<NotificationsResponse>(`modems/${id}/notifications`, { signal })
   }
 
   const resendNotification = (id: string, seId: string, sequence: string) => {

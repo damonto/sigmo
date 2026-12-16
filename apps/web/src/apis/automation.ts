@@ -10,9 +10,9 @@ const collection = (profileId: string) =>
   `sim-profiles/${encodeURIComponent(profileId)}/automations`
 
 const value = async <T>(path: string, options: RequestInit): Promise<T> => {
-  const { data } = await fetchJson<T>(path, options, true)
-  if (data.value === undefined) throw new Error('Empty automation response')
-  return data.value
+  const data = await fetchJson<T>(path, options, true)
+  if (data === undefined) throw new Error('Empty automation response')
+  return data
 }
 
 /** Uses authenticated, quiet requests so task content stays out of fetch logs. */

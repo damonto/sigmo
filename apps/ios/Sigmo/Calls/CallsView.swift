@@ -6,14 +6,23 @@ struct CallsView: View {
     @Binding var dialpad: CallDialpadRequest?
     @Binding var recordingsPresented: Bool
     @Environment(CallsState.self) private var calls
-    @Environment(\.scenePhase) private var scenePhase
     @State private var deleting: CallRecord?
     @State private var pendingDeletion: CallRecord?
     @State private var replacementCall: CallRecord?
     @State private var pendingDial: (number: String, line: CallLine)?
 
-    private struct Refresh: Equatable { let access: Int; let line: String? }
-    private struct Filter: Equatable { let search: String; let missed: Bool }
+    private struct Refresh: Equatable {
+        let access: Int
+        let line: String?
+        let search: String
+        let missed: Bool
+        let revision: Int
+    }
+
+    private var refreshIdentity: Refresh {
+        Refresh(access: state.session.accessRevision, line: state.line?.id,
+                search: state.search, missed: state.missedOnly, revision: calls.revision)
+    }
 
     var body: some View {
         List {
@@ -61,15 +70,10 @@ struct CallsView: View {
                     .allowsHitTesting(false)
             }
         }
-        .refreshable { await state.load() }
+        .refreshable { await state.load(event: calls.revision) }
         .detailErrorAlert($state.failure)
-        .foregroundTask(id: Refresh(access: state.session.accessRevision, line: state.line?.id)) {
-            await state.load()
-        }
-        .task(id: calls.revision) { if scenePhase == .active { await state.load() } }
-        .task(id: Filter(search: state.search, missed: state.missedOnly)) {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            if scenePhase == .active { await state.load() }
+        .foregroundTask(id: refreshIdentity, debouncingSearch: state.search) {
+            await state.load(event: calls.revision)
         }
         .task(id: pendingDeletion?.id) {
             guard let record = pendingDeletion, !Task.isCancelled else { return }

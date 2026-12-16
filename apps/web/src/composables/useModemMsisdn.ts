@@ -1,6 +1,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { sessionRevision } from '@/lib/authSession'
 import { useModemApi } from '@/apis/modem'
 import { formatPhoneDisplay, formatPhoneInput, phoneNumberChars } from '@/lib/phoneNumberInput'
 import type { Modem } from '@/types/modem'
@@ -33,27 +34,38 @@ export const useModemMsisdn = ({ modemId, modem, refreshModem, onSuccess }: Opti
     msisdnText.value = value?.number ? formatPhoneDisplay(value.number) : ''
   }
 
+  let visit = 0
   watch(
-    modem,
-    () => resetMsisdnInput(),
-    { immediate: true },
+    [modemId, sessionRevision, () => modem.value?.sim?.identifier],
+    (_, __, cleanup) => {
+      isMsisdnUpdating.value = false
+      cleanup(() => {
+        visit++
+      })
+    },
+    { immediate: true, flush: 'sync' },
   )
+
+  watch(modem, () => resetMsisdnInput(), { immediate: true })
 
   const handleMsisdnUpdate = async () => {
     const targetId = modemId.value
-    if (!targetId) return false
+    const current = visit
+    if (!targetId || modem.value?.id !== targetId) return false
     if (!isMsisdnValid.value || isMsisdnUpdating.value) return false
     isMsisdnUpdating.value = true
     try {
       await modemApi.updateMsisdn(targetId, msisdnValue.value)
+      if (current !== visit) return false
       await refreshModem(targetId)
+      if (current !== visit) return false
       onSuccess?.(t('modemDetail.settings.msisdnSuccess'))
       return true
     } catch (err) {
       console.error('[useModemMsisdn] Failed to update MSISDN:', err)
       return false
     } finally {
-      isMsisdnUpdating.value = false
+      if (current === visit) isMsisdnUpdating.value = false
     }
   }
 

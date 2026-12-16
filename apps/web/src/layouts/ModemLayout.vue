@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
-import { ContactRound, LayoutDashboard, MessageSquare, Phone, Settings } from 'lucide-vue-next'
+import { ContactRound, LayoutDashboard, MessageSquare, Phone, Settings } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 

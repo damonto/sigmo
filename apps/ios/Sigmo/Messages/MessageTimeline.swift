@@ -16,7 +16,7 @@ struct MessageTimelineItem: Identifiable {
     }
 
     init(_ message: CommunicationMessage, source: String) {
-        id = message.id; text = message.text; timestamp = CallRecord.date(message.timestamp)
+        id = message.id; text = message.text; timestamp = message.$timestamp
         status = message.status; incoming = message.incoming
         self.source = source
         reassigned = message.historyProfileId != message.profileId

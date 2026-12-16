@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
-import { ContactRound, Plus } from 'lucide-vue-next'
+import { ContactRound, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import CommunicationPageHeader from '@/components/communication/CommunicationPageHeader.vue'
 import CommunicationSearchInput from '@/components/communication/CommunicationSearchInput.vue'

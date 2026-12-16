@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MapPin } from 'lucide-vue-next'
+import { MapPin } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import { Button } from '@/components/ui/button'

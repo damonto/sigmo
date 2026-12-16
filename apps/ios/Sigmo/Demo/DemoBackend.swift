@@ -269,7 +269,7 @@ private struct DemoMessage: Encodable {
 
     var sms: SMSMessage {
         SMSMessage(id: id, conversationId: conversationId, profileId: profileId, sender: sender,
-                   recipient: recipient, text: text, timestamp: CallRecord.date(timestamp) ?? .now,
+                   recipient: recipient, text: text, timestamp: BackendTimestamp.parse(timestamp) ?? .now,
                    status: incoming ? "received-unread" : "stored-sent", incoming: incoming)
     }
 }

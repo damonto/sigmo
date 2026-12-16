@@ -1,15 +1,14 @@
-import { computed, ref, watch, type ComputedRef } from 'vue'
+import { computed, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useModemApi } from '@/apis/modem'
-import type { Modem } from '@/types/modem'
+import { useModemResource } from '@/composables/useModemResource'
 
 export const useModemOverview = (modemId: ComputedRef<string>) => {
   const { t } = useI18n()
-  const modemApi = useModemApi()
-
-  const modem = ref<Modem | null>(null)
-  const isModemLoading = ref(false)
+  const { modem, isLoading: isModemLoading, invalidate } = useModemResource(modemId, true)
+  const fetchModem = async (id: string) => {
+    if (id === modemId.value) await invalidate()
+  }
 
   const currentOperatorLabel = computed(() => {
     if (modem.value?.airplaneMode) return t('modemDetail.settings.networkAirplaneModeStatus')
@@ -35,29 +34,6 @@ export const useModemOverview = (modemId: ComputedRef<string>) => {
     const value = modem.value?.accessTechnology?.trim()
     return value && value.length > 0 ? value : t('modemDetail.settings.networkUnknown')
   })
-
-  const fetchModem = async (id: string) => {
-    if (isModemLoading.value) return
-    isModemLoading.value = true
-    try {
-      const { data } = await modemApi.getModem(id)
-      modem.value = data.value ?? null
-    } finally {
-      isModemLoading.value = false
-    }
-  }
-
-  watch(
-    modemId,
-    async (id) => {
-      if (!id) {
-        modem.value = null
-        return
-      }
-      await fetchModem(id)
-    },
-    { immediate: true },
-  )
 
   return {
     modem,

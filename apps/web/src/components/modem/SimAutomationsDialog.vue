@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
-import { CalendarClock, Save } from 'lucide-vue-next'
+import { CalendarClock, Save } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import ClearScheduleButton from '@/components/ClearScheduleButton.vue'

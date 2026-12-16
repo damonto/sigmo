@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PhoneCall, PhoneIncoming, PhoneOutgoing } from 'lucide-vue-next'
+import { PhoneCall, PhoneIncoming, PhoneOutgoing } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'

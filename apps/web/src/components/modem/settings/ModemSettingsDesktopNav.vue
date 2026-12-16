@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Globe2, RadioTower, Smartphone } from 'lucide-vue-next'
+import { Globe2, RadioTower, Smartphone } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 

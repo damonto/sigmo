@@ -1,5 +1,6 @@
-import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
+import { sessionRevision } from '@/lib/authSession'
 import { resolveAPIWebSocketURL } from '@/lib/apiUrl'
 import type { EsimDownloadPreview } from '@/types/esim'
 
@@ -84,9 +85,10 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
   }
 
   const closeWebSocket = () => {
-    if (!ws) return
-    ws.close()
+    stopInstallingTimer()
+    const previous = ws
     ws = null
+    previous?.close()
   }
 
   const setProgress = (value: number) => {
@@ -165,6 +167,10 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     }
   }
 
+  const isActive = computed(() =>
+    ['connecting', 'progress', 'confirmation', 'preview'].includes(downloadState.value),
+  )
+
   const startDownload = (payload: InstallPayload) => {
     if (!modemId.value || modemId.value === 'unknown') return
     closeWebSocket()
@@ -174,8 +180,10 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     downloadState.value = 'connecting'
     setStage('initializing')
 
-    ws = new WebSocket(buildWsUrl(modemId.value))
-    ws.onopen = () => {
+    const conn = new WebSocket(buildWsUrl(modemId.value))
+    ws = conn
+    conn.onopen = () => {
+      if (ws !== conn) return
       sendMessage({
         type: 'start',
         seId: normalizedPayload.seId,
@@ -184,7 +192,8 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
         confirmationCode: normalizedPayload.confirmationCode,
       })
     }
-    ws.onmessage = (event) => {
+    conn.onmessage = (event) => {
+      if (ws !== conn) return
       try {
         const message = JSON.parse(event.data) as DownloadServerMessage
         handleServerMessage(message)
@@ -192,14 +201,16 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
         console.error('[useEsimDownload] Failed to parse message:', err)
       }
     }
-    ws.onerror = () => {
+    conn.onerror = () => {
+      if (ws !== conn) return
       if (downloadState.value === 'completed') return
       downloadState.value = 'error'
       errorType.value = 'failed'
       stopInstallingTimer()
       closeWebSocket()
     }
-    ws.onclose = () => {
+    conn.onclose = () => {
+      if (ws !== conn) return
       if (
         downloadState.value === 'completed' ||
         downloadState.value === 'error' ||
@@ -215,6 +226,7 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
   }
 
   const confirmPreview = (accept: boolean) => {
+    if (downloadState.value !== 'preview') return
     sendMessage({ type: 'confirm', accept })
     if (!accept) {
       sendMessage({ type: 'cancel' })
@@ -227,7 +239,7 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
 
   const submitConfirmationCode = (code: string) => {
     const normalized = code.trim()
-    if (!normalized) return
+    if (!normalized || downloadState.value !== 'confirmation') return
     sendMessage({ type: 'confirmation_code', code: normalized })
     downloadState.value = 'progress'
   }
@@ -243,12 +255,11 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     resetState()
   }
 
-  onBeforeUnmount(() => {
-    closeWebSocket()
-    stopInstallingTimer()
-  })
+  watch([modemId, sessionRevision], closeDialog, { flush: 'sync' })
+  onBeforeUnmount(closeWebSocket)
 
   return {
+    isActive,
     downloadState,
     downloadStage,
     progress,

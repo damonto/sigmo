@@ -44,7 +44,7 @@ export const useWebPush = () => {
         api.getOverview(),
         currentPushSubscription(),
       ])
-      const currentOverview = response.data.value ?? null
+      const currentOverview = response ?? null
       overview.value = currentOverview
       currentEndpoint.value = browserSubscription?.endpoint ?? ''
       const serverSubscription = currentOverview?.subscriptions.find(
@@ -74,7 +74,7 @@ export const useWebPush = () => {
     errorMessage.value = ''
     try {
       const response = await api.updateEnabled(value)
-      overview.value = response.data.value ?? overview.value
+      overview.value = response ?? overview.value
     } catch (err) {
       errorMessage.value = err instanceof Error ? err.message : 'Update Web Push failed'
       throw err
@@ -125,7 +125,7 @@ export const useWebPush = () => {
         }
       }
       const response = await api.getOverview()
-      overview.value = response.data.value ?? overview.value
+      overview.value = response ?? overview.value
       return true
     } catch (err) {
       errorMessage.value = err instanceof Error ? err.message : 'Enable Web Push failed'
@@ -163,7 +163,7 @@ export const useWebPush = () => {
     errorMessage.value = ''
     try {
       const response = await api.renameSubscription(subscription.id, label)
-      const updated = response.data.value
+      const updated = response
       if (updated && overview.value) {
         overview.value.subscriptions = overview.value.subscriptions.map((item) =>
           item.id === updated.id ? updated : item,

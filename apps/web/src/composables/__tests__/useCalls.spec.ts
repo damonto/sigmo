@@ -122,8 +122,8 @@ const call = (patch: Partial<CallRecord> = {}): CallRecord => ({
 })
 
 const deferredList = () => {
-  let resolve!: (value: { data: ReturnType<typeof ref<CallRecord[]>> }) => void
-  const promise = new Promise<{ data: ReturnType<typeof ref<CallRecord[]>> }>((done) => {
+  let resolve!: (value: CallRecord[]) => void
+  const promise = new Promise<CallRecord[]>((done) => {
     resolve = done
   })
   return { promise, resolve }
@@ -158,6 +158,17 @@ const mountComposable = (initialSearch = '') => {
 }
 
 describe('useCalls', () => {
+  it('keeps an incoming call observed after the initial read began', async () => {
+    const pending = deferredList()
+    api.listCalls.mockReturnValueOnce(pending.promise)
+    const { phone } = mountComposable()
+    phone.observeCall(call())
+    pending.resolve([])
+    await flushPromises()
+    expect(phone.incomingCall.value?.callID).toBe('call-1')
+    expect(phone.recentCalls.value).toHaveLength(1)
+  })
+
   it('ignores late ringing after a terminal event and prevents another owner controls', async () => {
     const { phone } = mountComposable()
     await flushPromises()
@@ -180,7 +191,7 @@ describe('useCalls', () => {
     await flushPromises()
     api.dialCall.mockRejectedValueOnce(new TypeError('connection lost'))
     const accepted = call({ state: 'active', direction: 'outgoing', ownerClientId: callClientId() })
-    api.listCalls.mockResolvedValueOnce({ data: ref([accepted]) })
+    api.listCalls.mockResolvedValueOnce([accepted])
     expect(await phone.dial(accepted.number)).toEqual(accepted)
     expect(api.dialCall).toHaveBeenCalledTimes(1)
   })
@@ -194,20 +205,14 @@ describe('useCalls', () => {
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.stubGlobal('AudioContext', FakeAudioContext)
     vi.stubGlobal('Notification', FakeNotification)
-    api.listCalls.mockResolvedValue({ data: ref([]) })
-    api.dialCall.mockResolvedValue({ data: ref(call({ direction: 'outgoing', state: 'dialing' })) })
-    api.answerCall.mockResolvedValue({
-      data: ref(call({ state: 'active', answeredAt: '2026-05-27T00:00:10Z' })),
-    })
-    api.rejectCall.mockResolvedValue({
-      data: ref(call({ state: 'ended', endedAt: '2026-05-27T00:00:10Z' })),
-    })
-    api.hangupCall.mockResolvedValue({
-      data: ref(call({ state: 'ended', endedAt: '2026-05-27T00:00:10Z' })),
-    })
-    api.holdCall.mockResolvedValue({ data: ref(call({ state: 'active', hold: 'local' })) })
-    api.resumeCall.mockResolvedValue({ data: ref(call({ state: 'active', hold: 'none' })) })
-    api.sendDTMF.mockResolvedValue({ data: ref(undefined) })
+    api.listCalls.mockResolvedValue([])
+    api.dialCall.mockResolvedValue(call({ direction: 'outgoing', state: 'dialing' }))
+    api.answerCall.mockResolvedValue(call({ state: 'active', answeredAt: '2026-05-27T00:00:10Z' }))
+    api.rejectCall.mockResolvedValue(call({ state: 'ended', endedAt: '2026-05-27T00:00:10Z' }))
+    api.hangupCall.mockResolvedValue(call({ state: 'ended', endedAt: '2026-05-27T00:00:10Z' }))
+    api.holdCall.mockResolvedValue(call({ state: 'active', hold: 'local' }))
+    api.resumeCall.mockResolvedValue(call({ state: 'active', hold: 'none' }))
+    api.sendDTMF.mockResolvedValue(undefined)
   })
 
   it('opens call events and surfaces incoming calls with a foreground notification', async () => {
@@ -230,8 +235,8 @@ describe('useCalls', () => {
   it('ignores an old dial after leaving and returning to the same modem', async () => {
     const { wrapper, phone, modemId } = mountComposable()
     await flushPromises()
-    const first = deferred<{ data: ReturnType<typeof ref<CallRecord>> }>()
-    const second = deferred<{ data: ReturnType<typeof ref<CallRecord>> }>()
+    const first = deferred<CallRecord>()
+    const second = deferred<CallRecord>()
     api.dialCall.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     const oldDial = phone.dial('10086')
     const socket = FakeWebSocket.instances[0]
@@ -243,7 +248,7 @@ describe('useCalls', () => {
     modemId.value = 'modem-1'
     await flushPromises()
     const newDial = phone.dial('10010')
-    first.resolve({ data: ref(call({ direction: 'outgoing', state: 'active' })) })
+    first.resolve(call({ direction: 'outgoing', state: 'active' }))
     expect(await oldDial).toBeNull()
     expect(phone.isDialing.value).toBe(true)
     expect(phone.activeCall.value).toBeNull()
@@ -253,7 +258,7 @@ describe('useCalls', () => {
       state: 'active',
       number: '10010',
     })
-    second.resolve({ data: ref(accepted) })
+    second.resolve(accepted)
     expect(await newDial).toEqual(accepted)
     expect(phone.isDialing.value).toBe(false)
     expect(phone.activeCall.value?.callID).toBe('new-call')
@@ -269,7 +274,7 @@ describe('useCalls', () => {
   ] as const)('isolates a late %s response from the next modem', async (action, request) => {
     const { wrapper, phone, modemId } = mountComposable()
     await flushPromises()
-    const response = deferred<{ data: ReturnType<typeof ref<CallRecord>> }>()
+    const response = deferred<CallRecord>()
     api[request].mockReturnValueOnce(response.promise)
     const pending = phone[action](call({ state: 'active' }))
     modemId.value = 'modem-2'
@@ -280,7 +285,7 @@ describe('useCalls', () => {
       type: 'call',
       call: current,
     })
-    response.resolve({ data: ref(call({ state: 'ended' })) })
+    response.resolve(call({ state: 'ended' }))
     await pending
     expect(phone.activeCall.value).toEqual(current)
     expect(phone.recentCalls.value).toEqual([current])
@@ -292,14 +297,14 @@ describe('useCalls', () => {
     await flushPromises()
     const current = call({ state: 'active' })
     FakeWebSocket.instances[0]?.message({ type: 'call', call: current })
-    const response = deferred<{ data: ReturnType<typeof ref<undefined>> }>()
+    const response = deferred<undefined>()
     api.sendDTMF.mockReturnValueOnce(response.promise)
     const first = phone.sendDTMF(current, '1')
     await flushPromises()
     expect(api.sendDTMF).toHaveBeenCalledTimes(1)
     const second = phone.sendDTMF(current, '2')
     FakeWebSocket.instances[0]?.message({ type: 'call', call: call({ state: 'ended' }) })
-    response.resolve({ data: ref(undefined) })
+    response.resolve(undefined)
     await first
     expect(await second).toBe(false)
     expect(api.sendDTMF).toHaveBeenCalledTimes(1)
@@ -309,7 +314,7 @@ describe('useCalls', () => {
   it('ignores remote DTMF without updating calls or triggering actions', async () => {
     FakeNotification.permission = 'granted'
     const active = call({ state: 'active' })
-    api.listCalls.mockResolvedValue({ data: ref([active]) })
+    api.listCalls.mockResolvedValue([active])
     const { phone, wrapper } = mountComposable()
     await flushPromises()
 
@@ -374,7 +379,7 @@ describe('useCalls', () => {
 
   it('surfaces an already-ringing incoming call from the initial call list', async () => {
     FakeNotification.permission = 'granted'
-    api.listCalls.mockResolvedValue({ data: ref([call()]) })
+    api.listCalls.mockResolvedValue([call()])
 
     const { phone } = mountComposable()
     await flushPromises()
@@ -386,9 +391,9 @@ describe('useCalls', () => {
   })
 
   it('restores an answering call from the initial call list', async () => {
-    api.listCalls.mockResolvedValue({
-      data: ref([call({ state: 'answering', answeredAt: '2026-05-27T00:00:10Z' })]),
-    })
+    api.listCalls.mockResolvedValue([
+      call({ state: 'answering', answeredAt: '2026-05-27T00:00:10Z' }),
+    ])
 
     const { phone } = mountComposable()
     await flushPromises()
@@ -398,22 +403,20 @@ describe('useCalls', () => {
   })
 
   it('restores early media and confirmed calls from the initial call list', async () => {
-    api.listCalls.mockResolvedValue({
-      data: ref([
-        call({
-          callID: 'call-confirmed',
-          direction: 'outgoing',
-          state: 'confirmed',
-          updatedAt: '2026-05-27T00:00:20Z',
-        }),
-        call({
-          callID: 'call-early',
-          direction: 'outgoing',
-          state: 'early_media',
-          updatedAt: '2026-05-27T00:00:10Z',
-        }),
-      ]),
-    })
+    api.listCalls.mockResolvedValue([
+      call({
+        callID: 'call-confirmed',
+        direction: 'outgoing',
+        state: 'confirmed',
+        updatedAt: '2026-05-27T00:00:20Z',
+      }),
+      call({
+        callID: 'call-early',
+        direction: 'outgoing',
+        state: 'early_media',
+        updatedAt: '2026-05-27T00:00:10Z',
+      }),
+    ])
 
     const { phone } = mountComposable()
     await flushPromises()
@@ -424,15 +427,15 @@ describe('useCalls', () => {
 
   it('closes stale incoming notifications when refreshed calls are no longer ringing', async () => {
     FakeNotification.permission = 'granted'
-    api.listCalls.mockResolvedValueOnce({ data: ref([call()]) })
+    api.listCalls.mockResolvedValueOnce([call()])
     const { phone } = mountComposable()
     await flushPromises()
     const notification = notifications[0]
     expect(notification?.closed).toBe(false)
 
-    api.listCalls.mockResolvedValueOnce({
-      data: ref([call({ state: 'active', answeredAt: '2026-05-27T00:00:10Z' })]),
-    })
+    api.listCalls.mockResolvedValueOnce([
+      call({ state: 'active', answeredAt: '2026-05-27T00:00:10Z' }),
+    ])
     await phone.loadCalls()
 
     expect(phone.incomingCall.value).toBeNull()
@@ -487,9 +490,9 @@ describe('useCalls', () => {
   })
 
   it('reloads calls with the search query and keeps nonmatching socket events out of the list', async () => {
-    api.listCalls.mockResolvedValueOnce({
-      data: ref([call({ callID: 'matched-call', number: '+12242255559', state: 'ended' })]),
-    })
+    api.listCalls.mockResolvedValueOnce([
+      call({ callID: 'matched-call', number: '+12242255559', state: 'ended' }),
+    ])
     const { phone } = mountComposable('(224) 225')
     await flushPromises()
 
@@ -540,15 +543,11 @@ describe('useCalls', () => {
     searchQuery.value = '224'
     await flushPromises()
 
-    second.resolve({
-      data: ref([call({ callID: 'new-search', number: '+12242255559', state: 'ended' })]),
-    })
+    second.resolve([call({ callID: 'new-search', number: '+12242255559', state: 'ended' })])
     await flushPromises()
     expect(phone.recentCalls.value.map((item) => item.callID)).toEqual(['new-search'])
 
-    first.resolve({
-      data: ref([call({ callID: 'old-search', number: '+15551234567', state: 'ended' })]),
-    })
+    first.resolve([call({ callID: 'old-search', number: '+15551234567', state: 'ended' })])
     await flushPromises()
 
     expect(phone.recentCalls.value.map((item) => item.callID)).toEqual(['new-search'])
@@ -612,8 +611,8 @@ describe('useCalls', () => {
     const resolvers: Array<() => void> = []
     api.sendDTMF.mockImplementation(
       () =>
-        new Promise<{ data: ReturnType<typeof ref<void>> }>((resolve) => {
-          resolvers.push(() => resolve({ data: ref(undefined) }))
+        new Promise<void>((resolve) => {
+          resolvers.push(() => resolve(undefined))
         }),
     )
     const { phone } = mountComposable()

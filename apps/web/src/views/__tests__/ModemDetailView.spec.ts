@@ -30,7 +30,8 @@ const detailHarness = vi.hoisted(() => ({
   isSELoading: undefined as Ref<boolean> | undefined,
   refreshModemList: vi.fn(),
   fetchModemDetail: vi.fn(),
-  fetchEsimProfiles: vi.fn(),
+  invalidateEsimProfiles: vi.fn(),
+  setPhysicalReminder: vi.fn(),
   resetMsisdnInput: vi.fn(),
   handleMsisdnUpdate: vi.fn(),
   handleInternetConnect: vi.fn(),
@@ -87,6 +88,7 @@ vi.mock('vue-router', async () => {
   routeHarness.route = reactive({ params: { id: 'modem-1' } })
   return {
     createRouter: () => ({
+      beforeResolve: vi.fn(),
       beforeEach: vi.fn(),
       currentRoute: {
         value: {
@@ -141,7 +143,8 @@ vi.mock('@/composables/useModemDetail', async () => {
       isEsimModem: computed(() => detailHarness.modem?.value?.simKind === 'euicc'),
       fetchModemDetail: detailHarness.fetchModemDetail,
       fetchSEs: vi.fn(),
-      fetchEsimProfiles: detailHarness.fetchEsimProfiles,
+      invalidateEsimProfiles: detailHarness.invalidateEsimProfiles,
+      setPhysicalReminder: detailHarness.setPhysicalReminder,
     }),
   }
 })
@@ -190,6 +193,7 @@ vi.mock('@/composables/useEsimDownload', async () => {
   const { ref } = await vi.importActual<typeof import('vue')>('vue')
   return {
     useEsimDownload: () => ({
+      isActive: ref(false),
       downloadState: ref('idle'),
       downloadStage: ref('initializing'),
       progress: ref(0),
@@ -320,6 +324,8 @@ const mountView = () =>
         },
         ModemDetailCard: true,
         ReminderDialog: {
+          name: 'ReminderDialog',
+          emits: ['save', 'clear'],
           props: ['open'],
           template: '<section v-if="open" data-testid="reminder-dialog"></section>',
         },
@@ -337,7 +343,11 @@ const mountView = () =>
           template:
             '<button data-testid="install-esim" :disabled="disabled" @click="!disabled && $emit(\'click\')"><slot /></button>',
         },
-        EsimInstallDialog: true,
+        EsimInstallDialog: {
+          name: 'EsimInstallDialog',
+          props: { open: Boolean },
+          template: '<div />',
+        },
         EsimTransferDialog: true,
         EsimDiscoverDialog: true,
         EsimDownloadProgressModal: true,
@@ -629,7 +639,7 @@ describe('ModemDetailView', () => {
       await flushPromises()
 
       expect(detailHarness.refreshModemList).toHaveBeenCalledOnce()
-      expect(detailHarness.fetchModemDetail).toHaveBeenCalledExactlyOnceWith(device.id)
+      expect(detailHarness.fetchModemDetail).toHaveBeenCalledExactlyOnceWith(device.id, true)
     },
   )
 
@@ -644,7 +654,7 @@ describe('ModemDetailView', () => {
     await flushPromises()
 
     expect(api.unlockSim).toHaveBeenCalledWith('modem-1', '1234')
-    expect(detailHarness.fetchModemDetail).toHaveBeenCalledWith('modem-1')
+    expect(detailHarness.fetchModemDetail).toHaveBeenCalledWith('modem-1', true)
     expect(wrapper.find('[data-testid="pin-dialog"]').exists()).toBe(false)
   })
 
@@ -767,6 +777,36 @@ describe('ModemDetailView', () => {
       ?.trigger('click')
 
     expect(wrapper.find('[data-testid="reminder-dialog"]').exists()).toBe(true)
+  })
+
+  it('discards reminder completion after the physical SIM changes', async () => {
+    const resource = detailHarness.modem
+    if (!resource) throw new Error('missing modem resource')
+    resource.value = physicalModem()
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('Renew the plan'))
+      ?.trigger('click')
+    const dialog = wrapper.getComponent({ name: 'ReminderDialog' })
+    let finish = () => {}
+    reminderApi.deletePhysicalReminder.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+    )
+    dialog.vm.$emit('clear')
+    dialog.vm.$emit('clear')
+    expect(reminderApi.deletePhysicalReminder).toHaveBeenCalledExactlyOnceWith(
+      'modem-1',
+      resource.value.sim.identifier,
+    )
+    resource.value.sim.identifier = 'replacement'
+    finish()
+    await flushPromises()
+    expect(detailHarness.setPhysicalReminder).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="reminder-dialog"]').exists()).toBe(false)
   })
 
   it('shows SIM Application session errors', async () => {

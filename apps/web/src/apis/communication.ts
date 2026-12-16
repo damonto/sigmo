@@ -1,4 +1,4 @@
-import { fetchJson, useFetch } from '@/lib/fetch'
+import { fetchBlob, fetchJson } from '@/lib/fetch'
 import { sessionRevision } from '@/lib/authSession'
 import type { CallRecord } from '@/types/call'
 import type {
@@ -14,9 +14,9 @@ import type {
 } from '@/types/communication'
 
 const value = async <T>(path: string, options?: RequestInit): Promise<T> => {
-  const { data } = await fetchJson<T>(path, options)
-  if (data.value === undefined) throw new Error('Empty response')
-  return data.value
+  const data = await fetchJson<T>(path, options)
+  if (data === undefined) throw new Error('Empty response')
+  return data
 }
 const query = (filter: HistoryFilter) =>
   new URLSearchParams(
@@ -61,14 +61,7 @@ export const communicationApi = {
     ),
   deleteContact: (id: string) =>
     fetchJson<void>(`contacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  avatar: async (id: string): Promise<Blob> => {
-    const request = useFetch(`contacts/${encodeURIComponent(id)}/avatar`, {
-      immediate: false,
-    }).blob()
-    await request.execute(true)
-    if (!request.data.value) throw new Error('Empty avatar')
-    return request.data.value
-  },
+  avatar: (id: string) => fetchBlob(`contacts/${encodeURIComponent(id)}/avatar`),
   saveAvatar: (id: string, image: Blob) =>
     value<Contact>(`contacts/${encodeURIComponent(id)}/avatar`, {
       method: 'PUT',

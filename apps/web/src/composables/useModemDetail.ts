@@ -18,6 +18,8 @@ export const useModemDetail = () => {
     isLoading,
     error: modemError,
     refresh: refreshModemResource,
+    setPhysicalReminder,
+    invalidate,
   } = useModemResource(computed(() => modemId.value))
   const seInfo = ref<SEsResponse | null>(null)
   const esimProfiles = ref<EsimProfile[]>([])
@@ -25,6 +27,7 @@ export const useModemDetail = () => {
   const isEsimProfilesLoading = ref(false)
   let seRequest: Promise<void> | undefined
   let profileRequest: Promise<void> | undefined
+  let profileRevision = 0
   let detailRequest:
     | { id: string; revision: number; refreshingOverview: boolean; promise: Promise<void> }
     | undefined
@@ -72,9 +75,9 @@ export const useModemDetail = () => {
     isSELoading.value = true
 
     try {
-      const { data } = await seApi.getSEs(id)
+      const data = await seApi.getSEs(id)
       if (current !== generation || !isCurrentEsimModem(id)) return
-      seInfo.value = data.value ?? null
+      seInfo.value = data ?? null
     } catch (err) {
       if (current !== generation || !isCurrentEsimModem(id)) return
       console.error('[useModemDetail] Failed to fetch SE info:', err)
@@ -86,32 +89,37 @@ export const useModemDetail = () => {
     }
   }
 
-  const readEsimProfiles = async (id: string) => {
+  async function readProfileSnapshot(id: string) {
+    const data = await esimApi.getEsims(id)
+    return (data?.ses ?? []).flatMap((group) =>
+      group.profiles.map((profile) =>
+        mapEsimProfile({
+          ...profile,
+          seId: profile.seId || group.id,
+          seLabel: profile.seLabel || group.label,
+          seEid: profile.seEid || group.eid,
+        }),
+      ),
+    )
+  }
+
+  async function readEsimProfiles(id: string) {
     const current = generation
     isEsimProfilesLoading.value = true
     try {
-      const { data } = await esimApi.getEsims(id)
-      if (current !== generation || !isCurrentEsimModem(id)) return
-      if (data.value) {
-        esimProfiles.value = data.value.ses.flatMap((group) =>
-          group.profiles.map((profile) =>
-            mapEsimProfile({
-              ...profile,
-              seId: profile.seId || group.id,
-              seLabel: profile.seLabel || group.label,
-              seEid: profile.seEid || group.eid,
-            }),
-          ),
-        )
-      } else {
-        esimProfiles.value = []
+      for (;;) {
+        const revision = profileRevision
+        // The HTTP adapter handles request errors. An unavailable inventory must disable actions.
+        const profiles = await readProfileSnapshot(id).catch(() => undefined)
+        if (current !== generation || !isCurrentEsimModem(id)) return
+        // Edits and installations must supersede both stale results and stale failures.
+        if (revision !== profileRevision) continue
+        esimProfiles.value = profiles ?? []
+        return
       }
-    } catch (err) {
-      if (current !== generation || !isCurrentEsimModem(id)) return
-      console.error('[useModemDetail] Failed to fetch eSIM profiles:', err)
-      esimProfiles.value = []
     } finally {
       if (current === generation) {
+        profileRequest = undefined
         isEsimProfilesLoading.value = false
       }
     }
@@ -128,18 +136,28 @@ export const useModemDetail = () => {
   }
   const fetchEsimProfiles = (id: string): Promise<void> => {
     if (!isCurrentEsimModem(id)) return Promise.resolve()
-    if (profileRequest) return profileRequest
-    const request = readEsimProfiles(id).finally(() => {
-      if (profileRequest === request) profileRequest = undefined
-    })
-    profileRequest = request
-    return request
+    profileRequest ??= readEsimProfiles(id)
+    return profileRequest
   }
 
-  const fetchModemDetail = (id: string): Promise<void> => {
+  function invalidateEsimProfiles(id: string) {
+    if (!isCurrentEsimModem(id)) return Promise.resolve()
+    profileRevision++
+    return fetchEsimProfiles(id)
+  }
+
+  const fetchModemDetail = (id: string, afterWrite = false): Promise<void> => {
     if (disposed) return Promise.resolve()
     const revision = sessionRevision()
-    if (detailRequest?.id === id && detailRequest.revision === revision)
+    if (afterWrite) {
+      if (modemId.value !== id) return Promise.resolve()
+      generation++
+      seRequest = undefined
+      profileRequest = undefined
+      isSELoading.value = false
+      isEsimProfilesLoading.value = false
+    }
+    if (!afterWrite && detailRequest?.id === id && detailRequest.revision === revision)
       return detailRequest.promise
 
     // Publish ownership before changing modemId, which can synchronously rebind the resource.
@@ -150,7 +168,8 @@ export const useModemDetail = () => {
       promise: Promise.resolve()
         .then(async () => {
           if (detailRequest !== request) return
-          await refreshModemResource()
+          if (afterWrite) await invalidate()
+          else await refreshModemResource()
           if (detailRequest !== request || revision !== sessionRevision()) return
           request.refreshingOverview = false
           await Promise.all([fetchSEs(id), fetchEsimProfiles(id)])
@@ -198,7 +217,13 @@ export const useModemDetail = () => {
   return {
     modem,
     seInfo,
-    esimProfiles,
+    esimProfiles: computed({
+      get: () => esimProfiles.value,
+      set: (profiles: EsimProfile[]) => {
+        profileRevision++
+        esimProfiles.value = profiles
+      },
+    }),
     isLoading,
     isSELoading,
     isEsimProfilesLoading,
@@ -207,8 +232,10 @@ export const useModemDetail = () => {
     isSIMKindUnknown: computed(() => modem.value?.simKind === 'unknown'),
     isPhysicalModem: computed(() => modem.value?.simKind === 'physical'),
     isEsimModem: computed(() => modem.value?.simKind === 'euicc'),
+    setPhysicalReminder,
     fetchModemDetail,
     fetchSEs,
     fetchEsimProfiles,
+    invalidateEsimProfiles,
   }
 }

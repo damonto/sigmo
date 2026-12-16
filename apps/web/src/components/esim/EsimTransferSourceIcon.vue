@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CreditCard, Smartphone } from 'lucide-vue-next'
+import { CreditCard, Smartphone } from '@lucide/vue'
 import type { EsimTransferSource } from '@/types/esim'
 
 const props = defineProps<{

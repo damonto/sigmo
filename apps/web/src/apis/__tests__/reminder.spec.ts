@@ -14,6 +14,17 @@ describe('useReminderApi', () => {
     content: 'Renew',
   }
 
+  it('derives the next run from the submitted time on an empty success', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
+    await expect(
+      useReminderApi().savePhysicalReminder('modem-1', '8985', payload),
+    ).resolves.toEqual({
+      nextAt: payload.scheduledAt,
+      repeatDays: 7,
+      content: 'Renew',
+    })
+  })
+
   const tests = [
     {
       name: 'saves physical SIM reminder',

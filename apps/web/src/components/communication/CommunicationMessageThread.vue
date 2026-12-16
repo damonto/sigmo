@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, useTemplateRef, watch } from 'vue'
-import { MessageSquare, Phone, UserPlus } from 'lucide-vue-next'
+import { ref, useTemplateRef } from 'vue'
+import { MessageSquare, Phone, UserPlus } from '@lucide/vue'
+import { useMessageScroll } from '@/composables/useMessageScroll'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 
@@ -39,21 +40,13 @@ const {
 const action = ref<'message' | 'call'>()
 const deleting = ref(false)
 const messagesContainer = useTemplateRef<HTMLElement>('messagesContainer')
-const atBottom = ref(true)
-const updateScrollPosition = () => {
-  const element = messagesContainer.value
-  if (element) atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 80
-}
-watch(
+const { hasNewMessages, updateScrollPosition, scrollToBottom, loadOlder } = useMessageScroll(
+  messagesContainer,
   () => messages.value[messages.value.length - 1]?.id,
-  (id, previous) => {
-    const element = messagesContainer.value
-    if (element && id !== undefined && (previous === undefined || atBottom.value)) {
-      element.scrollTop = element.scrollHeight
-    }
-  },
-  { flush: 'post' },
+  () => threadID.value,
+  () => load(true),
 )
+
 const remove = async () => {
   if (await deleteCurrent(threadID.value)) {
     await router.replace({ name: 'messages' })
@@ -112,13 +105,10 @@ const remove = async () => {
           variant="outline"
           class="w-full"
           :disabled="loading"
-          @click="load(true)"
+          @click="loadOlder"
           >{{ t('communication.older') }}</Button
         >
-        <MessageThreadSkeleton
-          v-if="loading && cursor"
-          :count="2"
-        />
+
         <HistoryMessage
           v-for="message in messages"
           :key="message.id"
@@ -129,6 +119,14 @@ const remove = async () => {
         />
       </template>
     </div>
+    <Button
+      v-if="hasNewMessages"
+      size="sm"
+      class="shrink-0 self-center"
+      @click="scrollToBottom"
+    >
+      {{ t('communication.jumpToLatest') }}
+    </Button>
     <div class="border-t pt-3">
       <Button
         class="w-full gap-2"

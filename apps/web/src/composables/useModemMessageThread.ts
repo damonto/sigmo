@@ -123,19 +123,18 @@ export const useModemMessageThread = ({
     try {
       let conversationID = conversationId?.value || resolvedConversationID
       if (!conversationID && !locatedConversation) {
-        const { data } = await api.getConversations({ modemId: id, profileId: profile })
+        const data = await api.getConversations({ modemId: id, profileId: profile })
         if (current !== generation || request !== requestID || disposed) return
-        if (!data.value) throw new Error(t('communication.invalidHistoryResponse'))
+        if (!data) throw new Error(t('communication.invalidHistoryResponse'))
         conversationID =
-          data.value.items.find((item) => item.profileId === profile && item.participant === remote)
+          data.items.find((item) => item.profileId === profile && item.participant === remote)
             ?.id ?? ''
         resolvedConversationID = conversationID
         locatedConversation = true
       }
       if (!conversationID) return
       const readPage = async (cursor: string) => {
-        const result = await api.getConversationMessages(conversationID, cursor)
-        const page = result.data.value
+        const page = await api.getConversationMessages(conversationID, cursor)
         if (
           !page ||
           page.conversation.id !== conversationID ||
@@ -233,7 +232,7 @@ export const useModemMessageThread = ({
     if (!threadMessages.value.some((message) => message.id === id)) return
     const current = generation
     try {
-      const { data } = await api.updateConversation(selected.id, {
+      const data = await api.updateConversation(selected.id, {
         readThroughMessageId: id,
         markedUnread: false,
       })
@@ -244,13 +243,8 @@ export const useModemMessageThread = ({
         conversation.value?.id !== selected.id
       )
         return
-      if (
-        !data.value ||
-        data.value.backendId !== snapshotBackendID ||
-        data.value.revision < snapshotRevision
-      )
-        return
-      snapshotRevision = data.value.revision
+      if (!data || data.backendId !== snapshotBackendID || data.revision < snapshotRevision) return
+      snapshotRevision = data.revision
       acknowledged = Math.max(acknowledged, id)
       conversation.value.readThroughMessageId = Math.max(
         conversation.value.readThroughMessageId,
@@ -297,21 +291,21 @@ export const useModemMessageThread = ({
     isSending.value = true
     sendError.value = ''
     try {
-      const { data } = await api.sendMessage(id, target, text, profile)
+      const data = await api.sendMessage(id, target, text, profile)
       if (current !== generation || disposed) return
       messageDraft.value = ''
       drafts.delete(identity.value)
       isSending.value = false
-      const sentTo = data.value?.to?.trim() || target
+      const sentTo = data?.to?.trim() || target
       if (creating || profile !== selectedProfile.value) {
         await router.replace({
           name: 'modem-message-thread',
           params: { id, participant: sentTo },
-          query: { conversation: data.value?.conversationId, profile },
+          query: { conversation: data?.conversationId, profile },
         })
         if (current === generation) newRecipient.value = ''
       } else {
-        if (data.value?.conversationId) resolvedConversationID = data.value.conversationId
+        if (data?.conversationId) resolvedConversationID = data.conversationId
         await fetchThreadMessages()
       }
       window.dispatchEvent(new Event('sigmo:messages-changed'))

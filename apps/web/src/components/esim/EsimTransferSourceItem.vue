@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight } from 'lucide-vue-next'
+import { ChevronRight } from '@lucide/vue'
 
 import EsimTransferSourceIcon from '@/components/esim/EsimTransferSourceIcon.vue'
 import type { EsimTransferSource } from '@/types/esim'

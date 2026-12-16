@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 
 import ModemSettingsHeader from '@/components/modem/settings/ModemSettingsHeader.vue'
 import ModemSettingsShell from '@/components/modem/settings/ModemSettingsShell.vue'
+import { useNavigationGuard } from '@/composables/useNavigationGuard'
 import { useFeedbackBanner } from '@/composables/useFeedbackBanner'
 import { useModemNetwork } from '@/composables/useModemNetwork'
 import { useModemOverview } from '@/composables/useModemOverview'
@@ -21,6 +22,7 @@ const { currentOperatorLabel, currentRegistrationState, currentAccessTechnology,
   useModemOverview(modemId)
 
 const {
+  isDirty,
   networkDialogOpen,
   availableNetworks,
   selectedNetwork,
@@ -60,6 +62,15 @@ const {
   onSuccess: showFeedback,
   onError: showError,
 })
+useNavigationGuard(
+  () =>
+    isNetworkRegistering.value ||
+    isRegistrationUpdating.value ||
+    isModeUpdating.value ||
+    isBandUpdating.value ||
+    isAirplaneModeUpdating.value,
+  () => isDirty.value,
+)
 </script>
 
 <template>

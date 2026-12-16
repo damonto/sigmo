@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRightLeft } from 'lucide-vue-next'
+import { ArrowRightLeft } from '@lucide/vue'
 import { useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 

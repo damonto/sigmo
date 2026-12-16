@@ -12,6 +12,7 @@ final class CommunicationThreadState {
     var failure: BackendFailure?
     @ObservationIgnored private var acknowledged: Set<Int64> = []
     @ObservationIgnored private var acknowledgmentTask: Task<MessageBadge?, Never>?
+    @ObservationIgnored private var revision = 0
     @ObservationIgnored private var headCursor: String?
 
     init(session: BackendSession, threadID: String) {
@@ -24,60 +25,35 @@ final class CommunicationThreadState {
         await load(preserve: true)
     }
 
-    func load(more: Bool = false, preserve: Bool = false) async {
-        guard !loading, !Task.isCancelled, session.canAccessDevices,
+    func load(more: Bool = false, preserve: Bool = false, force: Bool = false) async {
+        guard force || !loading, !Task.isCancelled, session.canAccessDevices,
               !more || (loaded && !cursor.isEmpty) else { return }
+        revision += 1
+        let current = revision
         loading = true
-        defer { loading = false }
-        let id = threadID, next = more ? cursor : ""
+        defer { if revision == current { loading = false } }
+        let id = threadID
         do {
-            var page = try await session.protectedRequest { api, token in
-                try await api.threadMessages(id, cursor: next, token: token)
-            }
-            var received = page.items
-            var receivedIDs = Set(received.map(\.id))
-            let refreshedHead = page.nextCursor
-            let known = Set(messages.map(\.id))
-            var overlapping = !known.isDisjoint(with: page.items.map(\.id))
-            var visited: Set<String> = [next]
-            // A changed snapshot may include backdated imports beyond the head.
-            // Rebase its cursor, skipping retained pages when the reader asks for more.
-            while !page.nextCursor.isEmpty {
-                let catchingUp = !more && preserve && loaded && !known.isEmpty && !overlapping && received.count < 1000
-                let skippingKnown = more && !page.items.isEmpty && page.items.allSatisfy { known.contains($0.id) }
-                guard catchingUp || skippingKnown else { break }
-                let cursor = page.nextCursor
-                guard visited.insert(cursor).inserted else { throw BackendFailure.local("api.invalidResponse") }
-                page = try await session.protectedRequest { api, token in
-                    try await api.threadMessages(id, cursor: cursor, token: token)
+            let result = try await MessagePagination<CommunicationPage<CommunicationMessage>>.load(
+                existing: messages, cursor: cursor, head: headCursor, more: more, preserve: preserve && loaded
+            ) { next in
+                guard current == revision else { throw CancellationError() }
+                return try await session.protectedRequest { api, token in
+                    try await api.threadMessages(id, cursor: next, token: token)
                 }
-                let ids = Set(page.items.map(\.id))
-                guard ids.isEmpty ? page.nextCursor.isEmpty : !ids.isSubset(of: receivedIDs) else {
-                    throw BackendFailure.local("api.invalidResponse")
-                }
-                receivedIDs.formUnion(ids)
-                received.append(contentsOf: page.items)
-                overlapping = !known.isDisjoint(with: page.items.map(\.id))
             }
-            try Task.checkCancellation()
-            let retainingHistory = more || (preserve && loaded && overlapping)
-            var byID: [Int64: CommunicationMessage] = [:]
-            for message in retainingHistory ? messages : [] { byID[message.id] = message }
-            for var message in received {
-                // A read snapshot started before an acknowledgment cannot undo it.
-                if acknowledged.contains(message.id) { message.read = true }
-                byID[message.id] = message
+            guard current == revision, !Task.isCancelled else { return }
+            messages = result.messages.sorted {
+                ($0.$timestamp ?? .distantPast, $0.id) < ($1.$timestamp ?? .distantPast, $1.id)
             }
-            // RFC3339 strings with different offsets or precision are not sortable.
-            messages = byID.values.map { (message: $0, date: CallRecord.date($0.timestamp) ?? .distantPast) }
-                .sorted { ($0.date, $0.message.id) < ($1.date, $1.message.id) }
-                .map(\.message)
-            if more || !preserve || !loaded || !overlapping || refreshedHead != headCursor { cursor = page.nextCursor }
-            if !more { headCursor = refreshedHead }
+            // A read snapshot started before an acknowledgment cannot undo it.
+            for index in messages.indices where acknowledged.contains(messages[index].id) { messages[index].read = true }
+            cursor = result.cursor
+            headCursor = result.head
             loaded = true
             failure = nil
         } catch {
-            if !Task.isCancelled { failure = .wrapping(error) }
+            if current == revision, !Task.isCancelled { failure = .wrapping(error) }
         }
     }
 

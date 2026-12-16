@@ -143,14 +143,41 @@ final class MessagesTests: XCTestCase {
         thread.useActiveProfile()
         XCTAssertEqual(thread.replyAvailability, .available)
         XCTAssertTrue(thread.canSend)
-        await thread.send()
+        let active = try XCTUnwrap(list.items.first { $0.id == "conversation-active" })
+        let target = list.thread(active)
+        target.draft = "Keep this draft"
+        let replacement = await list.sendReply(from: thread)
+        XCTAssertEqual(replacement?.id, active.id)
+        XCTAssertTrue(list.thread(active) === target)
+        XCTAssertTrue(list.thread(historical) === thread)
+        XCTAssertEqual(target.draft, "Keep this draft")
         XCTAssertNil(thread.failure)
         XCTAssertTrue(thread.draft.isEmpty)
         let requests = await fixture.requests
         let request = try XCTUnwrap(requests.last { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/messages") == true })
         let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String]
         XCTAssertEqual(body?["expectedProfileId"], session.modems.first?.sim.identifier)
-        XCTAssertNotEqual(thread.conversation.id, historical.id)
+        XCTAssertEqual(thread.conversation.id, historical.id)
+        XCTAssertEqual(thread.replyAvailability, .inactive)
+    }
+
+    func testSentReplySurvivesFailedConversationLookup() async throws {
+        let fixture = MessagesFixture(), session = try await session(fixture)
+        let list = MessagesState(session: session, modemID: "device-1")
+        await list.load()
+        let thread = list.thread(try XCTUnwrap(list.items.first { $0.id == "conversation-inactive" }))
+        list.search = "Travel"
+        await list.load()
+        XCTAssertFalse(list.items.contains { $0.id == "conversation-active" })
+        thread.useActiveProfile()
+        thread.draft = "Sent"
+        await fixture.setConversationStatus(503)
+        let replacement = await list.sendReply(from: thread)
+        XCTAssertNil(replacement)
+        XCTAssertTrue(thread.draft.isEmpty)
+        XCTAssertNil(thread.sendFailure)
+        let posts = await fixture.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts.count, 1)
     }
 
     func testSearchMatchesNumbersAndOlderTextWithExistingFilters() async throws {
@@ -222,6 +249,97 @@ final class MessagesTests: XCTestCase {
             XCTAssertFalse(list.loading)
             XCTAssertNil(list.failure)
         }
+    }
+
+    private func startConcurrentLoad(_ list: MessagesState) async -> Task<Void, Never> {
+        let started = expectation(description: "Second reader joined")
+        let task = Task {
+            // Both callers use MainActor. The test can resume only after load suspends.
+            started.fulfill()
+            await list.load()
+        }
+        await fulfillment(of: [started], timeout: 2)
+        return task
+    }
+
+    func testConcurrentLoadsShareOneSnapshot() async throws {
+        let fixture = MessagesFixture()
+        let session = try await session(fixture)
+        let list = MessagesState(session: session, modemID: "device-1")
+        let before = await fixture.requests.count
+        await fixture.holdNext("/conversations")
+        let first = Task { await list.load() }
+        await fixture.waitForHeld()
+        let second = await startConcurrentLoad(list)
+        await fixture.release()
+        await first.value
+        await second.value
+        let after = await fixture.requests.count
+        XCTAssertEqual(after - before, 1)
+        XCTAssertTrue(list.loaded)
+    }
+
+    func testCancellingOneSharedReadKeepsTheOtherCaller() async throws {
+        for cancelFirst in [false, true] {
+            let fixture = MessagesFixture()
+            let session = try await session(fixture)
+            let list = MessagesState(session: session, modemID: "device-1")
+            let before = await fixture.requests.count
+            await fixture.holdNext("/conversations")
+            let first = Task { await list.load() }
+            await fixture.waitForHeld()
+            let second = await startConcurrentLoad(list)
+            if cancelFirst { first.cancel() } else { second.cancel() }
+            await fixture.release()
+            await first.value
+            await second.value
+            let after = await fixture.requests.count
+            XCTAssertEqual(after - before, 1)
+            XCTAssertTrue(list.loaded)
+            XCTAssertFalse(list.loading)
+            XCTAssertNil(list.failure)
+        }
+    }
+
+    func testLastReaderCancelsPendingHistoryRequest() async throws {
+        let session = try await session(MessagesFixture())
+        let history = HistoryRead<String, Int>()
+        let gate = SettingsRequestGate()
+        let cancelled = expectation(description: "The last reader cancelled the fetch")
+        let reader = Task {
+            await history.load("", in: session, event: nil) {
+                await withTaskCancellationHandler {
+                    await gate.wait()
+                } onCancel: {
+                    cancelled.fulfill()
+                }
+                return 1
+            } publish: { _ in XCTFail("Cancelled fetch must not publish") }
+        }
+        await gate.waitForCaller()
+        reader.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertFalse(history.loading)
+        await gate.release()
+        await reader.value
+    }
+
+    func testNewPushDoesNotReuseAnOlderPendingRead() async throws {
+        let fixture = MessagesFixture()
+        let session = try await session(fixture)
+        let state = MessagesState(session: session, modemID: "device-1")
+        let before = await fixture.requestCount(method: "GET", suffix: "/conversations")
+        await fixture.holdNext("/conversations")
+        let previous = Task { await state.load(event: 1) }
+        await fixture.waitForHeld()
+        let id = await fixture.insertIncoming(timestamp: Date(timeIntervalSince1970: 1_900_000_000))
+        await state.load(event: 2)
+        await fixture.release()
+        await previous.value
+        XCTAssertTrue(state.items.contains { $0.latestMessage.id == id })
+        XCTAssertNil(state.failure)
+        let reads = await fixture.requestCount(method: "GET", suffix: "/conversations")
+        XCTAssertEqual(reads - before, 2)
     }
 
     func testSearchCancellationKeepsLastSnapshot() async throws {

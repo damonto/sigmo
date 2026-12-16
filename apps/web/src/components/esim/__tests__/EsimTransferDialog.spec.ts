@@ -1,4 +1,3 @@
-import { ref } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,7 +56,7 @@ async function openTransfer(initiallyOpen = false) {
 }
 
 async function openProfiles(profiles: EsimTransferProfile[]) {
-  api.getTransferProfiles.mockResolvedValueOnce({ data: ref(profiles) })
+  api.getTransferProfiles.mockResolvedValueOnce(profiles)
   const wrapper = await openTransfer()
   await wrapper.getComponent(EsimTransferSourceItem).trigger('click')
   await flushPromises()
@@ -69,9 +68,7 @@ describe('EsimTransferDialog', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     api.getTransferSources.mockResolvedValue({
-      data: ref({
-        sources: [{ type: 'modem', id: 'source', name: 'Source', requiresSourceImei: false }],
-      }),
+      sources: [{ type: 'modem', id: 'source', name: 'Source', requiresSourceImei: false }],
     })
   })
 
@@ -132,7 +129,7 @@ describe('EsimTransferDialog', () => {
     expect(wrapper.props('targetSeId')).toBe('se-a')
     expect(api.getTransferSources).toHaveBeenCalledTimes(2)
 
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref([inactive]) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive])
     await wrapper.getComponent(EsimTransferSourceItem).trigger('click')
     await flushPromises()
     expect(wrapper.get('button.order-1').attributes('disabled')).toBeDefined()
@@ -140,13 +137,10 @@ describe('EsimTransferDialog', () => {
   })
 
   it('can change source while profiles are loading and ignores the abandoned result', async () => {
-    let resolveProfiles:
-      ((value: { data: ReturnType<typeof ref<EsimTransferProfile[]>> }) => void) | undefined
-    const pending = new Promise<{ data: ReturnType<typeof ref<EsimTransferProfile[]>> }>(
-      (resolve) => {
-        resolveProfiles = resolve
-      },
-    )
+    let resolveProfiles: ((value: EsimTransferProfile[]) => void) | undefined
+    const pending = new Promise<EsimTransferProfile[]>((resolve) => {
+      resolveProfiles = resolve
+    })
     api.getTransferProfiles.mockReturnValueOnce(pending)
     const wrapper = await openTransfer()
     await wrapper.getComponent(EsimTransferSourceItem).trigger('click')
@@ -156,7 +150,7 @@ describe('EsimTransferDialog', () => {
       .trigger('click')
     await flushPromises()
     if (!resolveProfiles) throw new Error('profile response callback was not initialized')
-    resolveProfiles({ data: ref([inactive]) })
+    resolveProfiles([inactive])
     await flushPromises()
 
     expect(wrapper.findComponent(EsimTransferSourceItem).exists()).toBe(true)

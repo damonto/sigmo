@@ -400,6 +400,62 @@ final class ModemSettingsTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    func testStaleListCannotUndoConfirmedDeviceSettings() async throws {
+        let server = DetailFixtureServer()
+        let state = try await make(server)
+        await server.holdNext("/modems")
+        let refresh = Task { await state.session.refresh(force: true) }
+        await server.waitForHeldRequest()
+        await save(.device(.init(alias: "Office", mss: 128)), state)
+        await server.release()
+        await refresh.value
+        XCTAssertEqual(state.modem?.name, "Office")
+        XCTAssertNil(state.session.failure)
+    }
+
+    func testSupersededListFailureCannotHideConfirmedDevice() async throws {
+        let server = DetailFixtureServer()
+        let state = try await make(server)
+        await server.setStatus("/modems", 503)
+        await server.holdNext("/modems")
+        let refresh = Task { await state.session.refresh(force: true) }
+        await server.waitForHeldRequest()
+        await server.setStatus("/modems", 200)
+        await save(.device(.init(alias: "Office", mss: 128)), state)
+        await server.release()
+        await refresh.value
+        XCTAssertTrue(state.session.isOnline)
+        XCTAssertEqual(state.modem?.name, "Office")
+        XCTAssertNil(state.session.failure)
+    }
+
+    func testSupersededListStillRevokesInvalidCredentials() async throws {
+        let server = DetailFixtureServer()
+        let session = try await make(server, authenticated: true).session
+        XCTAssertEqual(session.authentication, .authenticated)
+        await server.setStatus("/modems", 401)
+        await server.holdNext("/modems")
+        let refresh = Task { await session.refresh(force: true) }
+        await server.waitForHeldRequest()
+        await session.invalidateModemReads("device-1")
+        await server.release()
+        await refresh.value
+        XCTAssertEqual(session.authentication, .required)
+        XCTAssertTrue(session.modems.isEmpty)
+    }
+
+    func testWriteInvalidatesOnlyItsOwnModemDetail() async throws {
+        let server = DetailFixtureServer()
+        let session = try await make(server).session
+        await server.holdNext("/modems/device-1")
+        let reading = Task { await session.refreshModem("device-1") }
+        await server.waitForHeldRequest()
+        await session.invalidateModemReads("device-2")
+        await server.release()
+        guard case .refreshed = await reading.value else { return XCTFail("Independent read was lost") }
+        XCTAssertTrue(session.refreshingDetails.isEmpty)
+    }
+
     func testBackendAndModemSettingsAreIsolated() async throws {
         let server = DetailFixtureServer()
         let first = try await make(server)

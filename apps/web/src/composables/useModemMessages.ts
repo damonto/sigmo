@@ -71,13 +71,13 @@ export const useModemMessages = (
     const current = ++requestID
     isLoading.value = true
     try {
-      const { data } = await messageApi.getConversations({
+      const data = await messageApi.getConversations({
         modemId: historical.value ? undefined : id,
         q: searchQuery?.value.trim() ?? '',
         unassigned: historical.value,
       })
       if (current !== requestID || disposed) return
-      conversations.value = data.value?.items ?? []
+      conversations.value = data?.items ?? []
       error.value = ''
     } catch (err) {
       if (current === requestID && !disposed) error.value = localizeErrorMessage(err)

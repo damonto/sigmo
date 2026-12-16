@@ -5,6 +5,20 @@ import XCTest
 final class ConnectionTests: XCTestCase {
     private let profileID = "se-a:8986000000000000001"
 
+    func testInvalidatedReadCannotReleaseTheWriteConfirmation() {
+        let reads = ConnectionReadState()
+        let old = reads.begin(showLoading: true)
+        reads.invalidate()
+        let confirmation = reads.begin(showLoading: true)
+        reads.finish(old)
+        XCTAssertFalse(reads.owns(old))
+        XCTAssertTrue(reads.owns(confirmation))
+        XCTAssertTrue(reads.loading)
+        reads.finish(confirmation)
+        XCTAssertFalse(reads.inFlight)
+        XCTAssertFalse(reads.loading)
+    }
+
     func testWiFiProxyPasteParsesSupportedAddresses() {
         let inputs: [(String, WiFiProxyAddress)] = [
             (" SOCKS5H://u%40ser:p:%2F%E6%B5%8B@[2001:db8::1]:1081\n",
@@ -227,6 +241,25 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(state.failure)
         let requests = await writes(server, suffix: "/wifi-calling/settings")
         XCTAssertEqual(requests.count, 1)
+    }
+
+    func testEarlierWiFiReloadCannotClearDisconnectFailure() async throws {
+        let server = DetailFixtureServer()
+        let detail = try await make(server)
+        let state = WiFiCallingState(detail: detail, profileID: profileID)
+        await state.load()
+        await state.setEnabled(true)
+        await server.holdNext("/wifi-calling/settings")
+        let oldRead = Task { await state.reload() }
+        await server.waitForHeldRequest()
+
+        await server.setStatus("/wifi-calling/sessions/current", 503)
+        await state.disconnect()
+        XCTAssertNil(state.loadFailure)
+        XCTAssertEqual(state.failure?.status, 503)
+        await server.release()
+        await oldRead.value
+        XCTAssertEqual(state.failure?.status, 503)
     }
 
     func testPhysicalSIMConnectionsAndSlotChange() async throws {

@@ -26,40 +26,32 @@ describe('useModemWiFiCallingSettings', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     api.getWiFiCallingSettings.mockResolvedValue({
-      data: {
-        value: {
-          enabled: true,
-          underlay: {
-            mode: 'modem',
-            modemId: 'uplink-1',
-          },
-          connected: false,
-          state: 'websheet_required',
-          durationSeconds: 0,
-          emergencyAddressUpdateAvailable: true,
-          websheet: {
-            id: 'sheet-1',
-            embedUrl: '/api/v1/websheets/sheet-1',
-            url: 'https://example.com/setup',
-            method: 'GET',
-          },
-        },
+      enabled: true,
+      underlay: {
+        mode: 'modem',
+        modemId: 'uplink-1',
+      },
+      connected: false,
+      state: 'websheet_required',
+      durationSeconds: 0,
+      emergencyAddressUpdateAvailable: true,
+      websheet: {
+        id: 'sheet-1',
+        embedUrl: '/api/v1/websheets/sheet-1',
+        url: 'https://example.com/setup',
+        method: 'GET',
       },
     })
-    api.updateWiFiCallingSettings.mockResolvedValue({ data: { value: undefined } })
-    api.createWiFiCallingSession.mockResolvedValue({ data: { value: undefined } })
-    api.deleteWiFiCallingSession.mockResolvedValue({ data: { value: undefined } })
+    api.updateWiFiCallingSettings.mockResolvedValue(undefined)
+    api.createWiFiCallingSession.mockResolvedValue(undefined)
+    api.deleteWiFiCallingSession.mockResolvedValue(undefined)
   })
 
   it('loads a connection failure and clears it when switching modems', async () => {
     api.getWiFiCallingSettings.mockResolvedValueOnce({
-      data: {
-        value: {
-          enabled: true,
-          state: 'connecting',
-          lastError: 'IPsec integrity algorithms are required',
-        },
-      },
+      enabled: true,
+      state: 'connecting',
+      lastError: 'IPsec integrity algorithms are required',
     })
     const modemId = ref('modem-1')
     const settings = useModemWiFiCallingSettings({
@@ -97,14 +89,10 @@ describe('useModemWiFiCallingSettings', () => {
 
   it('starts a carrier websheet session', async () => {
     api.startWiFiCallingWebsheet.mockResolvedValue({
-      data: {
-        value: {
-          id: 'sheet-2',
-          embedUrl: '/api/v1/websheets/sheet-2',
-          url: 'https://example.com/setup',
-          method: 'GET',
-        },
-      },
+      id: 'sheet-2',
+      embedUrl: '/api/v1/websheets/sheet-2',
+      url: 'https://example.com/setup',
+      method: 'GET',
     })
     const settings = useModemWiFiCallingSettings({
       modemId: computed(() => 'modem-1'),
@@ -122,14 +110,10 @@ describe('useModemWiFiCallingSettings', () => {
 
   it('starts an E911 websheet session without replacing carrier setup state', async () => {
     api.startWiFiCallingEmergencyAddressWebsheet.mockResolvedValue({
-      data: {
-        value: {
-          id: 'sheet-e911',
-          embedUrl: '/api/v1/websheets/sheet-e911',
-          url: 'https://example.com/e911',
-          method: 'POST',
-        },
-      },
+      id: 'sheet-e911',
+      embedUrl: '/api/v1/websheets/sheet-e911',
+      url: 'https://example.com/e911',
+      method: 'POST',
     })
     const settings = useModemWiFiCallingSettings({
       modemId: computed(() => 'modem-1'),
@@ -206,9 +190,7 @@ describe('useModemWiFiCallingSettings', () => {
     const loggedError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const directUnderlay = { mode: 'modem', modemId: 'uplink-1' } as const
     const active = { mode: 'socks5', proxyId: 'p-1', directUnderlay } as const
-    api.getWiFiCallingSettings.mockResolvedValueOnce({
-      data: { value: { enabled: true, underlay: active } },
-    })
+    api.getWiFiCallingSettings.mockResolvedValueOnce({ enabled: true, underlay: active })
     api.updateWiFiCallingSettings.mockRejectedValueOnce(new Error('offline'))
     const settings = useModemWiFiCallingSettings({
       modemId: computed(() => 'modem-1'),
@@ -253,10 +235,8 @@ describe('useModemWiFiCallingSettings', () => {
       enabled: computed(() => enabled.value),
     })
     const underlay = { mode: 'socks5', proxyId: 'p-1', directUnderlay: { mode: 'self' } } as const
-    const readback = { data: { value: { enabled: true, underlay } } }
-    api.getWiFiCallingSettings.mockResolvedValueOnce({
-      data: { value: { enabled: false, underlay } },
-    })
+    const readback = { enabled: true, underlay }
+    api.getWiFiCallingSettings.mockResolvedValueOnce({ enabled: false, underlay })
     api.getWiFiCallingSettings.mockResolvedValueOnce(readback)
 
     enabled.value = true
@@ -270,8 +250,8 @@ describe('useModemWiFiCallingSettings', () => {
   })
 
   it('loads the next SIM while the previous SIM’s request is pending', async () => {
-    let resolvePrevious: ((value: { data: { value: { enabled: boolean } } }) => void) | undefined
-    const initialRead = new Promise<{ data: { value: { enabled: boolean } } }>((resolve) => {
+    let resolvePrevious: ((value: { enabled: boolean }) => void) | undefined
+    const initialRead = new Promise<{ enabled: boolean }>((resolve) => {
       resolvePrevious = resolve
     })
     api.getWiFiCallingSettings.mockReturnValueOnce(initialRead)
@@ -286,7 +266,7 @@ describe('useModemWiFiCallingSettings', () => {
     await vi.waitFor(() => expect(settings.hasWiFiCallingSettings.value).toBe(true))
     expect(api.getWiFiCallingSettings).toHaveBeenCalledTimes(2)
 
-    resolvePrevious?.({ data: { value: { enabled: false } } })
+    resolvePrevious?.({ enabled: false })
     await initialRead
     expect(settings.settingsWiFiCallingEnabled.value).toBe(true)
     expect(settings.settingsWiFiCallingUnderlay.value).toEqual({
@@ -296,8 +276,7 @@ describe('useModemWiFiCallingSettings', () => {
   })
 
   it('discards a settings response started before automatic saving', async () => {
-    let resolveFetch:
-      ((value: { data: { value: { enabled: boolean; connected: boolean } } }) => void) | undefined
+    let resolveFetch: ((value: { enabled: boolean; connected: boolean }) => void) | undefined
     api.getWiFiCallingSettings.mockReturnValueOnce(
       new Promise((resolve) => {
         resolveFetch = resolve
@@ -309,13 +288,9 @@ describe('useModemWiFiCallingSettings', () => {
     })
     await vi.waitFor(() => expect(api.getWiFiCallingSettings).toHaveBeenCalledTimes(1))
 
-    api.getWiFiCallingSettings.mockResolvedValueOnce({
-      data: { value: { enabled: true, connected: false } },
-    })
+    api.getWiFiCallingSettings.mockResolvedValueOnce({ enabled: true, connected: false })
     await settings.updateWiFiCallingSettings({ enabled: true })
-    resolveFetch?.({
-      data: { value: { enabled: false, connected: false } },
-    })
+    resolveFetch?.({ enabled: false, connected: false })
     await vi.waitFor(() => expect(settings.isWiFiCallingSettingsUpdating.value).toBe(false))
 
     expect(settings.settingsWiFiCallingEnabled.value).toBe(true)
@@ -324,12 +299,8 @@ describe('useModemWiFiCallingSettings', () => {
   it('does not roll back settings onto a newly selected modem', async () => {
     let rejectUpdate: ((reason?: unknown) => void) | undefined
     api.getWiFiCallingSettings
-      .mockResolvedValueOnce({
-        data: { value: { enabled: true, connected: false } },
-      })
-      .mockResolvedValueOnce({
-        data: { value: { enabled: false, connected: false } },
-      })
+      .mockResolvedValueOnce({ enabled: true, connected: false })
+      .mockResolvedValueOnce({ enabled: false, connected: false })
     api.updateWiFiCallingSettings.mockReturnValueOnce(
       new Promise((_, reject) => {
         rejectUpdate = reject
@@ -391,15 +362,11 @@ describe('useModemWiFiCallingSettings', () => {
   it('restores the previous state when disconnect fails', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     api.getWiFiCallingSettings.mockResolvedValue({
-      data: {
-        value: {
-          enabled: true,
-          connected: true,
-          state: 'connected',
-          durationSeconds: 25,
-          emergencyAddressUpdateAvailable: false,
-        },
-      },
+      enabled: true,
+      connected: true,
+      state: 'connected',
+      durationSeconds: 25,
+      emergencyAddressUpdateAvailable: false,
     })
     api.deleteWiFiCallingSession.mockRejectedValue(new Error('offline'))
     const settings = useModemWiFiCallingSettings({

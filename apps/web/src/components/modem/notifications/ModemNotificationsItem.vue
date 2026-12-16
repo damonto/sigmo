@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RefreshCw, Trash2 } from 'lucide-vue-next'
+import { RefreshCw, Trash2 } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import { Badge } from '@/components/ui/badge'

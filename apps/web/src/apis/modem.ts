@@ -69,8 +69,19 @@ export const useModemApi = () => {
    * Fetch modem settings
    * GET /api/v1/modems/:id/settings
    */
-  const getSettings = (id: string) => {
-    return fetchJson<ModemSettingsResponse>(`modems/${id}/settings`)
+  const getSettings = async (id: string, signal?: AbortSignal): Promise<ModemSettingsResponse> => {
+    const data = await fetchJson<unknown>(`modems/${id}/settings`, { signal })
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !('alias' in data) ||
+      typeof data.alias !== 'string' ||
+      !('mss' in data) ||
+      typeof data.mss !== 'number' ||
+      !Number.isInteger(data.mss)
+    )
+      throw new Error('Invalid modem settings response')
+    return { alias: data.alias, mss: data.mss }
   }
 
   /**

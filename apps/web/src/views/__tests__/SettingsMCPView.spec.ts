@@ -1,4 +1,4 @@
-import { defineComponent, nextTick, ref, type Ref } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -43,8 +43,7 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-const apiResult = <T>(value: T): Promise<{ data: Ref<T> }> =>
-  Promise.resolve({ data: ref(value) as Ref<T> })
+const apiResult = <T>(value: T): Promise<T> => Promise.resolve(value)
 
 const settings = (enabled = false): MCPSettings => ({
   enabled,
@@ -174,6 +173,30 @@ describe('SettingsMCPView', () => {
     mcpApi.revokeAPIKey.mockImplementation(() => apiResult(undefined))
     mcpApi.downloadSkill.mockResolvedValue(new Blob(['skill']))
     clipboard.write.mockResolvedValue(undefined)
+  })
+
+  it.each([
+    ['service', mcpApi.getSettings],
+    ['keys', mcpApi.getAPIKeys],
+    ['audit', mcpApi.getAuditEvents],
+    ['devices', modemApi.getModems],
+  ] as const)('retries only the failed %s section', async (section, request) => {
+    request.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountView()
+    await flushPromises()
+    if (section !== 'audit') expect(wrapper.text()).toContain('list_calls')
+    if (section !== 'service')
+      expect(wrapper.find('[data-testid="mcp-enabled"]').exists()).toBe(true)
+    if (section !== 'keys')
+      expect(
+        wrapper.get('[data-testid="open-mcp-key-form"]').attributes('disabled') !== undefined,
+      ).toBe(section !== 'audit')
+    await wrapper.get(`[data-testid="retry-${section}"]`).trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="open-mcp-key-form"]').attributes('disabled')).toBeUndefined()
+    expect(mcpApi.getSettings).toHaveBeenCalledTimes(section === 'service' ? 2 : 1)
   })
 
   it('loads dynamic Pro permissions, toggles MCP, copies the endpoint, and shows audits', async () => {

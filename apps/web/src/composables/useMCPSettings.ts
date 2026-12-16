@@ -12,7 +12,22 @@ export const useMCPSettings = () => {
   const apiKeys = ref<MCPAPIKey[]>([])
   const auditEvents = ref<MCPAuditEvent[]>([])
   const modems = ref<Modem[]>([])
-  const isLoading = ref(false)
+  const sections = ['service', 'keys', 'audit', 'devices'] as const
+  type Section = (typeof sections)[number]
+  const status = ref<Record<Section, 'pending' | 'loading' | 'ready' | 'failed'>>({
+    service: 'pending',
+    keys: 'pending',
+    audit: 'pending',
+    devices: 'pending',
+  })
+  const failures = computed(() => sections.filter((section) => status.value[section] === 'failed'))
+  const isLoading = computed(() => sections.some((section) => status.value[section] === 'loading'))
+  const canCreate = computed(
+    () =>
+      status.value.service === 'ready' &&
+      status.value.keys === 'ready' &&
+      status.value.devices === 'ready',
+  )
   const isSaving = ref(false)
   const isCreating = ref(false)
   const revokingId = ref('')
@@ -27,32 +42,50 @@ export const useMCPSettings = () => {
     return [...groups.entries()].map(([module, permissions]) => ({ module, permissions }))
   })
 
-  const load = async () => {
-    if (isLoading.value) return
-    isLoading.value = true
+  const loadSection = async (section: Section) => {
+    if (status.value[section] === 'loading' || status.value[section] === 'ready') return
+    status.value[section] = 'loading'
     try {
-      const [settingsResult, keysResult, auditResult, modemsResult] = await Promise.all([
-        api.getSettings(),
-        api.getAPIKeys(),
-        api.getAuditEvents(),
-        modemApi.getModems(),
-      ])
-      settings.value = settingsResult.data.value ?? null
-      apiKeys.value = keysResult.data.value?.apiKeys ?? []
-      auditEvents.value = auditResult.data.value?.events ?? []
-      modems.value = modemsResult.data.value ?? []
-    } finally {
-      isLoading.value = false
+      switch (section) {
+        case 'service': {
+          const result = await api.getSettings()
+          if (!result || !Array.isArray(result.permissions)) throw new Error('Invalid MCP settings')
+          settings.value = result
+          break
+        }
+        case 'keys': {
+          const result = await api.getAPIKeys()
+          if (!Array.isArray(result?.apiKeys)) throw new Error('Invalid API keys')
+          apiKeys.value = result.apiKeys
+          break
+        }
+        case 'audit': {
+          const result = await api.getAuditEvents()
+          if (!Array.isArray(result?.events)) throw new Error('Invalid audit events')
+          auditEvents.value = result.events
+          break
+        }
+        case 'devices': {
+          const result = await modemApi.getModems()
+          if (!Array.isArray(result)) throw new Error('Invalid modem list')
+          modems.value = result
+          break
+        }
+      }
+      status.value[section] = 'ready'
+    } catch {
+      status.value[section] = 'failed'
     }
   }
+  const load = () => Promise.all(sections.map(loadSection))
 
   const setEnabled = async (enabled: boolean) => {
     if (isSaving.value) return false
     isSaving.value = true
     try {
-      const { data } = await api.updateSettings(enabled)
-      if (!data.value) return false
-      settings.value = data.value
+      const data = await api.updateSettings(enabled)
+      if (!data) return false
+      settings.value = data
       return true
     } finally {
       isSaving.value = false
@@ -60,13 +93,13 @@ export const useMCPSettings = () => {
   }
 
   const createAPIKey = async (payload: CreateMCPAPIKey) => {
-    if (isCreating.value) return null
+    if (!canCreate.value || isCreating.value) return null
     isCreating.value = true
     try {
-      const { data } = await api.createAPIKey(payload)
-      if (!data.value) return null
-      apiKeys.value = [data.value.apiKey, ...apiKeys.value]
-      return data.value
+      const data = await api.createAPIKey(payload)
+      if (!data) return null
+      apiKeys.value = [data.apiKey, ...apiKeys.value]
+      return data
     } finally {
       isCreating.value = false
     }
@@ -87,6 +120,10 @@ export const useMCPSettings = () => {
 
   return {
     apiKeys,
+    canCreate,
+    failures,
+    status,
+    loadSection,
     auditEvents,
     createAPIKey,
     downloadSkill: api.downloadSkill,

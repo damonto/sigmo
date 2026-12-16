@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ExternalLink, RefreshCw, ShieldCheck } from 'lucide-vue-next'
+import { ExternalLink, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'

@@ -141,10 +141,10 @@ final class ModemSettingsState {
 
     private func refreshModem(revision current: Int) async {
         guard current == revision, !Task.isCancelled else { return }
-        await session.refreshModem(modemID)
+        let result = await session.refreshModem(modemID)
         guard current == revision, !Task.isCancelled else { return }
         guard hasAccess else { clear(); return }
-        if session.detailFailures[modemID] == nil { modemRefreshPending = false }
+        if case .refreshed = result { modemRefreshPending = false }
     }
 
     // A 204 confirms the write even when its subsequent GET is unavailable.

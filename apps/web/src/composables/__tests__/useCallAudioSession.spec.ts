@@ -164,12 +164,10 @@ describe('call audio session', () => {
     }
     vi.stubGlobal('WebSocket', FakeWebSocket)
     getWebRTCICEServers.mockResolvedValue({
-      data: ref({
-        iceServers: [
-          { urls: ['stun:stun.l.google.com:19302'] },
-          { urls: ['stun:stun.cloudflare.com:3478'] },
-        ],
-      }),
+      iceServers: [
+        { urls: ['stun:stun.l.google.com:19302'] },
+        { urls: ['stun:stun.cloudflare.com:3478'] },
+      ],
     })
   })
 
@@ -458,7 +456,7 @@ describe('call audio session', () => {
   })
 
   it('starts direct connection setup when the backend returns no ICE servers', async () => {
-    getWebRTCICEServers.mockResolvedValue({ data: ref({ iceServers: [] }) })
+    getWebRTCICEServers.mockResolvedValue({ iceServers: [] })
     const pc = new FakePeerConnection()
     const createPeerConnection = vi.fn(() => pc as unknown as RTCPeerConnection)
     const session = useCallAudioSession(ref('modem-1'), {
@@ -477,15 +475,13 @@ describe('call audio session', () => {
 
   it('uses backend TURN servers when creating the WebRTC peer', async () => {
     getWebRTCICEServers.mockResolvedValue({
-      data: ref({
-        iceServers: [
-          {
-            urls: ['turn:turn.cloudflare.com:3478?transport=udp'],
-            username: 'sigmo',
-            credential: 'secret',
-          },
-        ],
-      }),
+      iceServers: [
+        {
+          urls: ['turn:turn.cloudflare.com:3478?transport=udp'],
+          username: 'sigmo',
+          credential: 'secret',
+        },
+      ],
     })
     const pc = new FakePeerConnection()
     const createPeerConnection = vi.fn(() => pc as unknown as RTCPeerConnection)

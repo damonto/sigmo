@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { useForm } from '@tanstack/vue-form'
-import { ChevronRight, CloudDownload, Router, ScanQrCode, Server } from 'lucide-vue-next'
+import { ChevronRight, CloudDownload, Router, ScanQrCode, Server } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { z } from 'zod'
 
@@ -19,12 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { validateOnInteraction } from '@/lib/formValidation'
 import type { SEItem } from '@/types/se'
-import {
-  QrcodeStream,
-  type BarcodeFormat,
-  type DetectedBarcode,
-  type EmittedError,
-} from 'vue-qrcode-reader'
+import { type BarcodeFormat, type DetectedBarcode, type EmittedError } from 'vue-qrcode-reader'
 
 const props = withDefaults(
   defineProps<{
@@ -153,6 +148,10 @@ const selectSE = (seId: string) => {
   if (!seIDs.value.has(seId)) return
   form.setFieldValue('seId', seId)
 }
+
+const QrcodeStream = defineAsyncComponent(
+  async () => (await import('vue-qrcode-reader')).QrcodeStream,
+)
 
 const scanOpen = ref(false)
 const scanPaused = ref(false)

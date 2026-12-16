@@ -18,15 +18,14 @@ struct ConnectionWebsheet: Identifiable, Sendable {
 final class WiFiCallingState {
     let scope: ProfileConnectionScope
     private(set) var settings: DetailWiFiSettings?
-    private(set) var loading = false
+    private let reads = ConnectionReadState()
+    var loading: Bool { reads.loading }
     private(set) var updating = false
-    private(set) var loadFailure: BackendFailure?
+    var loadFailure: BackendFailure? { reads.failure }
     private(set) var observedAt = Date()
     private(set) var websheet: ConnectionWebsheet?
     private(set) var sendingCallback = false
     var failure: BackendFailure?
-    @ObservationIgnored private var readRevision = 0
-    @ObservationIgnored private var readInFlight: Int?
     @ObservationIgnored private var presentationRevision = 0
     @ObservationIgnored private var showSetupAfterEnable = false
     @ObservationIgnored private var callbacks: Set<CarrierCallback> = []
@@ -73,46 +72,35 @@ final class WiFiCallingState {
 
     func load(reconciling: Bool = false, refreshModem: Bool = true) async {
         clearIfUnavailable()
-        guard scope.available, !Task.isCancelled, reconciling || !busy else { return }
-        // Ordinary refreshes share the pending read. A write's reconciliation
-        // can replace it; the token keeps the older read from clearing that one.
-        guard reconciling || readInFlight == nil else { return }
-        readRevision += 1
-        let revision = readRevision
-        readInFlight = revision
-        loading = settings == nil
-        defer {
-            if readInFlight == revision { readInFlight = nil }
-            if revision == readRevision { loading = false }
-            clearIfUnavailable()
-        }
-        do {
-            if refreshModem { try await scope.refreshModem() }
-            let id = scope.modemID
-            let value = try await scope.read { api, token in try await api.detailWiFi(id, token: token) }
-            guard revision == readRevision else { return }
-            settings = value
-            observedAt = Date()
-            loadFailure = nil
-            if !value.enabled || value.connected { showSetupAfterEnable = false }
-        } catch {
-            guard revision == readRevision, scope.available, !Task.isCancelled else { return }
-            loadFailure = .wrapping(error)
-        }
+        guard scope.available, !Task.isCancelled, reconciling || (!busy && !reads.inFlight) else { return }
+        await loadSnapshot(revision: reads.begin(showLoading: settings == nil), refreshModem: refreshModem)
     }
 
     func reload(refreshModem: Bool = true) async {
-        defer { clearIfUnavailable() }
-        guard scope.available, !Task.isCancelled, readInFlight == nil else { return }
-        await load(refreshModem: refreshModem)
-        guard !Task.isCancelled else { return }
+        clearIfUnavailable()
+        guard scope.available, !Task.isCancelled, !busy, !reads.inFlight else { return }
+        let revision = reads.begin(showLoading: settings == nil)
+        await loadSnapshot(revision: revision, refreshModem: refreshModem)
+        guard reads.isCurrent(revision), !Task.isCancelled else { return }
         failure = loadFailure
         await presentSetupIfNeeded()
     }
 
+    private func loadSnapshot(revision: Int, refreshModem: Bool) async {
+        defer { clearIfUnavailable() }
+        let id = scope.modemID
+        await reads.perform(revision, in: scope, refreshModem: refreshModem) { api, token in
+            try await api.detailWiFi(id, token: token)
+        } apply: { value in
+            settings = value
+            observedAt = Date()
+            if !value.enabled || value.connected { showSetupAfterEnable = false }
+        }
+    }
+
     func observePending(interval: Duration = .seconds(2)) async {
         await scope.observeConnection(interval: interval, isPending: {
-            guard self.readInFlight == nil, !self.busy, self.websheet == nil,
+            guard !self.reads.inFlight, !self.busy, self.websheet == nil,
                   let settings = self.settings, settings.enabled else { return nil }
             return settings.progress?.pending == true || ["connecting", "waiting_for_uplink"].contains(settings.state)
         }, refresh: { await self.reload(refreshModem: false) })
@@ -164,8 +152,7 @@ final class WiFiCallingState {
     }
 
     private func change(_ operation: @escaping @Sendable (BackendAPI, String?) async throws -> Void) async {
-        readRevision += 1
-        loading = false
+        reads.invalidate()
         updating = true
         failure = nil
         defer { updating = false; clearIfUnavailable() }
@@ -257,12 +244,9 @@ final class WiFiCallingState {
 
     private func clearIfUnavailable() {
         guard !scope.available else { return }
-        readRevision += 1
-        readInFlight = nil
+        reads.invalidate()
         closeWebsheet()
         settings = nil
-        loadFailure = nil
         failure = nil
-        loading = false
     }
 }

@@ -116,11 +116,7 @@ final class BackendAPI: Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let value = try decoder.singleValueContainer().decode(String.self)
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = formatter.date(from: value) { return date }
-            formatter.formatOptions = [.withInternetDateTime]
-            guard let date = formatter.date(from: value) else { throw BackendFailure.local("api.invalidResponse") }
+            guard let date = BackendTimestamp.parse(value) else { throw BackendFailure.local("api.invalidResponse") }
             return date
         }
         do { return try decoder.decode(Value.self, from: response.data) }

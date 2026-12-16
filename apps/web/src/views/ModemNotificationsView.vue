@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { sessionRevision } from '@/lib/authSession'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -19,7 +20,7 @@ const { items, count, isLoading, resendNotification, deleteNotification } =
 
 const deleteOpen = ref(false)
 const deleteLoading = ref(false)
-const deleteTarget = ref<NotificationItem | null>(null)
+const deleteTarget = shallowRef<NotificationItem | null>(null)
 const resendSequence = ref<string | null>(null)
 
 const deleteTargetLabel = computed(() => deleteTarget.value?.iccid ?? '')
@@ -34,36 +35,56 @@ const closeDeleteDialog = () => {
   deleteTarget.value = null
 }
 
+let visit = 0
+watch(
+  [modemId, sessionRevision],
+  () => {
+    visit++
+    closeDeleteDialog()
+    deleteLoading.value = false
+    resendSequence.value = null
+  },
+  { flush: 'sync' },
+)
+
 const confirmDelete = async () => {
-  if (!deleteTarget.value) return
+  const target = deleteTarget.value
+  if (!target || deleteLoading.value) return
   deleteLoading.value = true
   try {
-    await deleteNotification(deleteTarget.value.seId, deleteTarget.value.sequenceNumber)
+    await deleteNotification(target)
   } catch (err) {
     console.error('[ModemNotificationsView] Failed to delete notification:', err)
   } finally {
-    deleteLoading.value = false
-    closeDeleteDialog()
+    if (deleteTarget.value === target) {
+      deleteLoading.value = false
+      closeDeleteDialog()
+    }
   }
 }
 
 const handleResend = async (item: NotificationItem) => {
   if (resendSequence.value) return
+  const owner = visit
   resendSequence.value = item.key
   try {
-    await resendNotification(item.seId, item.sequenceNumber)
+    if (!(await resendNotification(item))) return
     toast.success(t('modemDetail.notifications.resendSuccess'))
   } catch (err) {
     console.error('[ModemNotificationsView] Failed to resend notification:', err)
   } finally {
-    resendSequence.value = null
+    if (owner === visit && resendSequence.value === item.key) resendSequence.value = null
   }
 }
 </script>
 
 <template>
   <div class="space-y-6">
-    <ModemNotificationsHeader :count="count" :is-loading="isLoading" :modem-id="modemId" />
+    <ModemNotificationsHeader
+      :count="count"
+      :is-loading="isLoading"
+      :modem-id="modemId"
+    />
 
     <ModemNotificationsList
       :items="items"

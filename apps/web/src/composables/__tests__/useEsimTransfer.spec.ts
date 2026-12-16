@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { reduceEsimTransferStatus, useEsimTransfer } from '@/composables/useEsimTransfer'
@@ -89,7 +89,7 @@ describe('useEsimTransfer', () => {
   const unsupported: EsimTransferProfile = { ...inactive, id: 'unsupported', supported: false }
 
   const prepareTransfer = async (onCompleted?: () => void) => {
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref([inactive]) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive])
     const transfer = useEsimTransfer(ref('modem-1'), { onCompleted })
     transfer.selectSource(source)
     await transfer.loadProfiles()
@@ -98,7 +98,7 @@ describe('useEsimTransfer', () => {
   }
 
   it('does not restart a transfer while it is running or after it completes', async () => {
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref([inactive]) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive])
     const transfer = useEsimTransfer(ref('target'))
     transfer.selectSource(source)
     await transfer.loadProfiles()
@@ -254,7 +254,7 @@ describe('useEsimTransfer', () => {
     { name: 'all unsupported', profiles: [unsupported], ids: [] },
     { name: 'empty response', profiles: [], ids: [] },
   ])('loads only transferable profiles for $name', async ({ profiles, ids }) => {
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref(profiles) })
+    api.getTransferProfiles.mockResolvedValueOnce(profiles)
     const transfer = useEsimTransfer(ref('target'))
     transfer.selectSource(source)
 
@@ -267,9 +267,7 @@ describe('useEsimTransfer', () => {
   })
 
   it('clears a previous selection when reloading or changing sources', async () => {
-    api.getTransferProfiles
-      .mockResolvedValueOnce({ data: ref([inactive]) })
-      .mockResolvedValueOnce({ data: ref([unsupported]) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive]).mockResolvedValueOnce([unsupported])
     const transfer = useEsimTransfer(ref('target'))
     transfer.selectSource(source)
     await transfer.loadProfiles()
@@ -292,18 +290,18 @@ describe('useEsimTransfer', () => {
   it.each(['response', 'error'])(
     'ignores an old profile %s after selecting another source',
     async (result) => {
-      const pending = deferred<{ data: Ref<EsimTransferProfile[]> }>()
+      const pending = deferred<EsimTransferProfile[]>()
       const nextProfile = { ...inactive, id: 'next-line' }
       api.getTransferProfiles
         .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce({ data: ref([nextProfile]) })
+        .mockResolvedValueOnce([nextProfile])
       const transfer = useEsimTransfer(ref('target'))
       transfer.selectSource(source)
       const previous = transfer.loadProfiles()
       transfer.selectSource({ ...source, id: 'source-2' })
       await transfer.loadProfiles()
 
-      if (result === 'response') pending.resolve({ data: ref([inactive]) })
+      if (result === 'response') pending.resolve([inactive])
       else pending.reject(new Error('Previous source unavailable'))
       await previous
 
@@ -317,15 +315,15 @@ describe('useEsimTransfer', () => {
   it.each(['response', 'error'])(
     'ignores a profile %s after returning to source selection',
     async (result) => {
-      const pending = deferred<{ data: Ref<EsimTransferProfile[]> }>()
+      const pending = deferred<EsimTransferProfile[]>()
       api.getTransferProfiles.mockReturnValueOnce(pending.promise)
-      api.getTransferSources.mockResolvedValueOnce({ data: ref({ sources: [source] }) })
+      api.getTransferSources.mockResolvedValueOnce({ sources: [source] })
       const transfer = useEsimTransfer(ref('target'))
       transfer.selectSource(source)
       const previous = transfer.loadProfiles()
       await transfer.loadSources()
 
-      if (result === 'response') pending.resolve({ data: ref([inactive]) })
+      if (result === 'response') pending.resolve([inactive])
       else pending.reject(new Error('Previous source unavailable'))
       await previous
 
@@ -339,8 +337,8 @@ describe('useEsimTransfer', () => {
   )
 
   it('clears the reader IMEI and selected line when returning to source selection', async () => {
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref([inactive]) })
-    api.getTransferSources.mockResolvedValueOnce({ data: ref({ sources: [source] }) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive])
+    api.getTransferSources.mockResolvedValueOnce({ sources: [source] })
     const transfer = useEsimTransfer(ref('target'))
     transfer.selectSource({ type: 'ccid', id: 'reader', name: 'Reader', requiresSourceImei: true })
     await transfer.loadProfiles()
@@ -356,13 +354,13 @@ describe('useEsimTransfer', () => {
   })
 
   it.each(['cancel', 'remote'])('ignores an unfinished source refresh after %s', async (action) => {
-    const pending = deferred<{ data: Ref<{ sources: EsimTransferSource[] }> }>()
+    const pending = deferred<{ sources: EsimTransferSource[] }>()
     api.getTransferSources.mockReturnValueOnce(pending.promise)
     const transfer = useEsimTransfer(ref('target'))
     const previous = transfer.loadSources()
     if (action === 'cancel') transfer.cancelTransfer()
     else transfer.connectRemote('se', 'https://source.example')
-    pending.resolve({ data: ref({ sources: [source] }) })
+    pending.resolve({ sources: [source] })
     await previous
 
     expect(transfer.sources.value).toEqual([])
@@ -417,7 +415,7 @@ describe('useEsimTransfer', () => {
       name: 'Reader 1',
       requiresSourceImei: true,
     })
-    api.getTransferProfiles.mockResolvedValueOnce({ data: ref([inactive]) })
+    api.getTransferProfiles.mockResolvedValueOnce([inactive])
     await transfer.loadProfiles()
     transfer.selectedProfile.value = inactive
 

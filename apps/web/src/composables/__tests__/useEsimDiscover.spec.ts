@@ -17,9 +17,9 @@ describe('useEsimDiscover', () => {
   })
 
   it('passes the selected SE to the discovery API', async () => {
-    api.discoverEsims.mockResolvedValue({
-      data: ref([{ address: 'smdp.example.com', confirmationCodeRequired: false }]),
-    })
+    api.discoverEsims.mockResolvedValue([
+      { address: 'smdp.example.com', confirmationCodeRequired: false },
+    ])
     const installDialogOpen = ref(true)
     const discover = useEsimDiscover({
       modemId: ref('modem-1'),

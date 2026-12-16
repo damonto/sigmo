@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Plug, Unplug } from 'lucide-vue-next'
+import { Plug, Unplug } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import InternetConnectionPanel from './InternetConnectionPanel.vue'

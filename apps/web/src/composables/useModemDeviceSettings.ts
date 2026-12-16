@@ -2,87 +2,114 @@ import { computed, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useModemApi } from '@/apis/modem'
+import { sessionRevision } from '@/lib/authSession'
 import type { ModemSettings } from '@/types/modem'
 
-type Options = {
+interface Options {
   modemId: ComputedRef<string>
   onSuccess?: (message: string) => void
 }
 
+/** Keeps the draft, its baseline and the follow-up read within one device visit. */
 export const useModemDeviceSettings = ({ modemId, onSuccess }: Options) => {
   const { t } = useI18n()
   const modemApi = useModemApi()
-
   const settingsAlias = ref('')
   const settingsMss = ref('')
   const isSettingsLoading = ref(false)
   const isSettingsUpdating = ref(false)
+  const baseline = ref<ModemSettings>()
+  const isDirty = computed(
+    () =>
+      !!baseline.value &&
+      (settingsAlias.value !== baseline.value.alias ||
+        String(settingsMss.value) !== String(baseline.value.mss)),
+  )
+  const mssValue = computed(() => Number(settingsMss.value))
+  const isMssValid = computed(
+    () =>
+      !!baseline.value &&
+      Number.isInteger(mssValue.value) &&
+      mssValue.value >= 64 &&
+      mssValue.value <= 254,
+  )
+  let visit: AbortController | undefined
 
-  const mssValue = computed(() => Number.parseInt(settingsMss.value, 10))
-  const isMssValid = computed(() => {
-    return Number.isInteger(mssValue.value) && mssValue.value >= 64 && mssValue.value <= 254
-  })
-
-  const resetSettings = () => {
-    settingsAlias.value = ''
-    settingsMss.value = ''
+  function applySettings(settings?: ModemSettings) {
+    baseline.value = settings
+    settingsAlias.value = settings?.alias ?? ''
+    settingsMss.value = settings ? String(settings.mss) : ''
   }
 
-  const fetchSettings = async (id: string) => {
-    if (isSettingsLoading.value) return
+  const fetchSettings = async (id: string, signal: AbortSignal) => {
     isSettingsLoading.value = true
     try {
-      const { data } = await modemApi.getSettings(id)
-      const payload: ModemSettings | undefined = data.value
-      settingsAlias.value = payload?.alias ?? ''
-      settingsMss.value = payload?.mss ? String(payload.mss) : ''
+      const data = await modemApi.getSettings(id, signal)
+      if (!signal.aborted && data) applySettings(data)
+    } catch {
+      // Keep a confirmed write on refresh failure. Initial failures offer a retry.
     } finally {
-      isSettingsLoading.value = false
+      if (!signal.aborted) isSettingsLoading.value = false
     }
-  }
-
-  const saveSettings = async (mss: number) => {
-    const targetId = modemId.value
-    if (!targetId) return
-    if (isSettingsUpdating.value) return
-    isSettingsUpdating.value = true
-    try {
-      const payload: ModemSettings = {
-        alias: settingsAlias.value.trim(),
-        mss,
-      }
-      await modemApi.updateSettings(targetId, payload)
-      await fetchSettings(targetId)
-      onSuccess?.(t('modemDetail.settings.deviceSuccess'))
-    } catch (err) {
-      console.error('[useModemDeviceSettings] Failed to update settings:', err)
-    } finally {
-      isSettingsUpdating.value = false
-    }
-  }
-
-  const handleSettingsUpdate = async () => {
-    if (!isMssValid.value) return
-    await saveSettings(mssValue.value)
   }
 
   watch(
-    modemId,
-    async (id) => {
-      if (!id) {
-        resetSettings()
-        return
-      }
-      await fetchSettings(id)
+    [modemId, sessionRevision],
+    ([id], _, cleanup) => {
+      applySettings()
+      isSettingsUpdating.value = false
+      isSettingsLoading.value = false
+      if (!id || id === 'unknown') return
+      const controller = new AbortController()
+      visit = controller
+      cleanup(() => controller.abort())
+      void fetchSettings(id, controller.signal)
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
+  const settingsUnavailable = computed(() => !baseline.value && !isSettingsLoading.value)
+
+  function retrySettings() {
+    const signal = visit?.signal
+    if (!signal || signal.aborted || !settingsUnavailable.value) return
+    return fetchSettings(modemId.value, signal)
+  }
+
+  const handleSettingsUpdate = async () => {
+    const signal = visit?.signal
+    if (
+      !signal ||
+      signal.aborted ||
+      !isMssValid.value ||
+      isSettingsLoading.value ||
+      isSettingsUpdating.value
+    )
+      return
+    const id = modemId.value
+    const payload = { alias: settingsAlias.value.trim(), mss: mssValue.value }
+    isSettingsUpdating.value = true
+    try {
+      await modemApi.updateSettings(id, payload)
+      if (signal.aborted) return
+      applySettings(payload)
+      await fetchSettings(id, signal)
+      if (!signal.aborted) onSuccess?.(t('modemDetail.settings.deviceSuccess'))
+    } catch {
+      // Retain the edited draft on a rejected write.
+    } finally {
+      if (!signal.aborted) isSettingsUpdating.value = false
+    }
+  }
+
   return {
+    settingsUnavailable,
+    retrySettings,
     settingsAlias,
     settingsMss,
     isSettingsLoading,
     isSettingsUpdating,
+    isDirty,
     isMssValid,
     handleSettingsUpdate,
   }

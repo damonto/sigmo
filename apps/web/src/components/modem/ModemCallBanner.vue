@@ -10,7 +10,7 @@ import {
   PhoneOff,
   Play,
   Square,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 
 import ContactAvatar from '@/components/contacts/ContactAvatar.vue'
 import { useContacts } from '@/composables/useContacts'

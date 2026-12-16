@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MessageSquare, Phone } from 'lucide-vue-next'
+import { MessageSquare, Phone } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import CommunicationActionButton from '@/components/communication/CommunicationActionButton.vue'
 import {

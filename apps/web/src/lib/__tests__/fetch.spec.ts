@@ -9,29 +9,21 @@ const routerHarness = vi.hoisted(() => ({
   routeName: 'home',
 }))
 
-vi.mock('@/router', () => ({
-  default: {
-    currentRoute: {
-      get value() {
-        return { name: routerHarness.routeName }
-      },
-    },
-    replace: routerHarness.replace,
-  },
-}))
-
 vi.mock('@/lib/notify', () => ({
   notifyError: notifyHarness.error,
 }))
 
-import { fetchJson, fetchJsonQuietly } from '@/lib/fetch'
-import { sessionRevision } from '@/lib/authSession'
+import { fetchBlob, fetchJson, fetchJsonQuietly } from '@/lib/fetch'
+import { invalidateSession, sessionRevision, setSessionExpiredHandler } from '@/lib/authSession'
 import { problemResponse } from './httpProblem'
 
 describe('useFetch global error handling', () => {
   beforeEach(() => {
     notifyHarness.error.mockReset()
     routerHarness.replace.mockReset()
+    setSessionExpiredHandler(async () => {
+      routerHarness.replace()
+    })
     routerHarness.routeName = 'home'
     localStorage.clear()
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -44,6 +36,11 @@ describe('useFetch global error handling', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('returns binary downloads without JSON decoding', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array([0, 255, 17])))
+    expect((await fetchBlob('contacts/one/avatar')).size).toBe(3)
   })
 
   it('shows API errors as a non-blocking global toast', async () => {
@@ -139,12 +136,18 @@ describe('useFetch global error handling', () => {
     expect(sentLocales).toEqual(['zh', 'zh'])
   })
 
+  it('localizes error titles using the same locale as the request', async () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['zh-CN'])
+    await expect(fetchJson('modems')).rejects.toThrow()
+    expect(notifyHarness.error).toHaveBeenCalledWith('服务器错误', expect.any(String))
+  })
+
   it('resolves empty successful responses without parsing errors', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 204 }))
 
-    const { data } = await fetchJson<void>('modems/1/messages/+1', { method: 'DELETE' })
+    const data = await fetchJson<void>('modems/1/messages/+1', { method: 'DELETE' })
 
-    expect(data.value).toBeUndefined()
+    expect(data).toBeUndefined()
   })
 
   it.each([
@@ -162,6 +165,48 @@ describe('useFetch global error handling', () => {
       expect(routerHarness.replace).toHaveBeenCalledTimes(logout ? 1 : 0)
     },
   )
+
+  it.each([true, false])('ignores stale authentication failures with quiet = %s', async (quiet) => {
+    let finish = () => {}
+    vi.mocked(fetch).mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        finish = () => resolve(problemResponse(401, 'invalid_session', 'expired'))
+      }),
+    )
+    const request = fetchJson('modems', undefined, quiet)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    invalidateSession()
+    const revision = sessionRevision()
+    finish()
+    await expect(request).rejects.toMatchObject({ status: 401, error_code: 'invalid_session' })
+    expect(sessionRevision()).toBe(revision)
+    expect(routerHarness.replace).not.toHaveBeenCalled()
+    expect(notifyHarness.error).not.toHaveBeenCalled()
+  })
+
+  it('shares one sign-in transition across quiet and interactive failures', async () => {
+    let finish: (() => void) | undefined
+    setSessionExpiredHandler(
+      () =>
+        new Promise<void>((resolve) => {
+          routerHarness.replace()
+          finish = resolve
+        }),
+    )
+    const revision = sessionRevision()
+    vi.mocked(fetch).mockImplementation(async () =>
+      problemResponse(401, 'invalid_session', 'expired'),
+    )
+    const results = await Promise.allSettled([
+      fetchJson('modems'),
+      fetchJson('modems', undefined, true),
+    ])
+    finish?.()
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    expect(routerHarness.replace).toHaveBeenCalledTimes(1)
+    expect(sessionRevision()).toBe(revision + 1)
+    expect(notifyHarness.error).toHaveBeenCalledTimes(1)
+  })
 
   it('preserves login after an unrecognized proxy 401', async () => {
     const revision = sessionRevision()

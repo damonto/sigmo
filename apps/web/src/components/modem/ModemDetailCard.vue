@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Cpu, Plane } from 'lucide-vue-next'
+import { Cpu, Plane } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import RegionFlag from '@/components/RegionFlag.vue'

@@ -7,7 +7,7 @@ import type { MCPAuditEvent } from '@/types/mcp'
 
 const props = defineProps<{
   events: MCPAuditEvent[]
-  retentionDays: number
+  retentionDays?: number
 }>()
 
 const { t, locale } = useI18n()
@@ -21,12 +21,15 @@ const formatTime = (value: string) =>
   <Card>
     <CardHeader>
       <CardTitle>{{ t('settings.mcp.auditTitle') }}</CardTitle>
-      <CardDescription>
+      <CardDescription v-if="props.retentionDays !== undefined">
         {{ t('settings.mcp.auditDescription', { days: props.retentionDays }) }}
       </CardDescription>
     </CardHeader>
     <CardContent class="space-y-2">
-      <p v-if="props.events.length === 0" class="py-6 text-center text-sm text-muted-foreground">
+      <p
+        v-if="props.events.length === 0"
+        class="py-6 text-center text-sm text-muted-foreground"
+      >
         {{ t('settings.mcp.noAudit') }}
       </p>
       <div

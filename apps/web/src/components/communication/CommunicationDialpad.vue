@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
-import { Phone } from 'lucide-vue-next'
+import { Phone } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import CommunicationModemSelect from '@/components/communication/CommunicationModemSelect.vue'

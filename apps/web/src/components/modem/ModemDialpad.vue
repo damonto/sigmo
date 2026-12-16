@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Delete, PhoneCall } from 'lucide-vue-next'
+import { Delete, PhoneCall } from '@lucide/vue'
 import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 

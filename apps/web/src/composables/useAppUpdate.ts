@@ -140,10 +140,10 @@ const install = async () => {
   failure.value = undefined
   const run = ++revision
   try {
-    const { data } = await withRequestTimeout((signal) => api.install(signal))
+    const data = await withRequestTimeout((signal) => api.install(signal))
     if (run !== revision) return
-    if (!data.value) throw new Error('update installation returned an empty response')
-    acceptSnapshot(data.value, run)
+    if (!data) throw new Error('update installation returned an empty response')
+    acceptSnapshot(data, run)
   } catch (error) {
     if (run !== revision) return
     stopMonitoring()

@@ -32,8 +32,8 @@ export const useWiFiCallingProxies = (modemId: string, savedProxyId: Ref<string 
     loading.value = true
     failure.value = undefined
     try {
-      const { data } = await api.listWiFiProxies()
-      proxies.value = data.value ?? []
+      const data = await api.listWiFiProxies()
+      proxies.value = data ?? []
     } catch {
       failure.value = 'listFailed'
     } finally {
@@ -46,8 +46,8 @@ export const useWiFiCallingProxies = (modemId: string, savedProxyId: Ref<string 
     saving.value = true
     failure.value = undefined
     try {
-      const { data } = await api.saveWiFiProxy(id, settings)
-      const proxy = data.value
+      const data = await api.saveWiFiProxy(id, settings)
+      const proxy = data
       if (!proxy) throw new Error('Missing saved Wi-Fi Calling proxy')
       proxies.value = [...proxies.value.filter((entry) => entry.id !== proxy.id), proxy]
       clearCheck()
@@ -68,8 +68,8 @@ export const useWiFiCallingProxies = (modemId: string, savedProxyId: Ref<string 
     checkRequest = request
     checking.value = true
     try {
-      const { data } = await api.checkWiFiProxy(modemId, id, request.signal)
-      if (checkRequest === request) result.value = data.value ?? undefined
+      const data = await api.checkWiFiProxy(modemId, id, request.signal)
+      if (checkRequest === request) result.value = data ?? undefined
     } catch {
       if (checkRequest === request) failure.value = 'checkFailed'
     } finally {

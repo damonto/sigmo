@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import { Smartphone } from 'lucide-vue-next'
+import { Smartphone } from '@lucide/vue'
 
 import SettingsWebPushControlCard from '@/components/settings/SettingsWebPushControlCard.vue'
 import SettingsWebPushDeviceList from '@/components/settings/SettingsWebPushDeviceList.vue'

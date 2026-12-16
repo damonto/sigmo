@@ -76,9 +76,10 @@ struct CommunicationWorkspace: View {
         .foregroundTask {
             if !session.canAccessDevices && !needsLogin { await session.refresh(force: true) }
         }
-        .foregroundTask(id: refreshIdentity) {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        .foregroundTask(id: refreshIdentity, debouncingSearch: state.search) {
             await state.load(automatic: true)
+        }
+        .task(id: refreshIdentity) {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await state.load(automatic: true)
@@ -149,12 +150,6 @@ struct CommunicationWorkspace: View {
         return session.canAccessDevices && section == .contacts && !state.isEmpty
     }
 
-    private var contactSections: [ContactIndexSection] {
-        let sections = ContactIndexSection.sections(state.contacts)
-        if showsContactIndex { return sections }
-        return sections.filter { !$0.contacts.isEmpty }
-    }
-
     @ViewBuilder private var rows: some View {
         if section != .contacts {
             filters
@@ -168,57 +163,11 @@ struct CommunicationWorkspace: View {
         }
         switch section {
         case .contacts:
-            ForEach(contactSections) { group in
-                Section {
-                    ForEach(group.contacts) { contact in
-                        Button { selectedContactID = contact.id } label: {
-                            HStack(spacing: 12) {
-                                ContactAvatarView(session: session, contact: contact, size: 36)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(contact.displayName).font(.body.weight(.medium)).foregroundStyle(.primary)
-                                    Text(session.configuration.name).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    if !group.contacts.isEmpty { Text(group.title).font(.footnote).textCase(nil) }
-                }
-                .contactIndexLabel(group.title)
-            }
+            CommunicationContactRows(state: state, showsContactIndex: showsContactIndex, selectedContactID: $selectedContactID)
         case .messages:
-            let threads = state.filteredThreads
-            ForEach(threads) { thread in
-                NavigationLink {
-                    CommunicationThreadView(session: session, thread: thread, lines: state.lines)
-                } label: {
-                    messageRow(thread)
-                }
-                .listRowSeparator(thread.id == threads.first?.id ? .hidden : .automatic, edges: .top)
-                .accessibilityIdentifier("conversation-\(thread.id)")
-                .swipeActions(allowsFullSwipe: false) {
-                    Button { deleting = thread.id } label: { Image(systemName: "trash") }
-                        .tint(.red)
-                        .accessibilityLabel(Text("communication.delete"))
-                }
-            }
+            CommunicationMessageRows(state: state, deleting: $deleting)
         case .calls:
-            let calls = state.filteredCalls
-            ForEach(calls) { call in
-                callRow(call)
-                    .listRowSeparator(call.id == calls.first?.id ? .hidden : .automatic, edges: .top)
-                    .swipeActions(allowsFullSwipe: false) {
-                        if call.terminal {
-                            Button { deleting = call.id } label: { Image(systemName: "trash") }
-                                .tint(.red)
-                                .accessibilityLabel(Text("communication.delete"))
-                        }
-                    }
-            }
+            CommunicationCallRows(state: state, deleting: $deleting, selectedCall: $selectedCall, action: $action)
         }
         if state.isEmpty && !centersEmptyState {
             emptyContent.listRowSeparator(.hidden)
@@ -243,22 +192,6 @@ struct CommunicationWorkspace: View {
             failure = session.failure
         }
         if let failure, !Task.isCancelled { presentedFailure = failure }
-    }
-
-    private func messageRow(_ thread: CommunicationThread) -> some View {
-        MessageConversationRow(session: session, participant: thread.participant,
-                               preview: thread.latestMessage.text, timestamp: CallRecord.date(thread.latestMessage.timestamp),
-                               unread: thread.unreadCount > 0 || thread.markedUnread,
-                               line: "\(session.configuration.name) · \(thread.latestMessage.lineTitle)", showsDisclosure: false)
-    }
-
-    private func callRow(_ call: CallRecord) -> some View {
-        let line = state.lines.first { $0.id == call.profileId }
-        return CallHistoryRow(record: call, session: session,
-                              region: line?.region,
-                              source: "\(session.configuration.name) · \(call.lineLabel ?? line?.displayLabel ?? session.modems.first { $0.id == call.modemId }?.communicationLabel ?? detailText("common.unknown"))",
-                              select: { selectedCall = call },
-                              callback: { action = CommunicationAction(number: call.number, calling: true, preferredModemID: call.modemId) })
     }
 
     @ViewBuilder private var filters: some View {
@@ -328,17 +261,6 @@ private extension View {
     }
 }
 
-private extension Section where Parent: View, Content: View, Footer: View {
-    @ViewBuilder
-    func contactIndexLabel(_ title: String) -> some View {
-        if #available(iOS 26.0, *) {
-            sectionIndexLabel(title)
-        } else {
-            self
-        }
-    }
-}
-
 struct CommunicationCallDetail: View {
     let session: BackendSession
     let record: CallRecord
@@ -375,106 +297,5 @@ struct SaveContactNumberView: View {
         }.navigationTitle("communication.addContact")
             .sheet(item: $editor) { draft in ContactEditView(session: session, draft: draft) }
             .task { do { try await session.refreshContacts() } catch { /* The new-contact action remains available. */ } }
-    }
-}
-
-struct CommunicationThreadView: View {
-    @Environment(CallsState.self) private var calls
-    let session: BackendSession
-    let thread: CommunicationThread
-    var lines: [CommunicationLine] = []
-    @State private var state: CommunicationThreadState
-    @State private var action: CommunicationAction?
-    @State private var composer: CommunicationComposerState
-    @State private var pendingSend: UUID?
-    @State private var visibleIDs: Set<Int64> = []
-    @Environment(\.nativePush) private var push
-    @Environment(\.scenePhase) private var scenePhase
-    init(session: BackendSession, thread: CommunicationThread, lines: [CommunicationLine] = []) {
-        self.session = session; self.thread = thread; self.lines = lines
-        _state = State(initialValue: CommunicationThreadState(session: session, threadID: thread.id))
-        _composer = State(initialValue: CommunicationComposerState(session: session, action: CommunicationAction(number: thread.participant, preferredModemID: thread.latestMessage.modemId)))
-    }
-
-    var body: some View {
-        MessageTimeline(messages: timeline, loading: state.loading,
-                        older: state.cursor.isEmpty ? nil : { Task { await state.load(more: true) } },
-                        visible: { id, visible in
-                            if visible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
-                        }, refresh: { await state.load() })
-        .navigationTitle(calls.name(number: thread.participant, session: session))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .insetBar(edge: .bottom) {
-            MessageComposer(text: $composer.text, sending: composer.busy, enabled: composer.selected != nil) {
-                pendingSend = UUID()
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 2) {
-                    Text(calls.name(number: thread.participant, session: session)).font(.headline).lineLimit(1)
-                    CommunicationModemPicker(state: composer, compact: true)
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-              Menu {
-                Button("communication.dial", systemImage: "phone") { action = CommunicationAction(number: thread.participant, calling: true, preferredModemID: thread.latestMessage.modemId) }
-                NavigationLink("communication.addContact") { SaveContactNumberView(session: session, number: thread.participant) }
-              } label: { Image(systemName: "ellipsis.circle") }
-            }
-        }
-        .communicationActions($action, session: session, sent: { Task { await state.load() } })
-        .detailErrorAlert($state.failure)
-        .foregroundTask {
-            await state.load()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                await state.poll()
-            }
-        }
-        .task { await composer.load(); if !Task.isCancelled { state.failure = composer.failure } }
-        .task(id: push?.eventRevision) { if scenePhase == .active { await state.poll() } }
-        .foregroundTask(id: visibleIDs) {
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            await acknowledgeVisibleMessages()
-        }
-        .task(id: pendingSend) {
-            guard let pendingSend, !Task.isCancelled else { return }
-            if await composer.send() { await state.load(preserve: true) }
-            else if !Task.isCancelled { state.failure = composer.failure }
-            if self.pendingSend == pendingSend { self.pendingSend = nil }
-        }
-        .onAppear { updateVisibility() }
-        .onChange(of: visibility) { _, _ in updateVisibility() }
-        .onDisappear {
-            pendingSend = nil
-            if push?.visibleThread == visibility { push?.visibleThread = nil }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            updateVisibility()
-        }
-    }
-    private var timeline: [MessageTimelineItem] {
-        state.messages.map { message in
-            MessageTimelineItem(message, source: "\(session.configuration.name) · \(message.lineTitle)")
-        }
-    }
-
-    private var visibility: PushThread {
-        PushThread(backendID: push?.backendID(sessionID: session.id) ?? "", participant: thread.participant,
-                   conversationIDs: Set(state.messages.map(\.conversationId)).union([thread.latestMessage.conversationId]))
-    }
-
-    private func updateVisibility() {
-        if scenePhase == .active { push?.visibleThread = visibility }
-        else if push?.visibleThread == visibility { push?.visibleThread = nil }
-    }
-
-    private func acknowledgeVisibleMessages() async {
-        let conversations = Set(state.messages.filter { visibleIDs.contains($0.id) && $0.incoming && !$0.read }.map(\.conversationId))
-        guard let badge = await state.acknowledge(visibleIDs) else { return }
-        push?.record(badge, sessionID: session.id)
-        for id in conversations { await push?.removeNotifications(backendID: badge.backendId, conversationID: id) }
     }
 }

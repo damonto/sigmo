@@ -65,31 +65,27 @@ const automaticRegistration = { mode: 'automatic' }
 describe('useModemNetwork', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    api.getRegistration.mockResolvedValue({ data: { value: automaticRegistration } })
+    api.getRegistration.mockResolvedValue(automaticRegistration)
     api.setRegistration.mockResolvedValue({})
-    api.getModes.mockResolvedValue({ data: { value: modeResponse } })
-    api.getBands.mockResolvedValue({ data: { value: bandsResponse } })
-    api.getAirplaneMode.mockResolvedValue({ data: { value: airplaneModeResponse } })
+    api.getModes.mockResolvedValue(modeResponse)
+    api.getBands.mockResolvedValue(bandsResponse)
+    api.getAirplaneMode.mockResolvedValue(airplaneModeResponse)
     api.setAirplaneMode.mockResolvedValue({})
   })
 
   it('opens the network dialog after a successful scan', async () => {
     api.startNetworkScan.mockResolvedValue({
-      data: {
-        value: {
-          id: 'scan-1',
-          status: 'completed',
-          networks: [
-            {
-              status: 'available',
-              operatorName: 'Carrier',
-              operatorShortName: 'Carrier',
-              operatorCode: '00101',
-              accessTechnologies: ['lte'],
-            },
-          ],
+      id: 'scan-1',
+      status: 'completed',
+      networks: [
+        {
+          status: 'available',
+          operatorName: 'Carrier',
+          operatorShortName: 'Carrier',
+          operatorCode: '00101',
+          accessTechnologies: ['lte'],
         },
-      },
+      ],
     })
 
     const network = useModemNetwork({ modemId })
@@ -115,17 +111,11 @@ describe('useModemNetwork', () => {
   })
 
   it('polls a running scan task until it completes', async () => {
-    api.startNetworkScan.mockResolvedValue({
-      data: { value: { id: 'scan-1', status: 'running' } },
-    })
+    api.startNetworkScan.mockResolvedValue({ id: 'scan-1', status: 'running' })
     api.getNetworkScan.mockResolvedValue({
-      data: {
-        value: {
-          id: 'scan-1',
-          status: 'completed',
-          networks: [],
-        },
-      },
+      id: 'scan-1',
+      status: 'completed',
+      networks: [],
     })
 
     const network = useModemNetwork({ modemId })
@@ -139,12 +129,8 @@ describe('useModemNetwork', () => {
 
   it('stops local polling without canceling the shared server task', async () => {
     const activeModemId = ref('modem-1')
-    api.startNetworkScan.mockResolvedValue({
-      data: { value: { id: 'scan-1', status: 'running' } },
-    })
-    api.getNetworkScan.mockResolvedValue({
-      data: { value: { id: 'scan-1', status: 'running' } },
-    })
+    api.startNetworkScan.mockResolvedValue({ id: 'scan-1', status: 'running' })
+    api.getNetworkScan.mockResolvedValue({ id: 'scan-1', status: 'running' })
     const network = useModemNetwork({ modemId: computed(() => activeModemId.value) })
 
     const scan = network.openNetworkDialog()
@@ -159,9 +145,7 @@ describe('useModemNetwork', () => {
   })
 
   it('loads the manual selection reported by the modem', async () => {
-    api.getRegistration.mockResolvedValue({
-      data: { value: { mode: 'manual', operatorCode: '46001' } },
-    })
+    api.getRegistration.mockResolvedValue({ mode: 'manual', operatorCode: '46001' })
     const network = useModemNetwork({ modemId })
 
     await vi.waitFor(() => expect(network.registrationMode.value).toBe('manual'))
@@ -173,9 +157,7 @@ describe('useModemNetwork', () => {
     const onSuccess = vi.fn()
     const network = useModemNetwork({ modemId, onRegistered, onSuccess })
     await network.refreshNetworkSettings()
-    api.getRegistration.mockResolvedValue({
-      data: { value: { mode: 'manual', operatorCode: '46001' } },
-    })
+    api.getRegistration.mockResolvedValue({ mode: 'manual', operatorCode: '46001' })
     network.networkDialogOpen.value = true
     network.selectedNetwork.value = '46001'
 
@@ -193,14 +175,12 @@ describe('useModemNetwork', () => {
   })
 
   it('switches back to automatic selection', async () => {
-    api.getRegistration.mockResolvedValue({
-      data: { value: { mode: 'manual', operatorCode: '46001' } },
-    })
+    api.getRegistration.mockResolvedValue({ mode: 'manual', operatorCode: '46001' })
     const onChanged = vi.fn()
     const onSuccess = vi.fn()
     const network = useModemNetwork({ modemId, onChanged, onSuccess })
     await vi.waitFor(() => expect(network.registrationMode.value).toBe('manual'))
-    api.getRegistration.mockResolvedValue({ data: { value: automaticRegistration } })
+    api.getRegistration.mockResolvedValue(automaticRegistration)
 
     await network.handleRegistrationModeChange('automatic')
 
@@ -215,9 +195,7 @@ describe('useModemNetwork', () => {
   })
 
   it('notifies when switching to automatic selection fails', async () => {
-    api.getRegistration.mockResolvedValue({
-      data: { value: { mode: 'manual', operatorCode: '46001' } },
-    })
+    api.getRegistration.mockResolvedValue({ mode: 'manual', operatorCode: '46001' })
     api.setRegistration.mockRejectedValue(new Error('radio busy'))
     const onError = vi.fn()
     const network = useModemNetwork({ modemId, onError })
@@ -231,9 +209,7 @@ describe('useModemNetwork', () => {
   })
 
   it('opens the scan dialog instead of writing when switching to manual', async () => {
-    api.startNetworkScan.mockResolvedValue({
-      data: { value: { id: 'scan-1', status: 'completed', networks: [] } },
-    })
+    api.startNetworkScan.mockResolvedValue({ id: 'scan-1', status: 'completed', networks: [] })
     const network = useModemNetwork({ modemId })
     await network.refreshNetworkSettings()
 
@@ -274,6 +250,15 @@ describe('useModemNetwork', () => {
     expect(network.isAirplaneModeUpdating.value).toBe(false)
   })
 
+  it('preserves unsaved band changes when refreshing another section', async () => {
+    const network = useModemNetwork({ modemId })
+    await vi.waitFor(() => expect(network.selectedBands.value).toHaveLength(1))
+    network.toggleBand({ technology: 4, number: 42 }, true)
+    await network.handleAirplaneModeUpdate(true)
+    expect(network.selectedBands.value).toHaveLength(2)
+    expect(network.isDirty.value).toBe(true)
+  })
+
   it('toggles concrete bands', () => {
     const network = useModemNetwork({ modemId })
     const lte41 = { technology: 4, number: 41 }
@@ -290,32 +275,28 @@ describe('useModemNetwork', () => {
 
   it('selects the exact current mode and only enables apply after a change', async () => {
     api.getModes.mockResolvedValue({
-      data: {
-        value: {
-          supported: [
-            {
-              allowed: 4,
-              preferred: 0,
-              allowedLabel: 'LTE',
-              preferredLabel: 'None',
-              current: false,
-            },
-            {
-              allowed: 100,
-              preferred: 0,
-              allowedLabel: 'LTE + 5G NSA + 5G SA',
-              preferredLabel: 'None',
-              current: true,
-            },
-          ],
-          current: {
-            allowed: 100,
-            preferred: 0,
-            allowedLabel: 'LTE + 5G NSA + 5G SA',
-            preferredLabel: 'None',
-            current: true,
-          },
+      supported: [
+        {
+          allowed: 4,
+          preferred: 0,
+          allowedLabel: 'LTE',
+          preferredLabel: 'None',
+          current: false,
         },
+        {
+          allowed: 100,
+          preferred: 0,
+          allowedLabel: 'LTE + 5G NSA + 5G SA',
+          preferredLabel: 'None',
+          current: true,
+        },
+      ],
+      current: {
+        allowed: 100,
+        preferred: 0,
+        allowedLabel: 'LTE + 5G NSA + 5G SA',
+        preferredLabel: 'None',
+        current: true,
       },
     })
     const network = useModemNetwork({ modemId })
@@ -331,18 +312,14 @@ describe('useModemNetwork', () => {
 
   it('represents a full band mask as individually selected bands', async () => {
     api.getBands.mockResolvedValue({
-      data: {
-        value: {
-          supported: [
-            { value: { technology: 4, number: 41 }, label: 'LTE B41', current: true },
-            { value: { technology: 4, number: 42 }, label: 'LTE B42', current: true },
-          ],
-          current: [
-            { technology: 4, number: 41 },
-            { technology: 4, number: 42 },
-          ],
-        },
-      },
+      supported: [
+        { value: { technology: 4, number: 41 }, label: 'LTE B41', current: true },
+        { value: { technology: 4, number: 42 }, label: 'LTE B42', current: true },
+      ],
+      current: [
+        { technology: 4, number: 41 },
+        { technology: 4, number: 42 },
+      ],
     })
     const network = useModemNetwork({ modemId })
 
