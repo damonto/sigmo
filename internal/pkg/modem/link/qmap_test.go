@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
@@ -396,5 +398,92 @@ func TestMatchQMAPMuxInterface(t *testing.T) {
 				t.Fatalf("matchQMAPMuxInterface() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestQMAPDualStackSharesProfileInRequestOrder(t *testing.T) {
+	configs := []QMAPConfig{
+		{APN: " internet ", IPPreference: qcom.WDSIPPreferenceIPv6},
+		{APN: "INTERNET", IPPreference: qcom.WDSIPPreferenceIPv4, ProfileIndex: 7},
+	}
+	profile, err := validateQMAPConfigs(configs)
+	if err != nil || profile != 7 {
+		t.Fatalf("profile = %d, err = %v", profile, err)
+	}
+	pdns, err := qmapPDNConfigs(t.Context(), nil, nil, configs, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, cfg := range configs {
+		if pdns[i].IPPreference != cfg.IPPreference || pdns[i].ProfileIndex != 7 || pdns[i].APN != "internet" {
+			t.Errorf("PDN %d = %+v", i, pdns[i])
+		}
+	}
+}
+
+func TestQMAPSessionOwnership(t *testing.T) {
+	configs := []QMAPConfig{{IPPreference: qcom.WDSIPPreferenceIPv4}, {IPPreference: qcom.WDSIPPreferenceIPv6}}
+	openErr := errors.New("open PDN")
+	closeErr := errors.New("close QMI")
+	for _, count := range []int{0, 1, 2} {
+		opened := []qcom.PDNOpenResult{{Err: openErr}, {}}
+		for i := range count {
+			opened[i] = qcom.PDNOpenResult{Session: &qcom.PDNSession{}}
+		}
+		closed := 0
+		results, err := adoptQMAPSessions("mux", configs, opened, func() error {
+			closed++
+			return closeErr
+		})
+		if count == 0 {
+			if results != nil || closed != 1 || !errors.Is(err, openErr) || !errors.Is(err, closeErr) {
+				t.Fatalf("all failed: results=%v, closed=%d, err=%v", results, closed, err)
+			}
+			continue
+		}
+		if err != nil || closed != 0 || len(results) != 2 {
+			t.Fatalf("%d sessions: results=%v, closed=%d, err=%v", count, results, closed, err)
+		}
+		if count == 1 && (results[1].Err == nil || results[1].Session != nil) {
+			t.Fatal("missing PDN must be a per-family failure")
+		}
+		for i := range count {
+			if closed != 0 || results[i].Session == nil {
+				t.Fatalf("session %d unavailable or client closed prematurely", i)
+			}
+			if err := results[i].Session.Close(); errors.Is(err, closeErr) != (i == count-1) {
+				t.Fatalf("session %d: close error = %v", i, err)
+			}
+		}
+		if closed != 1 {
+			t.Fatalf("shared client closed %d times", closed)
+		}
+	}
+}
+
+func TestConcurrentQMAPCloseReleasesClientOnce(t *testing.T) {
+	var closes atomic.Int32
+	results, err := adoptQMAPSessions("mux", []QMAPConfig{{IPPreference: qcom.WDSIPPreferenceIPv4}, {IPPreference: qcom.WDSIPPreferenceIPv6}},
+		[]qcom.PDNOpenResult{{Session: &qcom.PDNSession{}}, {Session: &qcom.PDNSession{}}}, func() error {
+			closes.Add(1)
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, result := range results {
+		for range 4 {
+			session := *result.Session
+			wg.Go(func() {
+				if err := session.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	if got := closes.Load(); got != 1 {
+		t.Fatalf("shared client closed %d times", got)
 	}
 }

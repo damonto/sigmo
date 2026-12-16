@@ -39,19 +39,22 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 		interfaces []string
 	)
 	c.mu.Lock()
-	if current, ok := c.connections[modemID]; ok && current.modemGeneration == generation {
-		current.diagnostics.retire()
-		copy := current
-		tracked = &copy
-		delete(c.connections, modemID)
+	runtime := c.modems[modemID]
+	if runtime == nil {
+		c.mu.Unlock()
+		return nil
 	}
-	if current := c.qmapConnections[modemID]; current != nil && current.generation == generation {
+	if current := runtime.bearer; current != nil && current.modemGeneration == generation {
+		tracked = current
+		runtime.setBearer(nil)
+	}
+	if current := runtime.qmap; current != nil && current.generation == generation {
 		current.tracked.diagnostics.retire()
 		qmap = current
-		delete(c.qmapConnections, modemID)
+		runtime.qmap = nil
 	}
-	state, hasQualcomm410State := c.qualcomm410States[modemID]
-	if hasQualcomm410State && state.generation == generation && (state.selected || state.lease != nil) {
+	state := &runtime.qualcomm410
+	if state.generation == generation && (state.selected || state.lease != nil) {
 		if !state.reconnectPending {
 			switch {
 			case tracked != nil:
@@ -60,11 +63,9 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 				state.scheduleReconnect(qmap.tracked.profileID, qmap.tracked.prefs)
 			}
 		}
-		state.generation = generation
 		state.reloadPending = true
 		lease = state.lease
 		state.lease = nil
-		c.qualcomm410States[modemID] = state
 	}
 	c.mu.Unlock()
 
@@ -82,18 +83,11 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 	}
 	if tracked != nil {
 		appendInterface(tracked.interfaceName)
-		err := c.cleanupTracked(ctx, modemID, *tracked)
-		if err == nil {
-			err = c.syncCleanedUpDefaultRouteState(ctx, *tracked)
-		}
-		result = errors.Join(result, err)
+		result = errors.Join(result, c.cleanupTracked(ctx, modemID, *tracked))
 	}
 	if qmap != nil {
 		appendInterface(qmap.tracked.interfaceName)
-		result = errors.Join(result, qmap.cleanup(ctx, c), qmap.close())
-		if qmap.modem != nil {
-			result = errors.Join(result, c.removeQMAPMuxes(qmap.modem, internetQMAPMuxID))
-		}
+		result = errors.Join(result, c.releaseQMAP(ctx, qmap))
 	}
 	if tracked != nil || qmap != nil {
 		result = errors.Join(result, c.cleanupStaleConnectionState(ctx, modemID, interfaces...))

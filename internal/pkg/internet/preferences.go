@@ -100,7 +100,7 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	if err != nil {
 		return nil, err
 	}
-	c.setConnectionAndPreference(modemID, updated, updated.prefs)
+	c.storeBearerAndPreferences(modemID, updated)
 	current.DefaultRoute = updated.prefs.DefaultRoute
 	current.ProxyEnabled = updated.prefs.ProxyEnabled
 	current.AlwaysOn = updated.prefs.AlwaysOn
@@ -198,8 +198,9 @@ func (c *Connector) updateQMAPPreferences(ctx context.Context, modem internetMod
 	updated := cloneQMAPConnection(connection)
 	updated.tracked = tracked
 	c.mu.Lock()
-	c.qmapConnections[modem.id()] = updated
-	c.preferences[modem.id()] = updated.tracked.prefs
+	state := c.modemStateLocked(modem.id())
+	state.qmap = updated
+	state.cachePreferences(tracked.profileID, updated.tracked.prefs)
 	c.mu.Unlock()
 	return updated, nil
 }
@@ -342,7 +343,11 @@ func (c *Connector) applyProxyPreference(ctx context.Context, modemID, interface
 func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profileID string) *qmapConnection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	connection := c.qmapConnections[modemID]
+	state := c.modems[modemID]
+	if state == nil {
+		return nil
+	}
+	connection := state.qmap
 	if connection == nil || connection.generation != generation || connection.tracked.profileID != profileID {
 		return nil
 	}

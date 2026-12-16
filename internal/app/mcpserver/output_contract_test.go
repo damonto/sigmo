@@ -7,10 +7,10 @@ import (
 
 	appesim "github.com/damonto/sigmo/internal/app/esim"
 	appeuicc "github.com/damonto/sigmo/internal/app/euicc"
-	internethandler "github.com/damonto/sigmo/internal/app/handler/internet"
-	messagehandler "github.com/damonto/sigmo/internal/app/handler/message"
 	appmodem "github.com/damonto/sigmo/internal/app/modem"
 	appnetwork "github.com/damonto/sigmo/internal/app/network"
+	"github.com/damonto/sigmo/internal/pkg/internet"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
 func TestListOutputsEncodeEmptyCollectionsAsArrays(t *testing.T) {
@@ -24,7 +24,7 @@ func TestListOutputsEncodeEmptyCollectionsAsArrays(t *testing.T) {
 		{name: "secure elements", value: appeuicc.SEsResponse{SEs: []appeuicc.SEItemResponse{}}, want: `"ses":[]`},
 		{name: "eSIM profiles", value: appesim.Inventory{SEs: []appesim.SecureElement{}}, want: `"ses":[]`},
 		{name: "discovered profiles", value: discoveriesOutput{Profiles: []appesim.Discovery{}}, want: `"profiles":[]`},
-		{name: "SMS", value: messagesOutput{Messages: []messagehandler.MessageResponse{}}, want: `"messages":[]`},
+		{name: "SMS", value: smsMessages(nil), want: `"messages":[]`},
 		{name: "networks", value: networksOutput{Networks: []appnetwork.NetworkResponse{}}, want: `"networks":[]`},
 	}
 	for _, tt := range tests {
@@ -40,15 +40,44 @@ func TestListOutputsEncodeEmptyCollectionsAsArrays(t *testing.T) {
 	}
 }
 
-func TestSharedConnectionResponseNormalizesEmptyAddressLists(t *testing.T) {
-	response := internethandler.ResponseFromConnection(nil)
+func TestConnectionOutputNormalizesEmptyAddressLists(t *testing.T) {
+	response := safeConnection(nil)
 	data, err := json.Marshal(response)
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
 	}
-	for _, field := range []string{`"ipv4Addresses":[]`, `"ipv6Addresses":[]`, `"dns":[]`} {
+	for _, field := range []string{`"ipv4Addresses":[]`, `"ipv6Addresses":[]`, `"dns":[]`, `"customDNS":[]`} {
 		if !bytes.Contains(data, []byte(field)) {
 			t.Errorf("JSON = %s, missing %s", data, field)
 		}
+	}
+}
+
+func TestConnectionOutputExcludesPasswords(t *testing.T) {
+	value := &internet.Connection{
+		APNUsername: "apn-user", APNPassword: "apn-secret",
+		Proxy:     internet.ProxyStatus{Username: "proxy-user", Password: "proxy-secret"},
+		CustomDNS: []string{"192.0.2.1"},
+	}
+	got := safeConnection(value)
+	if got.APNPassword != "" || got.Proxy.Password != "" {
+		t.Fatal("connection output includes credentials")
+	}
+	if got.APNUsername != "apn-user" || got.Proxy.Username != "proxy-user" || len(got.CustomDNS) != 1 || got.CustomDNS[0] != "192.0.2.1" {
+		t.Fatal("connection output lost non-secret fields")
+	}
+	if value.APNPassword != "apn-secret" || value.Proxy.Password != "proxy-secret" {
+		t.Fatal("conversion modified the original connection")
+	}
+}
+
+func TestSMSMessagesPreserveHistory(t *testing.T) {
+	got := smsMessages([]storage.Message{
+		{ID: 2, ProfileID: "line", ConversationID: "thread", Text: "latest", Incoming: true},
+		{ID: 1, Text: "earlier"},
+	}).Messages
+	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 1 || got[0].ProfileID != "line" ||
+		got[0].ConversationID != "thread" || !got[0].Incoming || got[0].Text != "latest" {
+		t.Fatalf("SMS history = %+v", got)
 	}
 }

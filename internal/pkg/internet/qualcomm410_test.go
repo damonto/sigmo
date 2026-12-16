@@ -3,7 +3,6 @@ package internet
 import (
 	"context"
 	"errors"
-	"golang.org/x/sync/semaphore"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -42,7 +41,7 @@ func TestSelectQualcomm410ModeDoesNotTouchData5OrBearer(t *testing.T) {
 		return nil, nil
 	}
 
-	connector := &Connector{operations: make(map[string]*semaphore.Weighted), qualcomm410: ops}
+	connector := &Connector{qualcomm410: ops}
 	if err := connector.SelectQualcomm410Mode(modem); err != nil {
 		t.Fatalf("SelectQualcomm410Mode() error = %v", err)
 	}
@@ -67,9 +66,7 @@ func TestSetQualcomm410EnabledDefersWDAUntilConnectStarts(t *testing.T) {
 	ops.cleanupStaleState = func(context.Context, *Connector, string) error { return nil }
 
 	connector := &Connector{
-		operations:        make(map[string]*semaphore.Weighted),
-		qualcomm410States: make(map[string]qualcomm410State),
-		qualcomm410:       ops,
+		qualcomm410: ops,
 	}
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
 	for range 2 {
@@ -136,13 +133,13 @@ func TestSetQualcomm410EnabledValidatesModemBeforeChangingState(t *testing.T) {
 		return bearerState{}, nil
 	}
 
-	connector := &Connector{operations: make(map[string]*semaphore.Weighted), qualcomm410: ops}
+	connector := &Connector{qualcomm410: ops}
 	err := connector.SetQualcomm410Enabled(t.Context(), modem, true)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("SetQualcomm410Enabled(true) error = %v, want %v", err, wantErr)
 	}
-	if len(connector.qualcomm410States) != 0 {
-		t.Fatalf("Qualcomm 410 states = %+v, want none", connector.qualcomm410States)
+	if got := connector.qualcomm410StateFor(modem.EquipmentIdentifier); !reflect.DeepEqual(got, qualcomm410State{}) {
+		t.Fatalf("Qualcomm 410 state = %+v, want empty", got)
 	}
 }
 
@@ -197,12 +194,8 @@ func TestEnableQualcomm410MigratesConnectedBearer(t *testing.T) {
 			}
 
 			connector := &Connector{
-				connections: map[string]trackedConnection{
-					"modem-1": {prefs: prefs},
-				},
-				operations:        make(map[string]*semaphore.Weighted),
-				qualcomm410States: make(map[string]qualcomm410State),
-				qualcomm410:       ops,
+				modems:      map[string]*modemState{"modem-1": {bearer: &trackedConnection{prefs: prefs}}},
+				qualcomm410: ops,
 			}
 			err := connector.SetQualcomm410Enabled(t.Context(), &mmodem.Modem{EquipmentIdentifier: "modem-1"}, true)
 			if !errors.Is(err, tt.leaseErr) {
@@ -235,13 +228,10 @@ func TestEnableQualcomm410UsesModeForPendingReconnect(t *testing.T) {
 	}
 
 	connector := &Connector{
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {
-				reconnectPending:     true,
-				reconnectPreferences: prefs,
-			},
-		},
+		modems: map[string]*modemState{"modem-1": {qualcomm410: qualcomm410State{
+			reconnectPending:     true,
+			reconnectPreferences: prefs,
+		}}},
 		qualcomm410: ops,
 	}
 	connector.qualcomm410.reconnectBearer = func(_ context.Context, _ *Connector, _ internetModem, got Preferences) error {
@@ -284,13 +274,10 @@ func TestDisableQualcomm410RetriesPendingBearerReconnect(t *testing.T) {
 	}
 
 	connector := &Connector{
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {
-				reconnectPending:     true,
-				reconnectPreferences: Preferences{APN: "3gnet", IPType: "ipv4v6"},
-			},
-		},
+		modems: map[string]*modemState{"modem-1": {qualcomm410: qualcomm410State{
+			reconnectPending:     true,
+			reconnectPreferences: Preferences{APN: "3gnet", IPType: "ipv4v6"},
+		}}},
 		qualcomm410: ops,
 	}
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
@@ -337,13 +324,7 @@ func TestDisableQualcomm410KeepsReconnectPendingAfterNormalBearerFailure(t *test
 
 	lease := &qualcomm410LeaseProbe{}
 	connector := &Connector{
-		connections: map[string]trackedConnection{
-			"modem-1": {prefs: prefs},
-		},
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {selected: true, lease: lease},
-		},
+		modems:      map[string]*modemState{"modem-1": {bearer: &trackedConnection{prefs: prefs}, qualcomm410: qualcomm410State{selected: true, lease: lease}}},
 		qualcomm410: ops,
 	}
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
@@ -388,10 +369,7 @@ func TestDisableQualcomm410CleansDisconnectedStaleNetworkBeforeClosingLease(t *t
 
 	lease := &qualcomm410LeaseProbe{}
 	connector := &Connector{
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {selected: true, lease: lease},
-		},
+		modems:      map[string]*modemState{"modem-1": {qualcomm410: qualcomm410State{selected: true, lease: lease}}},
 		qualcomm410: ops,
 	}
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
@@ -425,10 +403,7 @@ func TestInvalidateQualcomm410DefersLeaseAfterReloadUntilConnectStarts(t *testin
 	ops.cleanupStaleState = func(context.Context, *Connector, string) error { return nil }
 
 	connector := &Connector{
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {selected: true, lease: oldLease},
-		},
+		modems:      map[string]*modemState{"modem-1": {qualcomm410: qualcomm410State{selected: true, lease: oldLease}}},
 		qualcomm410: ops,
 	}
 	if err := connector.InvalidateQualcomm410("modem-1"); err != nil {
@@ -461,16 +436,13 @@ func TestInvalidateQualcomm410DefersLeaseAfterReloadUntilConnectStarts(t *testin
 func TestCompleteQualcomm410ConnectClearsPendingState(t *testing.T) {
 	lease := &qualcomm410LeaseProbe{}
 	connector := &Connector{
-		operations: make(map[string]*semaphore.Weighted),
-		qualcomm410States: map[string]qualcomm410State{
-			"modem-1": {
-				selected:             true,
-				lease:                lease,
-				reconnectPending:     true,
-				reconnectPreferences: Preferences{APN: "stale"},
-				reloadPending:        true,
-			},
-		},
+		modems: map[string]*modemState{"modem-1": {qualcomm410: qualcomm410State{
+			selected:             true,
+			lease:                lease,
+			reconnectPending:     true,
+			reconnectPreferences: Preferences{APN: "stale"},
+			reloadPending:        true,
+		}}},
 	}
 	connector.completeQualcomm410ConnectLocked("modem-1")
 	state := connector.qualcomm410StateFor("modem-1")

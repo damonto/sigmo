@@ -59,7 +59,7 @@ func TestMediaReconnectReplacesOnlyTheOwnersRTPReader(t *testing.T) {
 	waitClientMedia(t, packets.started)
 	first.Close()
 	media.bridgeMu.Lock()
-	current, count := media.clients[call.ID], len(media.bridges)
+	current, count := media.bridges[call.ID], len(media.bridges)
 	media.bridgeMu.Unlock()
 	if current != second.bridge || count != 1 {
 		t.Fatal("late close removed the replacement bridge")

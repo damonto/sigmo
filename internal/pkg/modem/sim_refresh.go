@@ -9,7 +9,6 @@ import (
 	"time"
 
 	devicewwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
 var (
@@ -18,6 +17,7 @@ var (
 	simProbeTimeout        = 3 * time.Second
 )
 
+// SIMTarget describes the slot, profile and readiness required after a SIM change.
 type SIMTarget struct {
 	Slot              uint32
 	ICCID             string
@@ -41,143 +41,6 @@ type currentModemRead struct {
 }
 
 func (t SIMTarget) valid() bool { return t.Slot != 0 || strings.TrimSpace(t.ICCID) != "" }
-
-// SwitchSIMSlot keeps the active-slot reservation through both the modem
-// command and the registry refresh that observes the selected physical card.
-func (r *Registry) SwitchSIMSlot(ctx context.Context, current *Modem, slot uint32) (*Modem, error) {
-	if current == nil {
-		return nil, errModemRequired
-	}
-	if r == nil {
-		return nil, errors.New("modem registry is required")
-	}
-	if err := current.validatePrimarySIMSlot(slot); err != nil {
-		return nil, fmt.Errorf("set primary SIM slot: %w", err)
-	}
-	var result *Modem
-	err := current.withReservedSIMSlot(ctx, func() error {
-		snapshot := current.Snapshot()
-		previousICCID := ""
-		if snapshot.SIM != nil {
-			previousICCID = snapshot.SIM.Identifier
-		}
-		if err := current.setPrimarySIMSlot(ctx, slot); err != nil {
-			err = fmt.Errorf("set primary SIM slot: %w", err)
-			if !IsTransientRestartError(err) {
-				return err
-			}
-		}
-		var err error
-		result, err = r.EnsureSIMVisible(ctx, current, SIMTarget{
-			Slot:              slot,
-			PreviousSlot:      snapshot.PrimarySIMSlot,
-			PreviousICCID:     previousICCID,
-			RequireActiveSlot: true,
-			RequireClassified: true,
-		})
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("wait for modem: %w", err)
-		}
-		return err
-	})
-	return result, err
-}
-
-func (r *Registry) EnsureSIMVisible(ctx context.Context, current *Modem, target SIMTarget) (*Modem, error) {
-	if current == nil {
-		return nil, errModemRequired
-	}
-	previousSlot := target.PreviousSlot
-	previousSIM := strings.TrimSpace(target.PreviousICCID)
-	if previousSlot == 0 || previousSIM == "" {
-		snapshot := current.Snapshot()
-		if previousSlot == 0 {
-			previousSlot = snapshot.PrimarySIMSlot
-		}
-		if previousSIM == "" && snapshot.SIM != nil {
-			previousSIM = strings.TrimSpace(snapshot.SIM.Identifier)
-		}
-	}
-	result, err := r.ensureSIMVisible(ctx, current, target)
-	if err != nil {
-		return nil, err
-	}
-	if !result.ReloadObserved {
-		r.publishSIMChanged(result.Modem, previousSlot, previousSIM)
-	}
-	return result.Modem, nil
-}
-
-func currentSIMIdentity(m *Modem) SIMIdentity {
-	return m.Snapshot().SIMIdentity
-}
-
-func (r *Registry) trackSIMIdentity(current *Modem) {
-	if r == nil || current == nil {
-		return
-	}
-	r.mu.Lock()
-	if r.simIdentities == nil {
-		r.simIdentities = make(map[*Modem]SIMIdentity)
-	}
-	r.simIdentities[current] = currentSIMIdentity(current)
-	r.mu.Unlock()
-}
-
-func (r *Registry) publishSIMChanged(current *Modem, previousSlot uint32, previous string) {
-	if r == nil || current == nil {
-		return
-	}
-	r.mu.Lock()
-	path := r.keyForModemLocked(current)
-	if path == "" {
-		r.mu.Unlock()
-		return
-	}
-	if r.simIdentities == nil {
-		r.simIdentities = make(map[*Modem]SIMIdentity)
-	}
-	// Read under the registry lock so concurrent watcher notifications cannot
-	// overwrite a newer activation with an older snapshot.
-	next := currentSIMIdentity(current)
-	providedPrevious := next
-	providedPrevious.Slot = previousSlot
-	providedPrevious.ICCID = strings.TrimSpace(previous)
-	trackedPrevious, tracked := r.simIdentities[current]
-	if tracked {
-		providedPrevious = trackedPrevious
-	}
-	if providedPrevious == next {
-		r.simIdentities[current] = next
-		r.mu.Unlock()
-		return
-	}
-	r.simIdentities[current] = next
-	current.markNetworkStateChanged()
-	snapshot := r.copyModemsLocked()
-	subscribers := append([]subscription(nil), r.subs...)
-	r.mu.Unlock()
-	slog.Info(
-		"SIM profile changed",
-		"imei", current.EquipmentIdentifier,
-		"generation", current.Generation(),
-		"previous_slot", providedPrevious.Slot,
-		"slot", next.Slot,
-		"previous_iccid", providedPrevious.ICCID,
-		"iccid", next.ICCID,
-	)
-	r.publish(subscribers, ModemEvent{
-		Type:                  ModemEventSIMChanged,
-		Modem:                 current,
-		Path:                  path,
-		Generation:            current.Generation(),
-		PreviousSIMSlot:       providedPrevious.Slot,
-		SIMSlot:               next.Slot,
-		PreviousSIMIdentifier: providedPrevious.ICCID,
-		SIMIdentifier:         next.ICCID,
-		Snapshot:              snapshot,
-	})
-}
 
 func (r *Registry) ensureSIMVisible(ctx context.Context, current *Modem, target SIMTarget) (simRefreshResult, error) {
 	if current == nil {
@@ -349,62 +212,6 @@ func (r *Registry) confirmCurrentReadyModem(read currentModemRead) (currentModem
 	return read, nil
 }
 
-func activeSIMTargetReady(modem *Modem, target SIMTarget) bool {
-	if !activeSIMTargetIdentityReady(modem, target) {
-		return false
-	}
-	kind := modem.Snapshot().SIMKind()
-	if target.RequireEUICC {
-		return kind == SIMKindEUICC
-	}
-	return !target.RequireClassified || kind != SIMKindUnknown
-}
-
-func activeSIMTargetIdentityReady(modem *Modem, target SIMTarget) bool {
-	if modem == nil {
-		return false
-	}
-	snapshot := modem.Snapshot()
-	if (target.Slot != 0 && snapshot.PrimarySIMSlot != target.Slot) || snapshot.SIM == nil {
-		return false
-	}
-	if snapshot.Status.SIM != wwanmodem.SIMStateReady &&
-		(!target.AllowLocked || snapshot.Status.SIM != wwanmodem.SIMStateLocked) {
-		return false
-	}
-	identifier := strings.TrimSpace(snapshot.SIM.Identifier)
-	if identifier == "" {
-		return false
-	}
-	if !devicewwan.ICCIDMatches(identifier, target.ICCID) {
-		return false
-	}
-	return true
-}
-
-func lockedSIMTargetReady(modem *Modem, target SIMTarget) bool {
-	if modem == nil || !target.AllowLocked || strings.TrimSpace(target.ICCID) == "" {
-		return false
-	}
-	snapshot := modem.Snapshot()
-	if snapshot.Status.SIM != wwanmodem.SIMStateLocked || snapshot.SIM == nil ||
-		strings.TrimSpace(snapshot.SIM.Identifier) != "" {
-		return false
-	}
-	kind := snapshot.SIMKind()
-	if target.RequireEUICC {
-		return kind == SIMKindEUICC
-	}
-	return !target.RequireClassified || kind != SIMKindUnknown
-}
-
-func shouldRefreshSIMClassification(modem *Modem, target SIMTarget) bool {
-	if modem == nil || modem.core == nil || !targetRequiresClassification(target) {
-		return false
-	}
-	return activeSIMTargetIdentityReady(modem, target) && modem.Snapshot().SIMKind() == SIMKindUnknown
-}
-
 func (r *Registry) readCurrentSIM(ctx context.Context, modem *Modem, target SIMTarget, reloaded bool) (currentModemRead, error) {
 	slot, err := deviceTargetSlot(modem, target)
 	if err != nil {
@@ -431,16 +238,11 @@ func (r *Registry) readCurrentSIM(ctx context.Context, modem *Modem, target SIMT
 	}
 	visible := state.Matches && state.Ready
 	if visible && targetRequiresClassification(target) {
-		kind := modem.Snapshot().SIMKind()
-		visible = kind != SIMKindUnknown && (!target.RequireEUICC || kind == SIMKindEUICC)
+		visible = target.matchesKind(modem.Snapshot().SIMKind())
 	}
 	return currentModemRead{
 		Modem:          modem,
 		SIMVisible:     visible,
 		ReloadObserved: reloaded,
 	}, nil
-}
-
-func targetRequiresClassification(target SIMTarget) bool {
-	return target.RequireClassified || target.RequireEUICC
 }

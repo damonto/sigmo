@@ -33,9 +33,7 @@ func TestInvalidateModemGenerationIgnoresStaleOwner(t *testing.T) {
 	tracked := trackedConnection{modemGeneration: 8, prefs: Preferences{APN: "new"}}
 	qmap := &qmapConnection{generation: 8, modem: &mmodem.Modem{EquipmentIdentifier: "modem-1"}}
 	state := qualcomm410State{generation: 8, selected: true, lease: lease}
-	connector.connections["modem-1"] = tracked
-	connector.qmapConnections["modem-1"] = qmap
-	connector.qualcomm410States["modem-1"] = state
+	connector.modems["modem-1"] = &modemState{bearer: &tracked, qmap: qmap, qualcomm410: state}
 
 	if err := connector.invalidateModemGeneration(t.Context(), "modem-1", 7); err != nil {
 		t.Fatalf("invalidateModemGeneration() error = %v", err)
@@ -43,13 +41,13 @@ func TestInvalidateModemGenerationIgnoresStaleOwner(t *testing.T) {
 	if err := connector.invalidateModemGeneration(t.Context(), "modem-1", 7); err != nil {
 		t.Fatalf("second invalidateModemGeneration() error = %v", err)
 	}
-	if got := connector.connections["modem-1"]; got.modemGeneration != 8 || got.prefs.APN != "new" {
+	if got, ok := connector.connection("modem-1"); !ok || got.modemGeneration != 8 || got.prefs.APN != "new" {
 		t.Fatalf("tracked connection = %+v, want generation 8", got)
 	}
-	if connector.qmapConnections["modem-1"] != qmap {
+	if connector.modems["modem-1"].qmap != qmap {
 		t.Fatal("stale generation removed the replacement QMAP connection")
 	}
-	gotState := connector.qualcomm410States["modem-1"]
+	gotState := connector.qualcomm410StateFor("modem-1")
 	if gotState.generation != 8 || gotState.lease != lease || !gotState.selected {
 		t.Fatalf("Qualcomm 410 state = %+v, want replacement owner", gotState)
 	}
@@ -69,32 +67,43 @@ func TestInvalidateModemGenerationReleasesMatchingResources(t *testing.T) {
 		return nil
 	}
 	prefs := Preferences{APN: "internet", AlwaysOn: true}
+	airplane := true
 	lease := &invalidationLeaseProbe{}
-	connector.connections["modem-1"] = trackedConnection{modemGeneration: 7, prefs: prefs}
-	connector.qmapConnections["modem-1"] = &qmapConnection{
-		generation: 7,
-		modem:      &mmodem.Modem{EquipmentIdentifier: "modem-1"},
-		tracked:    trackedConnection{prefs: prefs},
+	connector.modems["modem-1"] = &modemState{
+		bearer:        &trackedConnection{modemGeneration: 7, prefs: prefs},
+		qmap:          &qmapConnection{generation: 7, modem: &mmodem.Modem{EquipmentIdentifier: "modem-1"}, tracked: trackedConnection{prefs: prefs}},
+		preferences:   profilePreferences{profileID: "original", prefs: prefs},
+		airplaneMode:  &airplane,
+		pendingNormal: &profilePreferences{profileID: "original", prefs: prefs},
+		qualcomm410:   qualcomm410State{generation: 7, selected: true, lease: lease},
 	}
-	connector.preferences["modem-1"] = prefs
-	connector.qualcomm410States["modem-1"] = qualcomm410State{generation: 7, selected: true, lease: lease}
 
 	if err := connector.invalidateModemGeneration(t.Context(), "modem-1", 7); err != nil {
 		t.Fatalf("invalidateModemGeneration() error = %v", err)
 	}
-	if _, ok := connector.connections["modem-1"]; ok {
+	if err := connector.invalidateModemGeneration(t.Context(), "modem-1", 7); err != nil {
+		t.Fatalf("repeat invalidation: %v", err)
+	}
+	if _, ok := connector.connection("modem-1"); ok {
 		t.Fatal("matching tracked connection was not removed")
 	}
-	if _, ok := connector.qmapConnections["modem-1"]; ok {
+	if connector.modems["modem-1"].qmap != nil {
 		t.Fatal("matching QMAP connection was not removed")
 	}
-	if got := connector.preferences["modem-1"]; !reflect.DeepEqual(got, prefs) {
+	runtime := connector.modems["modem-1"]
+	if runtime.airplaneMode == nil || !*runtime.airplaneMode || runtime.pendingNormal == nil || runtime.pendingNormal.profileID != "original" {
+		t.Fatal("invalidation discarded airplane mode or pending migration")
+	}
+	if got := connector.cachedPreferences("modem-1", "other"); got.APN != "" {
+		t.Fatalf("replacement SIM inherited APN %q", got.APN)
+	}
+	if got := connector.cachedPreferences("modem-1", "original"); !reflect.DeepEqual(got, prefs) {
 		t.Fatalf("preferences = %+v, want %+v", got, prefs)
 	}
 	if lease.closeCalls != 1 {
 		t.Fatalf("Qualcomm 410 lease close calls after repeated invalidation = %d, want 1", lease.closeCalls)
 	}
-	state := connector.qualcomm410States["modem-1"]
+	state := connector.qualcomm410StateFor("modem-1")
 	if !state.selected || state.lease != nil || !state.reloadPending || !state.reconnectPending || !reflect.DeepEqual(state.reconnectPreferences, prefs) {
 		t.Fatalf("Qualcomm 410 replacement state = %+v", state)
 	}
@@ -111,11 +120,11 @@ func TestInvalidateModemGenerationJoinsReleaseErrors(t *testing.T) {
 		t.Fatalf("NewConnector() error = %v", err)
 	}
 	connector.qmap.removeMuxes = func(*mmodem.Modem, ...uint8) error { return errMux }
-	connector.qmapConnections["modem-1"] = &qmapConnection{
+	connector.modems["modem-1"] = &modemState{qmap: &qmapConnection{
 		generation: 7,
 		modem:      &mmodem.Modem{EquipmentIdentifier: "modem-1"},
-	}
-	connector.qualcomm410States["modem-1"] = qualcomm410State{
+	}}
+	connector.modems["modem-1"].qualcomm410 = qualcomm410State{
 		generation: 7,
 		selected:   true,
 		lease:      &invalidationLeaseProbe{closeErr: errLink},

@@ -32,7 +32,7 @@ func TestConnectDoesNotHoldGlobalRoutesWhileWaitingForModem(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer c.lockModem("slow")()
-		_, err := c.connect(ctx, modem, Preferences{APN: "internet"}, connectPersistent)
+		_, err := c.connectBearerLocked(ctx, modem, modem.simIdentity(), Preferences{APN: "internet"}, connectPersistent)
 		done <- err
 	}()
 	defer func() { cancel(); <-done }()
@@ -61,18 +61,18 @@ func TestRejectedConnectionKeepsSuccessfulPreference(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Preferences{APN: "good", IPType: "ipv4v6"}
-	c.preferences["modem"] = want
+	c.modems["modem"] = &modemState{preferences: profilePreferences{prefs: want}}
 	calls := 0
 	rejected := &qcom.WDSStartNetworkError{Err: qcom.QMIErrorCallFailed}
 	modem := fakeInternetModem{modemID: "modem", connectCalls: &calls, connectErr: rejected}
-	_, err = c.connect(t.Context(), modem, Preferences{APN: "bad", APNUsername: "user", APNPassword: "secret"}, connectPersistent)
+	_, err = c.connectBearerLocked(t.Context(), modem, modem.simIdentity(), Preferences{APN: "bad", APNUsername: "user", APNPassword: "secret"}, connectPersistent)
 	if !errors.Is(err, rejected) {
-		t.Fatalf("connect() error = %v", err)
+		t.Fatalf("connectBearerLocked() error = %v", err)
 	}
 	if calls != 1 {
 		t.Fatalf("connection attempted %d times after network rejection", calls)
 	}
-	if got := c.preference("modem"); !reflect.DeepEqual(got, want) {
+	if got := c.cachedPreferences("modem", ""); !reflect.DeepEqual(got, want) {
 		t.Fatalf("preference = %+v, want %+v", got, want)
 	}
 }
@@ -84,7 +84,7 @@ func TestConnectionPreferenceDoesNotCrossSIMProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.setConnectionAndPreference("modem", trackedConnection{profileID: "old-card"}, Preferences{APN: "old-apn", APNPassword: "old-password"})
+			c.storeBearerAndPreferences("modem", trackedConnection{profileID: "old-card", prefs: Preferences{APN: "old-apn", APNPassword: "old-password"}})
 			got := c.savedPreference(t.Context(), fakeInternetModem{modemID: "modem", iccidValue: profile})
 			if got.APN != "" || got.APNPassword != "" {
 				t.Fatalf("new profile inherits previous APN: %+v", got)
@@ -115,9 +115,9 @@ func TestTemporaryConnectionFailureLeavesOtherBearersAlone(t *testing.T) {
 	wantErr := errors.New("temporary bearer unavailable")
 	connects, reads := 0, 0
 	modem := fakeInternetModem{modemID: "modem", connectCalls: &connects, connectErr: wantErr, bearerReads: &reads}
-	_, err = c.connect(t.Context(), modem, Preferences{APN: "internet"}, connectTemporary)
+	_, err = c.connectBearerLocked(t.Context(), modem, modem.simIdentity(), Preferences{APN: "internet"}, connectTemporary)
 	if !errors.Is(err, wantErr) {
-		t.Fatalf("connect() error = %v, want %v", err, wantErr)
+		t.Fatalf("connectBearerLocked() error = %v, want %v", err, wantErr)
 	}
 	if connects != 1 || reads != 1 {
 		t.Fatalf("got %d connection attempts and %d bearer reads, want one each", connects, reads)

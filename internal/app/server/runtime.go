@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
-	"slices"
 
 	appconnectivity "github.com/damonto/sigmo/internal/app/connectivity"
 	appesim "github.com/damonto/sigmo/internal/app/esim"
@@ -25,8 +23,10 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/webpush"
 )
 
+// Cleanup releases an extension resource during shutdown.
 type Cleanup func(context.Context) error
 
+// Runtime holds shared services and extension points for server startup.
 type Runtime struct {
 	Store               *settings.Store
 	Registry            *modem.Registry
@@ -47,7 +47,7 @@ type Runtime struct {
 	modemOverview         []modemstatus.Extension
 	mcpTools              []mcpserver.Extension
 	routes                []router.Extension
-	cleanups              []Cleanup
+	cleanups              cleanupStack
 	features              []feature.Name
 	airplaneModeLifecycle appconnectivity.AirplaneModeLifecycle
 }
@@ -80,21 +80,16 @@ func (r *Runtime) AddRoute(route router.Extension) {
 	r.routes = append(r.routes, route)
 }
 
+// AddCleanup registers callbacks to run in reverse order once runners stop.
 func (r *Runtime) AddCleanup(cleanups ...Cleanup) {
-	r.cleanups = append(r.cleanups, cleanups...)
+	for _, cleanup := range cleanups {
+		r.cleanups.Add(cleanup)
+	}
 }
 
 // close releases extension-owned resources after all background tasks stop.
 func (r *Runtime) close(ctx context.Context) error {
-	var result error
-	for _, v := range slices.Backward(r.cleanups) {
-		if v == nil {
-			continue
-		}
-		result = errors.Join(result, v(ctx))
-	}
-	r.cleanups = nil
-	return result
+	return r.cleanups.Close(ctx)
 }
 
 func (r *Runtime) AddFeatures(features ...feature.Name) {

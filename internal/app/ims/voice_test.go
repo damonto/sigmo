@@ -312,14 +312,14 @@ func TestForwardCallEventCreatesPendingOutgoingCall(t *testing.T) {
 				},
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
 			}
-			pending := c.setPendingVoiceDial("modem-1", "profile-1", " +12242255559 ")
+			pending := c.sessions["modem-1"].setPendingVoiceDial(" +12242255559 ")
 			var events []VoiceEvent
 			unsubscribe := c.SubscribeVoiceEvents(func(event VoiceEvent) {
 				events = append(events, event)
 			})
 			defer unsubscribe()
 
-			c.forwardCallEvent("modem-1", 0, tt.event)
+			c.forwardCallEvent("modem-1", clientRef{}, tt.event)
 
 			state := c.sessions["modem-1"].calls[tt.event.CallID]
 			if state == nil {
@@ -385,7 +385,7 @@ func TestForwardCallEventStoresCallPointer(t *testing.T) {
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
 			}
 
-			c.forwardCallEvent("modem-1", 0, tt.event)
+			c.forwardCallEvent("modem-1", clientRef{}, tt.event)
 
 			state := c.sessions["modem-1"].calls[tt.event.CallID]
 			if state == nil {
@@ -407,7 +407,7 @@ func TestVoiceEventsIgnoreStaleSessionID(t *testing.T) {
 		{
 			name: "call event",
 			apply: func(c *coordinator) {
-				c.forwardCallEvent("modem-1", 1, imsgo.CallEvent{
+				c.forwardCallEvent("modem-1", clientRef{sessionID: 1}, imsgo.CallEvent{
 					CallID: "call-1",
 					State:  imsvoice.CallStateFailed,
 					Cause:  "stale client closed",
@@ -418,7 +418,7 @@ func TestVoiceEventsIgnoreStaleSessionID(t *testing.T) {
 		{
 			name: "incoming call",
 			apply: func(c *coordinator) {
-				c.forwardIncomingCall(&mmodem.Modem{EquipmentIdentifier: "modem-1"}, "profile-1", 1, imsgo.IncomingCall{
+				c.forwardIncomingCall(&mmodem.Modem{EquipmentIdentifier: "modem-1"}, "profile-1", clientRef{sessionID: 1}, imsgo.IncomingCall{
 					Call:       &imsvoice.Call{},
 					FromNumber: "+12242255559",
 					ReceivedAt: at,
@@ -428,7 +428,7 @@ func TestVoiceEventsIgnoreStaleSessionID(t *testing.T) {
 		{
 			name: "dtmf",
 			apply: func(c *coordinator) {
-				c.forwardDTMFEvent("modem-1", 1, imsvoice.DTMFEvent{CallID: "call-1", Digit: "5", At: at})
+				c.forwardDTMFEvent("modem-1", clientRef{sessionID: 1}, imsvoice.DTMFEvent{CallID: "call-1", Digit: "5", At: at})
 			},
 		},
 	}
@@ -494,7 +494,7 @@ func TestForwardDTMFEvent(t *testing.T) {
 			c := &coordinator{
 				sessions: map[string]*sessionState{
 					"modem-1": {id: 2, calls: map[string]*voiceCallState{
-						"call-1": {info: info, updatedAt: info.UpdatedAt},
+						"call-1": {info: info},
 					}},
 					"modem-2": {id: 2},
 				},
@@ -510,10 +510,10 @@ func TestForwardDTMFEvent(t *testing.T) {
 			})
 			defer unsubscribe()
 
-			c.forwardDTMFEvent(tt.modemID, 2, imsvoice.DTMFEvent{CallID: tt.callID, Digit: "#", At: at})
+			c.forwardDTMFEvent(tt.modemID, clientRef{sessionID: 2}, imsvoice.DTMFEvent{CallID: tt.callID, Digit: "#", At: at})
 
 			state := c.sessions["modem-1"].calls["call-1"]
-			if state.info != info || state.updatedAt != info.UpdatedAt {
+			if state.info != info {
 				t.Fatalf("stored state = %+v, want unchanged snapshot", state)
 			}
 			if !tt.wantEvent {
@@ -587,10 +587,10 @@ func TestFinishFailedPendingVoiceDialReusesEventCall(t *testing.T) {
 				},
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
 			}
-			pending := c.setPendingVoiceDial("modem-1", "profile-1", "+12242255559")
+			pending := c.sessions["modem-1"].setPendingVoiceDial("+12242255559")
 			pending.startedAt = at
 			c.sessions["modem-1"].pendingDial.startedAt = at
-			c.forwardCallEvent("modem-1", 0, tt.event)
+			c.forwardCallEvent("modem-1", clientRef{}, tt.event)
 
 			got, ok := c.finishFailedPendingVoiceDial("modem-1", pending, tt.err)
 
@@ -612,7 +612,7 @@ func TestFinishFailedPendingVoiceDialReusesEventCall(t *testing.T) {
 			if c.sessions["modem-1"].pendingDial != nil {
 				t.Fatalf("pendingDial = %+v, want nil", c.sessions["modem-1"].pendingDial)
 			}
-			c.forwardCallEvent("modem-1", 0, imsgo.CallEvent{
+			c.forwardCallEvent("modem-1", clientRef{}, imsgo.CallEvent{
 				CallID: tt.event.CallID + "-late",
 				State:  imsvoice.CallStateFailed,
 				Cause:  "late failed event",
@@ -636,7 +636,7 @@ func TestFinishFailedPendingVoiceDialConsumesPendingWithoutEvent(t *testing.T) {
 		},
 		voiceSubscribers: make(map[uint64]VoiceEventFunc),
 	}
-	pending := c.setPendingVoiceDial("modem-1", "profile-1", "+12242255559")
+	pending := c.sessions["modem-1"].setPendingVoiceDial("+12242255559")
 
 	got, ok := c.finishFailedPendingVoiceDial("modem-1", pending, errors.New("487 Request Terminated"))
 
@@ -650,7 +650,7 @@ func TestFinishFailedPendingVoiceDialConsumesPendingWithoutEvent(t *testing.T) {
 		t.Fatalf("pendingDial = %+v, want nil", c.sessions["modem-1"].pendingDial)
 	}
 
-	c.forwardCallEvent("modem-1", 0, imsgo.CallEvent{
+	c.forwardCallEvent("modem-1", clientRef{}, imsgo.CallEvent{
 		CallID: "sip-call-487",
 		State:  imsvoice.CallStateFailed,
 		Cause:  "Request Terminated",
@@ -698,5 +698,69 @@ func TestIsSupportedCallMediaCodec(t *testing.T) {
 				t.Fatalf("isSupportedCallMediaCodec(%q) = %v, want %v", tt.codec, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestVoiceActionCannotOverwriteReplacementOrTerminalEvent(t *testing.T) {
+	ref := voiceCallRef{owner: clientRef{sessionID: 1, client: &imsgo.Client{}}, callID: "call", call: &imsvoice.Call{}}
+	ended := VoiceCall{ID: ref.callID, State: string(imsvoice.CallStateEnded), Reason: "remote hangup"}
+	state := &voiceCallState{info: ended, call: ref.call}
+	session := &sessionState{id: ref.owner.sessionID, client: ref.owner.client, calls: map[string]*voiceCallState{ref.callID: state}}
+	c := &coordinator{sessions: map[string]*sessionState{"modem": session}}
+	resume := voiceCallTransition{state: string(imsvoice.CallStateActive)}
+	if got, changed, err := c.completeVoiceAction("modem", ref, resume); err != nil || changed || got != ended {
+		t.Fatalf("late resume = %+v, changed=%t, err=%v", got, changed, err)
+	}
+	state.info = VoiceCall{ID: ref.callID, State: "ringing"}
+	state.call = &imsvoice.Call{}
+	if _, changed, err := c.completeVoiceAction("modem", ref, resume); changed || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("replacement call: changed=%t, err=%v", changed, err)
+	}
+	state.call = ref.call
+	session.id++
+	if _, changed, err := c.completeVoiceAction("modem", ref, resume); changed || !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("replacement session: changed=%t, err=%v", changed, err)
+	}
+	if state.info.State != "ringing" {
+		t.Fatalf("replacement state = %q", state.info.State)
+	}
+}
+
+func TestReconnectRetiresVoiceClientWithinSession(t *testing.T) {
+	session := &sessionState{id: 1, profileID: "line", calls: make(map[string]*voiceCallState)}
+	c := &coordinator{sessions: map[string]*sessionState{"modem": session}, voiceSubscribers: make(map[uint64]VoiceEventFunc)}
+	old, next := &imsgo.Client{}, &imsgo.Client{}
+	c.attachClient("modem", session.id, old)
+	reconnect := session.reconnect
+	_, pending, err := c.beginVoiceDial("modem", "line", "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.requestReconnect("modem", old)
+	select {
+	case <-reconnect:
+	default:
+		t.Fatal("old watcher did not receive reconnect")
+	}
+	c.markConnected("modem", session.id, old)
+	if session.client != nil || session.connected || session.pendingDial != nil {
+		t.Fatal("late registration revived a retired connection")
+	}
+	c.attachClient("modem", session.id, next)
+	select {
+	case <-session.reconnect:
+		t.Fatal("replacement inherited a reconnect signal")
+	default:
+	}
+	session.setPendingVoiceDial("456")
+	unsubscribe := c.SubscribeVoiceEvents(func(VoiceEvent) { t.Error("published stale call") })
+	defer unsubscribe()
+	c.forwardCallEvent("modem", pending.owner, imsgo.CallEvent{CallID: "old", State: imsvoice.CallStateDialing})
+	if _, ok := c.storeVoiceCallForSession("modem", pending.owner, "line", &imsvoice.Call{}, pending.number, time.Time{}); ok {
+		t.Fatal("accepted old dial result after reconnect")
+	}
+	c.clearPendingVoiceDial("modem", pending)
+	if len(session.calls) != 0 || session.pendingDial == nil || session.pendingDial.number != "456" {
+		t.Fatal("old connection changed the current dial")
 	}
 }

@@ -29,7 +29,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
 					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
-				c.preferences[modemID] = prefs
+				c.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
 			},
 			wantState: true,
 			wantPrefs: Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true, AlwaysOn: true},
@@ -62,7 +62,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				if err := c.saveInternetPreferences(t.Context(), profileID, Preferences{APN: "internet"}); err != nil {
 					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
-				c.preferences[modemID] = Preferences{APN: "internet"}
+				c.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: Preferences{APN: "internet"}}}
 			},
 			wantPrefs: Preferences{APN: "internet"},
 		},
@@ -98,7 +98,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 			if got := restarted.savedPreference(t.Context(), active); !reflect.DeepEqual(got, Preferences{}) {
 				t.Fatalf("other SIM preferences = %+v, want defaults", got)
 			}
-			if got := c.preference(modemID); !reflect.DeepEqual(got, tt.wantPrefs) {
+			if got := c.cachedPreferences(modemID, profileID); !reflect.DeepEqual(got, tt.wantPrefs) {
 				t.Fatalf("preference() = %#v, want %#v", got, tt.wantPrefs)
 			}
 		})
@@ -151,7 +151,7 @@ func TestAlwaysOnStateUsesCurrentProfile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
-			c.setPreference(tt.modem.modemID, Preferences{APN: "runtime"})
+			c.modems[tt.modem.id()] = &modemState{preferences: profilePreferences{profileID: tt.modem.profileID(), prefs: Preferences{APN: "runtime"}}}
 			for profileID, prefs := range tt.states {
 				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
 					t.Fatalf("saveInternetPreferences(%s) error = %v", profileID, err)
@@ -192,9 +192,9 @@ func TestConnectPreferencesRequireProfileID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
-			_, err = c.connect(t.Context(), fakeInternetModem{modemID: "modem-1"}, tt.prefs, connectPersistent)
+			_, err = c.connectBearerLocked(t.Context(), fakeInternetModem{modemID: "modem-1"}, mmodem.SIMIdentity{}, tt.prefs, connectPersistent)
 			if errors.Is(err, ErrProfileIDRequired) != tt.wantProfileErr {
-				t.Fatalf("connect() error = %v, profile error = %t, want %t", err, errors.Is(err, ErrProfileIDRequired), tt.wantProfileErr)
+				t.Fatalf("connectBearerLocked() error = %v, profile error = %t, want %t", err, errors.Is(err, ErrProfileIDRequired), tt.wantProfileErr)
 			}
 		})
 	}

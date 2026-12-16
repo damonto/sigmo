@@ -7,7 +7,6 @@ import (
 	"time"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
 const connectionCleanupTimeout = 15 * time.Second
@@ -47,7 +46,7 @@ func (c *Connector) WithAutomationConnection(ctx context.Context, modem *mmodem.
 	prefs.AlwaysOn = false
 	prefs.DefaultRoute = false
 	prefs.ProxyEnabled = false
-	current, err = c.automationConnect(ctx, access, prefs, connectTemporary)
+	current, err = c.connectLocked(ctx, access, profile, prefs, connectTemporary)
 	if err != nil {
 		return err
 	}
@@ -96,7 +95,7 @@ func (c *Connector) RestoreAutomationConnection(ctx context.Context, modem *mmod
 	if current.Status == StatusConnected {
 		return nil
 	}
-	_, err = c.automationConnect(ctx, access, prefs, connectPersistent)
+	_, err = c.connectLocked(ctx, access, profile, prefs, connectPersistent)
 	return err
 }
 
@@ -108,11 +107,4 @@ func (c *Connector) automationCurrent(ctx context.Context, access modemAccess) (
 		return c.qmapConnectionResponse(access.id(), connection), nil
 	}
 	return c.currentLocked(ctx, access)
-}
-
-func (c *Connector) automationConnect(ctx context.Context, access modemAccess, prefs Preferences, mode connectionMode) (*Connection, error) {
-	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
-		return c.connectQMAPSessionLocked(ctx, access.modem, prefs, mode)
-	}
-	return c.connect(ctx, access, prefs, mode)
 }

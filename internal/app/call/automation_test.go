@@ -12,6 +12,7 @@ import (
 
 func TestTimedCallHangsUpItsOwnDialogAfterAnswer(t *testing.T) {
 	device := &mmodem.Modem{EquipmentIdentifier: "modem", SIM: &mmodem.SIM{Identifier: "line"}}
+	store := testStore(t)
 	answered := time.Now()
 	const duration = 30 * time.Millisecond
 	active := pims.VoiceCall{
@@ -36,7 +37,7 @@ func TestTimedCallHangsUpItsOwnDialogAfterAnswer(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	calls := New(testStore(t), voice)
+	calls := New(store, voice)
 	req := DialRequest{ExpectedProfileID: "line", To: active.Number, Route: RouteWiFiCalling, ClientID: "automation"}
 	if err := calls.RunTimedCall(ctx, device, device.SIMIdentity(), req, duration, nil); err != nil {
 		t.Fatal(err)
@@ -89,9 +90,9 @@ func TestTimedCallReserveTimeoutIsNotAnUnansweredCall(t *testing.T) {
 	}
 	defer release()
 
+	calls := New(testStore(t), nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	calls := New(testStore(t), nil)
 	req := DialRequest{ExpectedProfileID: "line", To: "+12025550123", Route: RouteWiFiCalling}
 	err = calls.RunTimedCall(ctx, device, device.SIMIdentity(), req, time.Second, func(context.Context) error {
 		t.Error("checked call state without the SIM reservation")

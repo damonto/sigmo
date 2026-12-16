@@ -284,3 +284,126 @@ func waitSignal(t *testing.T, signal <-chan struct{}, description string) {
 		t.Fatalf("timed out waiting for %s", description)
 	}
 }
+
+func TestRunByEquipmentKeepsOnlyTheLatestSubscription(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		id             string
+		newPath        string
+		reportPrevious bool
+	}{
+		{name: "same path", id: "imei", newPath: "old"},
+		{name: "same equipment moves", id: "imei", newPath: "new"},
+		{name: "path change without equipment ID", newPath: "new", reportPrevious: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := &modem.Modem{EquipmentIdentifier: tt.id}
+				next := &modem.Modem{EquipmentIdentifier: tt.id}
+				registry := newFakeRegistry(map[string]*modem.Modem{"old": old})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				started := make(chan *modem.Modem, 3)
+				stopped := make(chan *modem.Modem, 3)
+				done := make(chan error, 1)
+				go func() {
+					done <- RunByEquipment(ctx, registry, func(ctx context.Context, m *modem.Modem) {
+						started <- m
+						<-ctx.Done()
+						stopped <- m
+					})
+				}()
+				if <-started != old {
+					t.Fatal("initial subscription missing")
+				}
+				event := modem.ModemEvent{Type: modem.ModemEventChanged, Modem: next, Path: tt.newPath, Generation: 2}
+				if tt.reportPrevious {
+					event.Previous, event.PreviousPath = old, "old"
+				}
+				registry.publish(event)
+				if <-started != next || <-stopped != old {
+					t.Fatal("replacement did not retire the old subscription")
+				}
+				registry.publish(modem.ModemEvent{Type: modem.ModemEventRemoved, Path: tt.newPath, Generation: 1})
+				registry.publish(modem.ModemEvent{Type: modem.ModemEventAdded, Modem: old, Path: "old", Generation: old.Generation()})
+				synctest.Wait()
+				if len(stopped) != 0 || len(started) != 0 {
+					t.Fatal("stale events displaced the replacement")
+				}
+				registry.publish(modem.ModemEvent{Type: modem.ModemEventRemoved, Path: tt.newPath, Generation: 2})
+				if <-stopped != next {
+					t.Fatal("matching removal did not stop the replacement")
+				}
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestRunByEquipmentIgnoresSnapshotAfterRemovalOnAnotherPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &modem.Modem{EquipmentIdentifier: "imei"}
+		registry := &snapshotRegistry{fakeRegistry: newFakeRegistry(map[string]*modem.Modem{"old": old})}
+		registry.beforeReturn = func() {
+			registry.publish(modem.ModemEvent{
+				Type: modem.ModemEventRemoved, Path: "new", Generation: 2,
+				Modem: &modem.Modem{EquipmentIdentifier: "imei"},
+			})
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- RunByEquipment(ctx, registry, func(context.Context, *modem.Modem) {
+				t.Error("started a stale subscription after removal")
+			})
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestEquipmentRemovalOvertakesPathChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &modem.Modem{EquipmentIdentifier: "imei"}
+		next := &modem.Modem{EquipmentIdentifier: "imei"}
+		other := &modem.Modem{EquipmentIdentifier: "other"}
+		registry := newFakeRegistry(map[string]*modem.Modem{"old": old})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started, stopped := make(chan *modem.Modem, 3), make(chan *modem.Modem, 3)
+		done := make(chan error, 1)
+		go func() {
+			done <- RunByEquipment(ctx, registry, func(ctx context.Context, m *modem.Modem) {
+				started <- m
+				<-ctx.Done()
+				stopped <- m
+			})
+		}()
+		if receiveModem(t, started) != old {
+			t.Fatal("missing initial subscription")
+		}
+		registry.publish(modem.ModemEvent{Type: modem.ModemEventRemoved, Modem: next, Path: "new", Generation: 2})
+		if receiveModem(t, stopped) != old {
+			t.Fatal("older subscription survived removal on new path")
+		}
+		registry.publish(modem.ModemEvent{Type: modem.ModemEventAdded, Modem: other, Path: "old", Generation: 3})
+		if receiveModem(t, started) != other {
+			t.Fatal("path did not become available to another device")
+		}
+		registry.publish(modem.ModemEvent{Type: modem.ModemEventChanged, Modem: next, Path: "new", Generation: 2, Previous: old, PreviousPath: "old"})
+		synctest.Wait()
+		if len(started) != 0 || len(stopped) != 0 {
+			t.Fatal("late path change displaced the new owner")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
@@ -1056,6 +1058,66 @@ func TestWatchQMIRefreshFallbacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWatchSIMRefreshStopsWithIdleStream(t *testing.T) {
+	stream := make(chan qcom.RefreshEvent)
+	defer close(stream)
+	client := &fakeQMIClientWithRefresh{
+		fakeQMIClient:        &fakeQMIClient{},
+		fakeQMIRefreshClient: &fakeQMIRefreshClient{stream: stream},
+	}
+	device := &qmiSession{slot: 1, clients: map[uint8]qmiClient{1: client}}
+	defer device.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	events, err := device.WatchSIMRefresh(ctx)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("idle stream emitted an event")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("refresh stream did not close on cancellation")
+	}
+}
+
+func TestSessionCloseStopsBlockedRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := make(chan qcom.RefreshEvent)
+		defer close(stream)
+		client := &fakeQMIClientWithRefresh{
+			fakeQMIClient:        &fakeQMIClient{},
+			fakeQMIRefreshClient: &fakeQMIRefreshClient{stream: stream},
+		}
+		device := &qmiSession{slot: 1, clients: map[uint8]qmiClient{1: client}}
+		events, err := device.WatchSIMRefresh(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Leave the consumer idle with one event waiting for buffer space.
+		for i := 0; i <= cap(events); i++ {
+			stream <- qcom.RefreshEvent{}
+		}
+		synctest.Wait()
+		if err := device.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for range cap(events) {
+			<-events
+		}
+		select {
+		case _, ok := <-events:
+			if ok {
+				t.Fatal("delivered a pending event after session close")
+			}
+		default:
+			t.Fatal("session returned before the refresh watcher stopped")
+		}
+	})
 }
 
 func TestWatchSIMRefreshReopensClientAfterReset(t *testing.T) {

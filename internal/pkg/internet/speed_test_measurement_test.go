@@ -177,7 +177,7 @@ func speedTestConnection(t *testing.T) (*Connector, *mmodem.Modem, *connectionDi
 	modem := &mmodem.Modem{EquipmentIdentifier: "test-modem", SIM: &mmodem.SIM{Identifier: "8986000000000000001"}}
 	tracked := trackedConnection{profileID: modem.SIMIdentity().ICCID, interfaceName: "test-wwan", carrierDNS: []string{"192.0.2.1"}}
 	connector.startConnectionMonitoring(&tracked)
-	connector.qmapConnections[modem.EquipmentIdentifier] = &qmapConnection{modem: modem, tracked: tracked}
+	connector.modems[modem.EquipmentIdentifier] = &modemState{qmap: &qmapConnection{modem: modem, tracked: tracked}}
 	t.Cleanup(tracked.diagnostics.retire)
 	return connector, modem, tracked.diagnostics
 }

@@ -13,6 +13,7 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	"github.com/damonto/sigmo/internal/pkg/networkprefs"
+	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
 func TestLockRouteTransactionHoldsGlobalRouteLock(t *testing.T) {
@@ -699,26 +700,18 @@ func TestSyncDefaultRouteTakeoverTransfersDemotedConnectionState(t *testing.T) {
 				routes:        []netlink.DefaultRoute{oldDefaultRoute},
 				routeChanges:  []defaultRouteChange{oldGatewayChange},
 			}
-			connections := map[string]trackedConnection{"old-modem": oldTracked}
-			qmapConnections := make(map[string]*qmapConnection)
+			old := &modemState{preferences: profilePreferences{profileID: oldProfileID, prefs: oldTracked.prefs}}
 			if tt.qmap {
-				delete(connections, "old-modem")
-				qmapConnections["old-modem"] = &qmapConnection{tracked: oldTracked}
+				old.qmap = &qmapConnection{tracked: oldTracked}
+			} else {
+				old.bearer = &oldTracked
 			}
-			c := &Connector{
-				connections:     connections,
-				qmapConnections: qmapConnections,
-				preferences: map[string]Preferences{
-					"old-modem": {DefaultRoute: true, AlwaysOn: true},
-				},
-				state:       store,
-				persistence: state,
-			}
+			c := &Connector{modems: map[string]*modemState{"old-modem": old}, state: store, persistence: state}
 			storedTracked := func() trackedConnection {
 				if tt.qmap {
-					return c.qmapConnections["old-modem"].tracked
+					return old.qmap.tracked
 				}
-				return c.connections["old-modem"]
+				return *old.bearer
 			}
 			tracked := trackedConnection{
 				interfaceName: "wws27u2i4",
@@ -749,7 +742,7 @@ func TestSyncDefaultRouteTakeoverTransfersDemotedConnectionState(t *testing.T) {
 			if !slices.Equal(gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange}) {
 				t.Fatalf("old tracked routeChanges = %#v, want %#v", gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange})
 			}
-			if c.preferences["old-modem"].DefaultRoute {
+			if c.cachedPreferences("old-modem", oldProfileID).DefaultRoute {
 				t.Fatal("old preference DefaultRoute = true, want false")
 			}
 			oldAlwaysOn, ok, err := c.loadAlwaysOnStateForProfile(t.Context(), oldProfileID)
@@ -854,32 +847,23 @@ func TestSyncDefaultRouteRemovalTransfersOriginalRouteState(t *testing.T) {
 				routes:        []netlink.DefaultRoute{newDefaultRoute},
 				routeChanges:  []defaultRouteChange{oldRouteChange},
 			}
-			connections := map[string]trackedConnection{
-				"old-modem": removed,
-				"new-modem": newTracked,
-			}
-			qmapConnections := make(map[string]*qmapConnection)
+			next := &modemState{preferences: profilePreferences{prefs: newTracked.prefs}}
 			if tt.qmap {
-				delete(connections, "new-modem")
-				qmapConnections["new-modem"] = &qmapConnection{tracked: newTracked}
+				next.qmap = &qmapConnection{tracked: newTracked}
+			} else {
+				next.bearer = &newTracked
 			}
-			c := &Connector{
-				connections:     connections,
-				qmapConnections: qmapConnections,
-				preferences: map[string]Preferences{
-					"old-modem": {AlwaysOn: true},
-					"new-modem": {DefaultRoute: true},
-				},
-				persistence: state,
-			}
-
+			c := &Connector{modems: map[string]*modemState{
+				"old-modem": {bearer: &removed, preferences: profilePreferences{prefs: removed.prefs}},
+				"new-modem": next,
+			}, persistence: state}
 			if err := c.syncDefaultRouteRemoval(t.Context(), removed); err != nil {
 				t.Fatalf("syncDefaultRouteRemoval() error = %v", err)
 			}
 
-			gotTracked := c.connections["new-modem"]
+			gotTracked, _ := c.connection("new-modem")
 			if tt.qmap {
-				gotTracked = c.qmapConnections["new-modem"].tracked
+				gotTracked = next.qmap.tracked
 			}
 			if !slices.Equal(gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange}) {
 				t.Fatalf("new tracked routeChanges = %#v, want %#v", gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange})
@@ -1875,6 +1859,36 @@ func TestConnectForSIMRejectsRetiredActivation(t *testing.T) {
 	}
 }
 
+func TestConnectLockedRejectsReactivationBeforeReplacingConnection(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		qmap bool
+	}{
+		{name: "bearer"},
+		{name: "QMAP", qmap: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			connector, err := NewConnector(ConnectorConfig{State: testStore(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			modem := &mmodem.Modem{
+				EquipmentIdentifier: "modem",
+				SIM:                 &mmodem.SIM{Identifier: "same-card"},
+				PrimaryPort:         "fake-qmi",
+				Ports:               []mmodem.ModemPort{{Device: "fake-qmi", PortType: wwanmodem.PortQMI}},
+			}
+			target := modem.SIMIdentity()
+			modem.InvalidateSIMActivation()
+			connector.setQMAPMode(modem.EquipmentIdentifier, tt.qmap, nil)
+			_, err = connector.connectLocked(t.Context(), modemAccess{modem: modem}, target, Preferences{APN: "old"}, connectPersistent)
+			if !errors.Is(err, mmodem.ErrSIMChanged) {
+				t.Fatalf("connectLocked() error = %v, want stale SIM rejection", err)
+			}
+		})
+	}
+}
+
 func TestConnectRejectsInvalidPreferencesBeforeReadingBearers(t *testing.T) {
 	t.Parallel()
 
@@ -1895,12 +1909,12 @@ func TestConnectRejectsInvalidPreferencesBeforeReadingBearers(t *testing.T) {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
 			bearerReads := 0
-			_, err = connector.connect(t.Context(), fakeInternetModem{modemID: "modem-1", bearerReads: &bearerReads}, tt.prefs, connectPersistent)
+			_, err = connector.connectBearerLocked(t.Context(), fakeInternetModem{modemID: "modem-1", bearerReads: &bearerReads}, mmodem.SIMIdentity{}, tt.prefs, connectPersistent)
 			if !errors.Is(err, tt.err) {
-				t.Fatalf("connect() error = %v, want %v", err, tt.err)
+				t.Fatalf("connectBearerLocked() error = %v, want %v", err, tt.err)
 			}
 			if bearerReads != 0 {
-				t.Fatalf("connect() read bearers %d times before validating preferences", bearerReads)
+				t.Fatalf("connectBearerLocked() read bearers %d times before validating preferences", bearerReads)
 			}
 		})
 	}
@@ -1982,9 +1996,9 @@ func TestConnectPreparesBearerDataPath(t *testing.T) {
 				connectErr:   errConnect,
 				connectCalls: &connectCalls,
 			}
-			_, err = connector.connect(t.Context(), modem, Preferences{APN: "internet", IPType: "ipv4"}, connectPersistent)
+			_, err = connector.connectBearerLocked(t.Context(), modem, modem.simIdentity(), Preferences{APN: "internet", IPType: "ipv4"}, connectPersistent)
 			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("connect() error = %v, want %v", err, tt.wantErr)
+				t.Fatalf("connectBearerLocked() error = %v, want %v", err, tt.wantErr)
 			}
 			if prepareCalls != tt.wantPrepareCalls {
 				t.Fatalf("prepareBearerDataFormat() calls = %d, want %d", prepareCalls, tt.wantPrepareCalls)
@@ -1998,7 +2012,7 @@ func TestConnectPreparesBearerDataPath(t *testing.T) {
 			if tt.qualcomm410 {
 				state := connector.qualcomm410StateFor("modem-1")
 				if got := state.lease == lease; got != tt.wantLeaseHeld {
-					t.Fatalf("Qualcomm 410 lease held after connect() = %t, want %t", got, tt.wantLeaseHeld)
+					t.Fatalf("Qualcomm 410 lease held after connectBearerLocked() = %t, want %t", got, tt.wantLeaseHeld)
 				}
 			}
 		})
@@ -2068,8 +2082,8 @@ func (m fakeInternetModem) profileID() string {
 	return m.iccidValue
 }
 
-func (m fakeInternetModem) iccid() string {
-	return m.iccidValue
+func (m fakeInternetModem) simIdentity() mmodem.SIMIdentity {
+	return mmodem.SIMIdentity{ICCID: m.iccidValue}
 }
 
 func (m fakeInternetModem) imsi() string {

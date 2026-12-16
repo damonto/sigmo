@@ -4,7 +4,67 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 )
+
+const serverShutdownTimeout = 30 * time.Second
+
+func watchSignals(cancelApp context.CancelCauseFunc) func() {
+	signalCh := make(chan os.Signal, 1)
+	stopSignalWatcher := make(chan struct{})
+	signalWatcherDone := make(chan struct{})
+	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer close(signalWatcherDone)
+		select {
+		case <-signalCh:
+			// Restore the default behavior before shutdown so a second signal
+			// still terminates a process stuck in cleanup.
+			signal.Stop(signalCh)
+			cancelApp(errSystemSignal)
+		case <-stopSignalWatcher:
+		}
+	}()
+	return func() {
+		close(stopSignalWatcher)
+		signal.Stop(signalCh)
+		<-signalWatcherDone
+	}
+}
+
+// serverTasks cancels the server on the first runner failure and reports
+// every failure after all runners and background tasks have stopped.
+type serverTasks struct {
+	cancel   context.CancelCauseFunc
+	wg       sync.WaitGroup
+	cleanups cleanupStack
+
+	mu       sync.Mutex
+	failures []error
+}
+
+func (s *serverTasks) start(ctx context.Context, name string, runner func(context.Context) error) {
+	s.wg.Go(func() {
+		if err := superviseRunner(ctx, name, runner); err != nil {
+			s.cancel(err)
+			s.mu.Lock()
+			s.failures = append(s.failures, err)
+			s.mu.Unlock()
+		}
+	})
+}
+
+func (s *serverTasks) close(ctx context.Context) error {
+	s.wg.Wait()
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverShutdownTimeout)
+	defer cancel()
+	cleanupErr := s.cleanups.Close(cleanupCtx)
+	return errors.Join(append(s.failures, cleanupErr)...)
+}
 
 type cleanupStack struct {
 	cleanups []Cleanup

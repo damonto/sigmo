@@ -14,7 +14,6 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	modemlink "github.com/damonto/sigmo/internal/pkg/modem/link"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
 )
 
@@ -36,6 +35,8 @@ type qmapSessionResult struct {
 }
 
 type qmapOps struct {
+	restoreFormat    func(context.Context, *mmodem.Modem) error
+	resetModem       func(context.Context, *mmodem.Modem) error
 	openSessions     func(context.Context, *mmodem.Modem, []modemlink.QMAPConfig) ([]modemlink.QMAPSessionResult, error)
 	configureNetwork func(context.Context, connectionStateStore, string, Preferences, qmapLinkConfig, defaultRouteOps) (trackedConnection, error)
 	removeMuxes      func(*mmodem.Modem, ...uint8) error
@@ -43,6 +44,8 @@ type qmapOps struct {
 
 func defaultQMAPOps() qmapOps {
 	return qmapOps{
+		restoreFormat:    modemlink.RestoreNonQMAPDataFormat,
+		resetModem:       func(ctx context.Context, modem *mmodem.Modem) error { return modem.Reset(ctx) },
 		openSessions:     modemlink.OpenQMAPSessions,
 		configureNetwork: configureQMAPNetwork,
 		removeMuxes:      modemlink.RemoveQMAPMuxes,
@@ -51,6 +54,12 @@ func defaultQMAPOps() qmapOps {
 
 func (o qmapOps) withDefaults() qmapOps {
 	defaults := defaultQMAPOps()
+	if o.restoreFormat == nil {
+		o.restoreFormat = defaults.restoreFormat
+	}
+	if o.resetModem == nil {
+		o.resetModem = defaults.resetModem
+	}
 	if o.openSessions == nil {
 		o.openSessions = defaults.openSessions
 	}
@@ -74,11 +83,6 @@ func (c *Connector) removeQMAPMuxes(modem *mmodem.Modem, muxIDs ...uint8) error 
 	return c.qmapOperationSet().removeMuxes(modem, muxIDs...)
 }
 
-type pendingInternet struct {
-	profileID string
-	prefs     Preferences
-}
-
 func (c *Connector) qmapConnection(modem *mmodem.Modem) *qmapConnection {
 	if modem == nil {
 		return nil
@@ -86,357 +90,110 @@ func (c *Connector) qmapConnection(modem *mmodem.Modem) *qmapConnection {
 	return c.qmapConnectionFor(modem.EquipmentIdentifier, modem.Generation(), modem.SIMIdentity().ICCID)
 }
 
-func (c *Connector) qmapEnabledFor(modemID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.qmapEnabled[modemID]
-}
-
-func (c *Connector) setQMAPEnabled(modemID string, enabled bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if enabled {
-		c.qmapEnabled[modemID] = true
-		return
-	}
-	delete(c.qmapEnabled, modemID)
-}
-
-func (c *Connector) qmapPendingNormalFor(modemID string) (pendingInternet, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	prefs, ok := c.qmapPendingNormal[modemID]
-	return prefs, ok
-}
-
-func (c *Connector) setQMAPPendingNormal(modemID string, pending pendingInternet) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.qmapPendingNormal[modemID] = pending
-}
-
-func (c *Connector) deleteQMAPPendingNormal(modemID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.qmapPendingNormal, modemID)
-}
-
-// SetQMAPEnabled migrates an existing Internet connection between the normal
-// process-owned bearer and QMAP. Firmware that cannot leave QMAP in place is
-// reset, then the replacement-device path restores the normal bearer.
-func (c *Connector) SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, enabled bool) error {
-	if modem == nil {
-		return ErrModemRequired
-	}
-	if modem.PrimaryPortType() != wwanmodem.PortQMI {
-		return nil
-	}
-	modemID := modem.EquipmentIdentifier
-	unlock, lockErr := c.acquireModem(ctx, modemID)
-	if lockErr != nil {
-		return lockErr
-	}
-	defer unlock()
-	access := modemAccess{modem: modem}
-	if !enabled {
-		if pending, ok := c.qmapPendingNormalFor(modemID); ok {
-			if err := c.removeManagedQMAPMuxes(modem); err != nil {
-				return err
-			}
-			if err := modemlink.RestoreNonQMAPDataFormat(ctx, modem); err != nil {
-				return err
-			}
-			if pending.profileID == access.profileID() {
-				if _, err := c.connect(ctx, access, pending.prefs, connectPersistent); err != nil {
-					return err
-				}
-			}
-			c.deleteQMAPPendingNormal(modemID)
-			c.setQMAPEnabled(modemID, false)
-			return nil
-		}
-	}
-	if c.qmapEnabledFor(modemID) == enabled {
-		return nil
-	}
-
-	if enabled {
-		current, err := currentBearer(ctx, access)
-		if err != nil {
-			return fmt.Errorf("read Internet bearer before enabling QMAP: %w", err)
-		}
-		if !current.connected {
-			if err := c.cleanupStaleQMAPInternet(ctx, modem); err != nil {
-				return fmt.Errorf("cleanup stale QMAP Internet before enabling: %w", err)
-			}
-			c.setQMAPEnabled(modemID, true)
-			return nil
-		}
-		prefs := c.qmapMigrationPreferences(ctx, access, current.bearer)
-		if err := c.disconnect(ctx, access, false); err != nil {
-			return fmt.Errorf("disconnect Internet bearer before enabling QMAP: %w", err)
-		}
-		c.setQMAPEnabled(modemID, true)
-		if _, err := c.connectQMAPLocked(ctx, modem, prefs); err != nil {
-			c.setQMAPEnabled(modemID, false)
-			_, restoreErr := c.connect(ctx, access, prefs, connectPersistent)
-			return errors.Join(fmt.Errorf("connect Internet over QMAP: %w", err), restoreErr)
-		}
-		return nil
-	}
-
-	connection := c.qmapConnection(modem)
-	if connection == nil {
-		if err := c.removeManagedQMAPMuxes(modem); err != nil {
-			return err
-		}
-		if err := modemlink.RestoreNonQMAPDataFormat(ctx, modem); err != nil {
-			if errors.Is(err, qcom.QMIErrorInternal) {
-				c.setQMAPEnabled(modemID, false)
-				if resetErr := modem.Reset(ctx); resetErr != nil {
-					c.setQMAPEnabled(modemID, true)
-					return fmt.Errorf("reset modem for non-QMAP mode: %w", resetErr)
-				}
-				return nil
-			}
-			return err
-		}
-		c.setQMAPEnabled(modemID, false)
-		return nil
-	}
-	prefs := connection.tracked.prefs
-	if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
-		return fmt.Errorf("disconnect QMAP Internet before restoring bearer: %w", err)
-	}
-	if err := c.removeManagedQMAPMuxes(modem); err != nil {
-		c.setQMAPEnabled(modemID, true)
-		_, restoreErr := c.connectQMAPLocked(ctx, modem, prefs)
-		return errors.Join(fmt.Errorf("remove QMAP mux interfaces: %w", err), restoreErr)
-	}
-	if err := modemlink.RestoreNonQMAPDataFormat(ctx, modem); err != nil {
-		if errors.Is(err, qcom.QMIErrorInternal) {
-			c.setQMAPPendingNormal(modemID, pendingInternet{profileID: connection.tracked.profileID, prefs: prefs})
-			c.setQMAPEnabled(modemID, false)
-			if resetErr := modem.Reset(ctx); resetErr != nil {
-				c.deleteQMAPPendingNormal(modemID)
-				c.setQMAPEnabled(modemID, true)
-				_, restoreErr := c.connectQMAPLocked(ctx, modem, prefs)
-				return errors.Join(fmt.Errorf("reset modem for non-QMAP Internet: %w", resetErr), restoreErr)
-			}
-			return nil
-		}
-		_, restoreErr := c.connectQMAPLocked(ctx, modem, prefs)
-		return errors.Join(fmt.Errorf("restore non-QMAP data format: %w", err), restoreErr)
-	}
-	c.setQMAPEnabled(modemID, false)
-	if _, err := c.connect(ctx, access, prefs, connectPersistent); err != nil {
-		c.setQMAPEnabled(modemID, true)
-		_, restoreErr := c.connectQMAPLocked(ctx, modem, prefs)
-		return errors.Join(fmt.Errorf("restore Internet bearer: %w", err), restoreErr)
-	}
-	return nil
-}
-
-func (c *Connector) removeManagedQMAPMuxes(modem *mmodem.Modem) error {
-	return c.removeQMAPMuxes(modem, internetQMAPMuxID, modemlink.IMSQMAPMuxID)
-}
-
-func (c *Connector) cleanupStaleQMAPInternet(ctx context.Context, modem *mmodem.Modem) error {
-	defer c.lockRoutes()()
-	modemID := ""
-	if modem != nil {
-		modemID = modem.EquipmentIdentifier
-	}
-	routeErr := restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{
-		modemID: modemID,
-	}, c.routeOperationSet())
-	muxErr := c.removeQMAPMuxes(modem, internetQMAPMuxID)
-	return errors.Join(routeErr, muxErr)
-}
-
-func (c *Connector) qmapMigrationPreferences(ctx context.Context, modem internetModem, bearer *mmodem.Bearer) Preferences {
-	if tracked, ok := c.connection(modem.id()); ok && tracked.profileID == modem.profileID() {
-		return tracked.prefs
-	}
-	return recoverPreferences(ctx, bearer, c.savedPreference(ctx, modem))
-}
-
-func (c *Connector) connectQMAPLocked(ctx context.Context, modem *mmodem.Modem, prefs Preferences) (*Connection, error) {
-	return c.connectQMAPSessionLocked(ctx, modem, prefs, connectPersistent)
-}
-
-func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.Modem, prefs Preferences, mode connectionMode) (_ *Connection, resultErr error) {
+func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, prefs Preferences, mode connectionMode) (*Connection, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	prefs, err := validatedPreferences(prefs)
+	setup, err := c.prepareConnection(ctx, modemAccess{modem: modem}, target, prefs, mode)
 	if err != nil {
 		return nil, err
-	}
-	access := modemAccess{modem: modem}
-	profileID := access.profileID()
-	prefs = c.connectionPreferences(ctx, access, profileID, prefs)
-	if profileID == "" && prefs.requiresProfile() {
-		return nil, ErrProfileIDRequired
 	}
 	if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
 		return nil, err
 	}
-	preferences, err := qmapIPPreferences(prefs.IPType)
+	preferences, err := qmapIPPreferences(setup.prefs.IPType)
 	if err != nil {
 		return nil, err
 	}
-	connection := &qmapConnection{modem: modem, generation: modem.Generation()}
-	var combined qmapLinkConfig
-	var familyErrors error
-	familyResults, err := c.openQMAPFamilySessions(ctx, modem, prefs, preferences)
+	familyResults, err := c.openQMAPFamilySessions(ctx, modem, setup.prefs, preferences)
 	if err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("open QMAP mux %d sessions: %w", internetQMAPMuxID, err),
 			c.removeQMAPMuxes(modem, internetQMAPMuxID),
 		)
 	}
+	setup.qmap = &qmapConnection{modem: modem, generation: modem.Generation()}
+	var familyErr, closeErr error
 	for _, result := range familyResults {
-		preference := result.preference
-		session := result.session
 		if result.err != nil {
-			familyErrors = errors.Join(familyErrors,
-				fmt.Errorf("open QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, preference, result.err),
-			)
+			familyErr = errors.Join(familyErr, fmt.Errorf("open QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, result.preference, result.err))
 			continue
 		}
-		if session == nil {
-			familyErrors = errors.Join(familyErrors,
-				fmt.Errorf("open QMAP mux %d for IP preference %d: session is nil", internetQMAPMuxID, preference),
-			)
-			continue
-		}
-		candidateSessions := append(slices.Clone(connection.sessions), session)
-		candidateConfig := qmapLinkConfig{}
-		sessionErr := validateQMAPSessionFamily(preference, session.Info)
-		if sessionErr == nil {
-			candidateConfig, sessionErr = combineQMAPSessions(candidateSessions)
-		}
-		if sessionErr != nil {
-			familyErr := fmt.Errorf("validate QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, preference, sessionErr)
-			if closeErr := session.Close(); closeErr != nil {
-				return nil, errors.Join(
-					familyErr,
-					fmt.Errorf("close rejected QMAP session: %w", closeErr),
-					connection.close(),
-					c.removeQMAPMuxes(modem, internetQMAPMuxID),
-				)
-			}
-			familyErrors = errors.Join(familyErrors, familyErr)
-			continue
-		}
-		connection.sessions = candidateSessions
-		combined = candidateConfig
-	}
-	if len(connection.sessions) == 0 {
-		if familyErrors == nil {
-			familyErrors = errors.New("QMAP Internet has no available data family")
-		}
-		return nil, errors.Join(
-			familyErrors,
-			connection.close(),
-			c.removeQMAPMuxes(modem, internetQMAPMuxID),
-		)
-	}
-	defer c.lockRoutes()()
-	networkPrefs := prefs
-	networkPrefs.DefaultRoute = false
-	tracked, err := c.qmapOperationSet().configureNetwork(ctx, c.persistence, modem.EquipmentIdentifier, networkPrefs, combined, c.routeOperationSet())
-	if err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("configure QMAP mux %d: %w", internetQMAPMuxID, err),
-			connection.close(),
-			c.removeQMAPMuxes(modem, internetQMAPMuxID),
-		)
-	}
-	tracked.modemGeneration = modem.Generation()
-	tracked.profileID = profileID
-	tracked.prefs = networkPrefs
-	c.startConnectionMonitoring(&tracked)
-	connection.tracked = tracked
-	proxyConfigured := false
-	defer func() {
-		if resultErr == nil {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
-		defer cancel()
-		if proxyConfigured {
-			resultErr = errors.Join(resultErr, c.cleanupProxy(cleanupCtx, modem.EquipmentIdentifier, connection.tracked.interfaceName))
-		}
-		resultErr = errors.Join(resultErr, connection.cleanup(cleanupCtx, c), connection.close(), c.removeQMAPMuxes(modem, internetQMAPMuxID))
-	}()
-	if prefs.DefaultRoute {
-		updated, err := c.updateTrackedDefaultRoute(ctx, modem.EquipmentIdentifier, tracked, true)
+		config, err := setup.qmap.addFamily(result.preference, result.session)
 		if err != nil {
-			return nil, err
+			familyErr = errors.Join(familyErr, fmt.Errorf("validate QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, result.preference, err))
+			// The entire batch is already open. Even if a close fails, account
+			// for every remaining session before tearing down the mux.
+			if err := result.session.Close(); err != nil {
+				closeErr = errors.Join(closeErr, fmt.Errorf("close rejected QMAP session: %w", err))
+			}
+			continue
 		}
-		connection.tracked = updated
+		setup.link = config
 	}
-	if familyErrors != nil {
-		slog.Warn("QMAP Internet connected with unavailable IP family", "imei", modem.EquipmentIdentifier, "error", familyErrors)
-	}
-	if prefs.ProxyEnabled {
-		if err := c.applyProxyPreference(
-			ctx,
-			modem.EquipmentIdentifier,
-			connection.tracked.interfaceName,
-			connection.tracked.connectionDNS(),
-			true,
-		); err != nil {
-			return nil, fmt.Errorf("configure QMAP proxy: %w", err)
+	if closeErr != nil || len(setup.qmap.sessions) == 0 {
+		if familyErr == nil {
+			familyErr = errors.New("QMAP Internet has no available data family")
 		}
-		proxyConfigured = true
+		return nil, errors.Join(familyErr, closeErr, c.releaseQMAP(ctx, setup.qmap))
 	}
-	if access.profileID() != profileID {
-		return nil, mmodem.ErrSIMChanged
+	connection, err := c.activateConnection(ctx, setup)
+	if err == nil && familyErr != nil {
+		slog.Warn("QMAP Internet connected with unavailable IP family", "imei", modem.EquipmentIdentifier, "error", familyErr)
 	}
-	if mode != connectTemporary {
-		if err := c.saveInternetPreferences(ctx, profileID, prefs); err != nil {
-			return nil, fmt.Errorf("save QMAP internet preferences: %w", err)
-		}
+	return connection, err
+}
+
+// addFamily takes ownership only if the new session can share the current mux.
+func (c *qmapConnection) addFamily(preference qcom.WDSIPPreference, session *modemlink.QMAPSession) (qmapLinkConfig, error) {
+	if err := validateQMAPSessionFamily(preference, session.Info); err != nil {
+		return qmapLinkConfig{}, err
 	}
-	c.mu.Lock()
-	if previous := c.qmapConnections[modem.EquipmentIdentifier]; previous != nil {
-		previous.tracked.diagnostics.retire()
+	sessions := append(c.sessions, session)
+	config, err := combineQMAPSessions(sessions)
+	if err != nil {
+		return qmapLinkConfig{}, err
 	}
-	c.qmapConnections[modem.EquipmentIdentifier] = connection
-	if mode != connectTemporary {
-		if c.preferenceProfiles == nil {
-			c.preferenceProfiles = make(map[string]string)
-		}
-		c.preferenceProfiles[modem.EquipmentIdentifier] = profileID
-		c.preferences[modem.EquipmentIdentifier] = prefs
-	}
-	c.mu.Unlock()
-	if prefs.DefaultRoute {
-		c.configureDefaultRouteDNS(ctx, modem.EquipmentIdentifier, connection.tracked)
-	}
-	return c.qmapConnectionResponse(modem.EquipmentIdentifier, connection), nil
+	c.sessions = sessions
+	return config, nil
 }
 
 func (c *Connector) disconnectQMAPLocked(ctx context.Context, modem *mmodem.Modem) error {
 	defer c.lockRoutes()()
 	c.mu.Lock()
-	connection := c.qmapConnections[modem.EquipmentIdentifier]
-	delete(c.qmapConnections, modem.EquipmentIdentifier)
-	c.mu.Unlock()
-	if connection == nil {
+	state := c.modems[modem.EquipmentIdentifier]
+	if state == nil || state.qmap == nil {
+		c.mu.Unlock()
 		return nil
 	}
-	connection.tracked.diagnostics.retire()
-	var proxyErr error
-	if connection.tracked.prefs.ProxyEnabled {
-		proxyErr = c.cleanupProxy(ctx, modem.EquipmentIdentifier, connection.tracked.interfaceName)
+	connection := state.qmap
+	state.qmap = nil
+	c.mu.Unlock()
+	return c.releaseQMAP(ctx, connection)
+}
+
+// releaseQMAP tears down a detached connection in reverse acquisition order.
+// All paths, including partial setup, must release sessions before the mux.
+func (c *Connector) releaseQMAP(ctx context.Context, connection *qmapConnection) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
+	defer cancel()
+	modem := connection.modem
+	tracked := connection.tracked
+	tracked.diagnostics.retire()
+	var proxyErr, networkErr, muxErr error
+	if modem != nil && tracked.prefs.ProxyEnabled {
+		proxyErr = c.cleanupProxy(ctx, modem.EquipmentIdentifier, tracked.interfaceName)
 	}
-	cleanupErr := connection.cleanup(ctx, c)
+	if strings.TrimSpace(tracked.interfaceName) != "" {
+		networkErr = cleanupAppliedWithRouteOps(ctx, c.persistence, tracked, c.routeOperationSet())
+		if networkErr == nil {
+			networkErr = c.syncCleanedUpDefaultRouteState(ctx, tracked)
+		}
+	}
 	closeErr := connection.close()
-	muxErr := c.removeQMAPMuxes(modem, internetQMAPMuxID)
-	return errors.Join(proxyErr, cleanupErr, closeErr, muxErr)
+	if modem != nil {
+		muxErr = c.removeQMAPMuxes(modem, internetQMAPMuxID)
+	}
+	return errors.Join(proxyErr, networkErr, closeErr, muxErr)
 }
 
 func (c *Connector) openQMAPFamilySessions(
@@ -497,21 +254,6 @@ func (c *qmapConnection) close() error {
 	}
 	c.sessions = nil
 	return result
-}
-
-func (c *qmapConnection) cleanup(ctx context.Context, connector *Connector) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
-	defer cancel()
-	tracked := c.tracked
-	tracked.diagnostics.retire()
-	c.tracked = trackedConnection{}
-	if strings.TrimSpace(tracked.interfaceName) == "" {
-		return nil
-	}
-	if err := cleanupAppliedWithRouteOps(ctx, connector.persistence, tracked, connector.routeOperationSet()); err != nil {
-		return err
-	}
-	return connector.syncCleanedUpDefaultRouteState(ctx, tracked)
 }
 
 func (c *qmapConnection) response() *Connection {

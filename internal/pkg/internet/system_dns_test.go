@@ -130,6 +130,31 @@ func TestCorruptDNSStateDoesNotPreventDefaultRoute(t *testing.T) {
 	}
 }
 
+func TestBearerCleanupReleasesDNSDespiteProxyError(t *testing.T) {
+	ctx := t.Context()
+	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, defaultRouteMetric)
+	routes := []netlink.DefaultRoute{route}
+	resolver := newTestSystemDNS(route.Interface)
+	c := newDNSConnector(t, resolver, &routes)
+	modem := fakeInternetModem{modemID: "modem"}
+	tracked := dnsTestConnection(route, "10.0.0.53")
+	tracked.modemGeneration = modem.generation()
+	tracked.prefs.DefaultRoute = true
+	c.storeBearerAndPreferences(modem.id(), tracked)
+	c.configureDefaultRouteDNS(ctx, modem.id(), tracked)
+	if !dnsConfigured(resolver.configs[1]) {
+		t.Fatal("test requires active DNS")
+	}
+	want := errors.New("proxy cleanup")
+	c.persistence = proxyCleanupErrorStore{connectionStateStore: c.persistence, err: want}
+	if err := c.disconnect(ctx, modem, false); !errors.Is(err, want) {
+		t.Fatalf("disconnect() = %v, want proxy failure", err)
+	}
+	if len(routes) != 0 || dnsConfigured(resolver.configs[1]) {
+		t.Fatal("proxy failure left a route or DNS configuration behind")
+	}
+}
+
 func TestSystemDNSUpdatesCurrentOwner(t *testing.T) {
 	ctx := t.Context()
 	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, defaultRouteMetric)
@@ -156,7 +181,7 @@ func TestSystemDNSUpdatesCurrentOwner(t *testing.T) {
 	if err != nil || state.Pending != nil || len(state.Owners) != 1 || !slices.Equal(state.Owners[0].Servers, []netip.Addr{carrier}) {
 		t.Fatalf("DNS state after rollback = %+v, %v", state, err)
 	}
-	c.setConnectionAndPreference("modem", tracked, tracked.prefs)
+	c.storeBearerAndPreferences("modem", tracked)
 	if err := c.recoverSystemDNS(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +284,7 @@ func TestDefaultRouteRollbackRetriesIncompleteRouteRestoration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.setConnectionAndPreference("a", active, active.prefs)
+	c.storeBearerAndPreferences("a", active)
 
 	addRoute := c.routes.addDefaultRoute
 	canRestoreA := false
@@ -300,7 +325,7 @@ func TestDefaultRouteRecoveryWithoutDNS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connector.setConnectionAndPreference("modem", active, active.prefs)
+	connector.storeBearerAndPreferences("modem", active)
 	wired := dnsTestRoute("eth0", netlink.FamilyIPv4, 1)
 	routes = append(routes, wired)
 	if err := connector.recoverDefaultRoutes(ctx); err != nil {
@@ -322,7 +347,7 @@ func TestSystemDNSHandoffAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.setConnectionAndPreference("a", aTracked, aTracked.prefs)
+	c.storeBearerAndPreferences("a", aTracked)
 	bTracked, err := updateTestDefaultRoute(t.Context(), c, "b", dnsTestConnection(b, "10.0.0.54"), true)
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +451,7 @@ func TestSystemDNSYieldsToVPNWithoutChangingRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.setConnectionAndPreference("modem", tracked, tracked.prefs)
+	c.storeBearerAndPreferences("modem", tracked)
 	vpnDNS := []netip.Addr{netip.MustParseAddr("192.0.2.53")}
 	resolver.configs[2] = linkDNS{servers: vpnDNS, domains: []dnsDomain{rootDNSDomain}}
 	if err := c.recoverSystemDNS(t.Context()); err != nil {
@@ -452,7 +477,7 @@ func TestSystemDNSKeepsResolverOverridesOnRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.setConnectionAndPreference("modem", tracked, tracked.prefs)
+	c.storeBearerAndPreferences("modem", tracked)
 
 	// Another network manager configures the same address with TLS metadata.
 	resolver.configs, err = decodeResolvedDNS(map[string]dbus.Variant{
@@ -490,7 +515,7 @@ func TestSystemDNSKeepsIPv6WhenIPv4RouteLosesPreference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.setConnectionAndPreference("modem", tracked, tracked.prefs)
+	c.storeBearerAndPreferences("modem", tracked)
 	routes = append(routes, dnsTestRoute("eth0", netlink.FamilyIPv4, 1))
 	if err := c.recoverDefaultRoutes(ctx); err != nil {
 		t.Fatal(err)

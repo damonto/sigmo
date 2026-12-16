@@ -97,7 +97,7 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 		if c.qmapConnectionFor(access.id(), access.generation(), target.ICCID) != nil {
 			return nil
 		}
-		if _, err := c.connectQMAPLocked(ctx, access.modem, prefs); err != nil {
+		if _, err := c.connectQMAPSessionLocked(ctx, access.modem, target, prefs, connectPersistent); err != nil {
 			return fmt.Errorf("connect always on QMAP: %w", err)
 		}
 		return nil
@@ -121,7 +121,7 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 	if !modem.MatchesSIMActivation(target) {
 		return nil
 	}
-	if _, err := c.connect(ctx, access, prefs, connectPersistent); err != nil {
+	if _, err := c.connectBearerLocked(ctx, access, target, prefs, connectPersistent); err != nil {
 		return fmt.Errorf("connect always on bearer: %w", err)
 	}
 	return nil
@@ -154,6 +154,6 @@ func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, be
 		return fmt.Errorf("sync always on state: %w", err)
 	}
 	c.adoptSystemDNS(ctx, modemID, tracked)
-	c.setConnectionAndPreference(modemID, tracked, tracked.prefs)
+	c.storeBearerAndPreferences(modemID, tracked)
 	return nil
 }

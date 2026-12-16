@@ -434,3 +434,42 @@ func TestWebRTCBridgeSendsLocalICECandidates(t *testing.T) {
 		})
 	}
 }
+
+func TestClosedBridgeIgnoresLatePeerEvents(t *testing.T) {
+	bridge := &webRTCBridge{}
+	bridge.close()
+	bridge.markConnected()
+	if bridge.connected() {
+		t.Error("closed bridge accepted a late connection event")
+	}
+	bridge.closeAfterDisconnectGrace()
+	if bridge.disconnectTimer != nil {
+		bridge.disconnectTimer.Stop()
+		t.Fatal("closed bridge started a disconnect timer")
+	}
+}
+
+func TestBridgeClosesAfterWorkersExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan struct{})
+	closed := 0
+	bridge := &webRTCBridge{cancel: cancel, onClose: func() {
+		select {
+		case <-finished:
+		default:
+			t.Error("bridge closed before its worker exited")
+		}
+		closed++
+	}}
+	bridge.startWorker(func() {
+		<-ctx.Done()
+		close(finished)
+	})
+	bridge.close()
+	bridge.startWorker(func() { t.Error("worker started after close") })
+	bridge.close()
+	if closed != 1 {
+		t.Fatalf("close callback ran %d times, want once", closed)
+	}
+}

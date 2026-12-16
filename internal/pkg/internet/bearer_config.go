@@ -377,7 +377,7 @@ func modemAPNCriteria(modem internetModem) apnCriteria {
 	return apnCriteria{
 		GID1:  strings.TrimSpace(modem.gid1()),
 		SPN:   strings.TrimSpace(modem.spn()),
-		ICCID: strings.TrimSpace(modem.iccid()),
+		ICCID: strings.TrimSpace(modem.profileID()),
 		IMSI:  strings.TrimSpace(modem.imsi()),
 	}
 }

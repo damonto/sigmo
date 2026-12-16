@@ -241,7 +241,7 @@ func (c *Connector) reconcileDefaultRouteOwners(ctx context.Context) error {
 		}
 		c.mu.Lock()
 		c.setRouteOwnerLocked(modemID, updated)
-		c.preferences[modemID] = updated.prefs
+		c.modemStateLocked(modemID).cachePreferences(updated.profileID, updated.prefs)
 		c.mu.Unlock()
 		slog.Warn("released conflicting system default route", "interface", tracked.interfaceName)
 		// Demotion can restore another owner's routes. Refresh the snapshot on

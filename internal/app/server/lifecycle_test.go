@@ -199,3 +199,41 @@ func TestFinalizeRunError(t *testing.T) {
 		})
 	}
 }
+
+func TestServerTasksWaitBeforeCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	tasks := &serverTasks{cancel: cancel}
+	first := errors.New("startup failure")
+	second := errors.New("runner shutdown failure")
+	last := errors.New("cleanup failure")
+	var runnerDone, backgroundDone bool
+	tasks.start(ctx, "worker", func(ctx context.Context) error {
+		<-ctx.Done()
+		runnerDone = true
+		return errors.Join(ctx.Err(), second)
+	})
+	tasks.wg.Go(func() {
+		<-ctx.Done()
+		backgroundDone = true
+	})
+	tasks.cleanups.Add(func(cleanupCtx context.Context) error {
+		if !runnerDone || !backgroundDone {
+			t.Error("resources released while tasks were running")
+		}
+		if _, ok := cleanupCtx.Deadline(); !ok || cleanupCtx.Err() != nil {
+			t.Error("cleanup needs a fresh, bounded context")
+		}
+		return last
+	})
+	tasks.start(ctx, "failing", func(context.Context) error { return first })
+	err := tasks.close(ctx)
+	if !errors.Is(context.Cause(ctx), first) {
+		t.Errorf("shutdown cause = %v, want first runner failure", context.Cause(ctx))
+	}
+	for _, want := range []error{first, second, last} {
+		if !errors.Is(err, want) {
+			t.Errorf("close() = %v, missing %v", err, want)
+		}
+	}
+}

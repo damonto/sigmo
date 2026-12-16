@@ -74,12 +74,11 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 				SIM: &mmodem.SIM{Identifier: profileID},
 			}
 			prefs := Preferences{APN: "internet", IPType: "ipv4", AlwaysOn: tt.alwaysOn}
-			connector.qmapEnabled[modemID] = true
-			connector.qmapConnections[modemID] = &qmapConnection{
-				modem:   modem,
-				tracked: trackedConnection{profileID: profileID, prefs: prefs},
+			connector.modems[modemID] = &modemState{
+				qmapEnabled: true,
+				qmap:        &qmapConnection{modem: modem, tracked: trackedConnection{profileID: profileID, prefs: prefs}},
+				preferences: profilePreferences{profileID: profileID, prefs: prefs},
 			}
-			connector.preferences[modemID] = prefs
 			if tt.alwaysOn {
 				if err := connector.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
 					t.Fatalf("saveInternetPreferences() error = %v", err)
@@ -166,7 +165,7 @@ func TestAirplaneModeRejectsInternetChangesAndAllowsPolicyClear(t *testing.T) {
 		SIM:                 &mmodem.SIM{Identifier: profileID},
 	}
 	prefs := Preferences{APN: "internet", AlwaysOn: true}
-	connector.preferences[modemID] = prefs
+	connector.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
 	if err := connector.saveInternetPreferences(ctx, profileID, prefs); err != nil {
 		t.Fatalf("saveInternetPreferences() error = %v", err)
 	}

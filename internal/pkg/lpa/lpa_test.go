@@ -53,7 +53,7 @@ func TestLockedChannelDisconnectOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			key := "test:" + tt.name
 			operationLocks.Lock(key)
-			channel := &lockedChannel{SmartCardChannel: tt.channel, key: key}
+			channel := &lockedChannel{SmartCardChannel: tt.channel, reservation: channelReservation{key: key}}
 
 			err := channel.Disconnect()
 			if !errors.Is(err, tt.wantErr) {
@@ -76,7 +76,7 @@ func TestClientCloseReleasesSIMSlotOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReserveSIMSlot() error = %v", err)
 	}
-	client := &Client{releaseSIMSlot: releaseSIMSlot}
+	client := &Client{release: releaseSIMSlot}
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -144,11 +144,13 @@ func TestContextSmartCardChannelStopsNewOperationsAfterCancellation(t *testing.T
 
 func TestNoSupportedAIDCacheability(t *testing.T) {
 	tests := []struct {
-		name      string
-		openErr   error
-		cacheable bool
+		name          string
+		openErr       error
+		disconnectErr error
+		cacheable     bool
 	}{
 		{name: "transport error is retryable", openErr: errors.New("transport unavailable")},
+		{name: "cleanup failure is retryable", openErr: errAIDNotSupported, disconnectErr: errFakeDisconnect},
 		{name: "protocol rejection is cacheable", openErr: errAIDNotSupported, cacheable: true},
 	}
 	for _, tt := range tests {
@@ -157,7 +159,7 @@ func TestNoSupportedAIDCacheability(t *testing.T) {
 			_, err := NewWithChannelFactory(t.Context(), ChannelConfig{
 				Logger: slog.Default(),
 			}, func(context.Context) (driver.SmartCardChannel, error) {
-				channel := &fakeSmartCardChannel{openLogicalChannelErr: tt.openErr}
+				channel := &fakeSmartCardChannel{openLogicalChannelErr: tt.openErr, disconnectErr: tt.disconnectErr}
 				channels = append(channels, channel)
 				return channel, nil
 			})
@@ -309,7 +311,7 @@ func TestLockedChannelCloseLogicalChannelReleasesOnError(t *testing.T) {
 	key := "test:close-logical-channel-error"
 	operationLocks.Lock(key)
 	channel := &fakeSmartCardChannel{closeLogicalChannelErr: errFakeCloseLogicalChannel}
-	locked := &lockedChannel{SmartCardChannel: channel, key: key}
+	locked := &lockedChannel{SmartCardChannel: channel, reservation: channelReservation{key: key}}
 
 	err := locked.CloseLogicalChannel(1)
 	if !errors.Is(err, errFakeCloseLogicalChannel) {
@@ -450,4 +452,77 @@ func (f *fakeSmartCardChannel) Transmit([]byte) ([]byte, error) {
 func (f *fakeSmartCardChannel) CloseLogicalChannel(byte) error {
 	f.closeLogicalChannels++
 	return f.closeLogicalChannelErr
+}
+
+func TestChannelOpenFailureReleasesReservations(t *testing.T) {
+	m := &mmodem.Modem{
+		EquipmentIdentifier: t.Name(),
+		PrimaryPort:         "/dev/ttyUSB0",
+		Ports:               []mmodem.ModemPort{{PortType: wwanmodem.PortAT, Device: "/dev/ttyUSB0"}},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := NewChannel(ctx, m); !errors.Is(err, wwanmodem.ErrNotSupported) {
+		t.Fatalf("NewChannel() error = %v", err)
+	}
+	assertLockReleased(t, m.EquipmentIdentifier)
+	if _, err := New(ctx, m, nil); !errors.Is(err, wwanmodem.ErrNotSupported) {
+		t.Fatalf("New() error = %v", err)
+	}
+	assertLockReleased(t, m.EquipmentIdentifier)
+	release, err := m.ReserveSIMSlot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+type recordingAPDUChannel struct {
+	fakeSmartCardChannel
+	openCtx, transmitCtx, closeCtx context.Context
+}
+
+func (c *recordingAPDUChannel) OpenLogicalChannelContext(ctx context.Context, aid []byte) (byte, error) {
+	c.openCtx = ctx
+	return c.OpenLogicalChannel(aid)
+}
+
+func (c *recordingAPDUChannel) TransmitContext(ctx context.Context, command []byte) ([]byte, error) {
+	c.transmitCtx = ctx
+	return c.Transmit(command)
+}
+
+func (c *recordingAPDUChannel) CloseLogicalChannelContext(ctx context.Context, channel byte) error {
+	c.closeCtx = ctx
+	return c.CloseLogicalChannel(channel)
+}
+
+func TestClientForwardsOperationContextToAPDUChannel(t *testing.T) {
+	card := &recordingAPDUChannel{}
+	client, err := NewWithChannelFactory(t.Context(), ChannelConfig{}, func(context.Context) (driver.SmartCardChannel, error) {
+		return card, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if card.openCtx != t.Context() {
+		t.Error("open did not receive the factory context")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client.operation.use(ctx)
+	if _, err := client.rawClient().APDU.TransmitRaw([]byte{0x01}); err != nil {
+		t.Fatal(err)
+	}
+	if card.transmitCtx != ctx {
+		t.Error("transmit did not receive the lease context")
+	}
+	cancel()
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if card.closeCtx == nil || card.closeCtx.Err() != nil || card.disconnects != 1 {
+		t.Fatalf("cleanup context = %v, disconnects = %d", card.closeCtx, card.disconnects)
+	}
 }

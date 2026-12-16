@@ -239,6 +239,38 @@ func TestLeaseRejectsRetiredEntry(t *testing.T) {
 	}
 }
 
+func TestRetireWakesOnlyWaitersForTheOldModem(t *testing.T) {
+	old := &modem.Modem{EquipmentIdentifier: "modem"}
+	replacement := &modem.Modem{EquipmentIdentifier: "modem"}
+	oldCreate, oldDiscover := make(chan struct{}), make(chan struct{})
+	newCreate, newDiscover := make(chan struct{}), make(chan struct{})
+	p := &Pool{
+		creating: map[poolKey]chan struct{}{
+			{modem: old}:         oldCreate,
+			{modem: replacement}: newCreate,
+		},
+		discovering: map[poolSEKey]chan struct{}{
+			{modem: old}:         oldDiscover,
+			{modem: replacement}: newDiscover,
+		},
+	}
+	p.retire(t.Context(), old)
+	for _, ready := range []chan struct{}{oldCreate, oldDiscover} {
+		select {
+		case <-ready:
+		default:
+			t.Fatal("retired modem still has blocked waiters")
+		}
+	}
+	for _, ready := range []chan struct{}{newCreate, newDiscover} {
+		select {
+		case <-ready:
+			t.Fatal("retirement interrupted a replacement modem")
+		default:
+		}
+	}
+}
+
 func TestPoolCloseClosesPersistentClientOnce(t *testing.T) {
 	var closes atomic.Int32
 	entry := &poolEntry{
@@ -269,23 +301,80 @@ func TestPoolCloseClosesPersistentClientOnce(t *testing.T) {
 }
 
 func TestPoolCloseHonorsContextWhileEntryIsLeased(t *testing.T) {
-	var closes atomic.Int32
+	closed := make(chan struct{})
 	entry := &poolEntry{
 		client: &Client{shutdown: func() error {
-			closes.Add(1)
+			close(closed)
 			return nil
 		}},
 		gate: make(chan struct{}, 1),
+		done: make(chan struct{}),
 	}
+	entry.gate <- struct{}{}
 	p := &Pool{entries: map[poolKey]*poolEntry{{}: entry}}
+	borrowed, err := lease(t.Context(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = borrowed.Close() })
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if err := p.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Pool.Close() error = %v, want context deadline", err)
 	}
-	if got := closes.Load(); got != 0 {
-		t.Fatalf("client close calls = %d, want 0 while lease is active", got)
+	select {
+	case <-closed:
+		t.Fatal("client closed while leased")
+	default:
+	}
+	if err := borrowed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("timed-out shutdown did not release the returned client")
+	}
+}
+
+func TestPoolCloseRetryWaitsForOriginalCleanup(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	want := errors.New("close transport")
+	entry := &poolEntry{
+		client: &Client{shutdown: func() error {
+			close(started)
+			<-release
+			return want
+		}},
+		gate: make(chan struct{}, 1),
+	}
+	entry.gate <- struct{}{}
+	p := &Pool{entries: map[poolKey]*poolEntry{{}: entry}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { first <- p.Close(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("cleanup did not start")
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first Close() = %v, want cancellation", err)
+	}
+	if err := p.Close(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Close() while cleanup is running = %v, want cancellation", err)
+	}
+	unblock()
+	retry, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := p.Close(retry); !errors.Is(err, want) {
+		t.Fatalf("Close() after cleanup = %v, want %v", err, want)
 	}
 }
 

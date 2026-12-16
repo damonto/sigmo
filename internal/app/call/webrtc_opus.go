@@ -83,7 +83,7 @@ func (b *webRTCBridge) prepareAudioTrack() error {
 				return fmt.Errorf("add call audio track: %w", err)
 			}
 			b.track = track
-			go drainRTCP(sender)
+			b.startWorker(func() { drainRTCP(sender) })
 			return nil
 		}
 	}

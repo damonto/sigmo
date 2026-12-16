@@ -261,7 +261,6 @@ func TestUpdateCustomDNSKeepsSessionAndPerSIMPreferences(t *testing.T) {
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := dnsTestConnection(route, "10.0.0.53")
 	tracked.profileID = modem.profileID()
-	c.preferenceProfiles = map[string]string{modem.id(): modem.profileID()}
 	c.startConnectionMonitoring(&tracked)
 	connection := &qmapConnection{tracked: tracked}
 	sessionID := connection.response().SessionID

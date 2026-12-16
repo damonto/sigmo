@@ -163,8 +163,11 @@ func (c *Connector) airplaneModeState(modemID string) (bool, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	enabled, ok := c.airplaneModeStates[modemID]
-	return enabled, ok
+	state := c.modems[modemID]
+	if state == nil || state.airplaneMode == nil {
+		return false, false
+	}
+	return *state.airplaneMode, true
 }
 
 func (c *Connector) setAirplaneModeState(modemID string, enabled bool) {
@@ -174,8 +177,5 @@ func (c *Connector) setAirplaneModeState(modemID string, enabled bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.airplaneModeStates == nil {
-		c.airplaneModeStates = make(map[string]bool)
-	}
-	c.airplaneModeStates[modemID] = enabled
+	c.modemStateLocked(modemID).airplaneMode = &enabled
 }
