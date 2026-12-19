@@ -25,7 +25,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/things-go/go-socks5 v0.1.4
 	github.com/wneessen/go-mail v0.8.2
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
