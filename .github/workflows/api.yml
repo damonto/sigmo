@@ -32,6 +32,9 @@ jobs:
         working-directory: api
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - uses: oven-sh/setup-bun@v2
       - run: python3 ../scripts/sync-http-contract.py --check
       - run: bun install --frozen-lockfile

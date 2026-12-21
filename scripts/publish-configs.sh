@@ -25,8 +25,8 @@ if [ "${2:-}" = "--publish" ]; then
 	cd "${ROOT_DIR}/api"
 	bucket="${SIGMO_CONFIG_BUCKET:-sigmo}"
 	# Publish the complete immutable snapshot before replacing the small pointer.
-	bunx wrangler r2 object put "${bucket}/configs/releases/${revision}.enc" \
-		--remote --file "${OUTPUT_DIR}/releases/${revision}.enc" --content-type application/jose
-	bunx wrangler r2 object put "${bucket}/configs/current.json" \
-		--remote --file "${OUTPUT_DIR}/current.json" --content-type application/json
+	bunx cf r2 objects put "configs/releases/${revision}.enc" --bucket-name "${bucket}" \
+		--file "${OUTPUT_DIR}/releases/${revision}.enc" --content-type application/jose
+	bunx cf r2 objects put "configs/current.json" --bucket-name "${bucket}" \
+		--file "${OUTPUT_DIR}/current.json" --content-type application/json
 fi

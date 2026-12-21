@@ -225,12 +225,13 @@ From the repository root, use a private directory containing `entitlement.json`,
 `wfc.json`, `ims.json`, and optionally `mdn.json` for Pro phone-number lookup.
 Reuse the existing encryption key at
 `scripts/sigmo-keys/config-encryption.raw.b64`. Keep the carrier files and key
-outside version control.
+outside version control. For `--publish`, authenticate the Cloudflare CLI with an
+account or API token that has R2 write access to the target bucket.
 
 ```sh
 cd api
 bun install --frozen-lockfile
-bunx wrangler secret put SIGMO_CONFIG_ENCRYPTION_KEY < ../scripts/sigmo-keys/config-encryption.raw.b64
+bunx cf workers secrets update SIGMO_CONFIG_ENCRYPTION_KEY --worker sigmo --type secret_text < ../scripts/sigmo-keys/config-encryption.raw.b64
 cd ..
 scripts/publish-configs.sh /path/to/private/carrier-files --publish
 cd api

@@ -18,8 +18,8 @@ async function send(
   bindings: Omit<Env, 'MAINTENANCE_MODE'> & { MAINTENANCE_MODE: string } = env,
 ): Promise<Response> {
   const context = createExecutionContext();
-  // Wrangler types this variable as the configured literal "false". Tests also
-  // exercise the "true" value that operators can set for maintenance.
+  // The configured binding has the literal type "false". Tests also exercise
+  // the "true" value that operators can set for maintenance.
   const response = await worker.fetch(
     new Request(`https://updates.example${path}`, init),
     bindings as Env,

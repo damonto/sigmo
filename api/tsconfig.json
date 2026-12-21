@@ -18,7 +18,9 @@
     "skipLibCheck": true
   },
   "include": [
-    "worker-configuration.d.ts",
+    ".cloudflare/types",
+    "cloudflare.config.ts",
+    "vite.config.ts",
     "vitest.config.ts",
     "src/**/*.ts",
     "test/**/*.ts"

@@ -1,4 +1,5 @@
 node_modules/
 .wrangler/
-worker-configuration.d.ts
+.cloudflare/
+dist/
 bun.lock

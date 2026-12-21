@@ -22,4 +22,4 @@ rasterization failures return an uncached 503.
 
 The catalog is seeded lazily on the first valid logo request after a fresh
 deployment. `bun run deploy` includes the daily Cron Trigger from
-`wrangler.jsonc`; no manual image upload is required.
+`cloudflare.config.ts`; no manual image upload is required.

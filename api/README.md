@@ -15,7 +15,10 @@ address. Problem Details type URIs also use `https://sigmo.952007.xyz/problems/`
 
 ## Resources
 
-The checked-in Wrangler configuration expects:
+Run the API commands from this directory with Bun and Node.js 22.19 or newer.
+Use `bunx cf auth login` to authenticate before running remote commands.
+
+The checked-in Worker configuration expects:
 
 - D1 database: `sigmo` (the retired `sigmo-licenses` database remains available for migration recovery)
 - private R2 bucket: `sigmo`
@@ -24,32 +27,36 @@ The checked-in Wrangler configuration expects:
 Create new resources only when they do not already exist:
 
 ```bash
-bunx wrangler d1 create sigmo
-bunx wrangler r2 bucket create sigmo
+bunx cf d1 create --name sigmo
+bunx cf r2 buckets create --name sigmo
 ```
 
-If D1 is recreated, copy the returned database ID into `wrangler.jsonc`.
+If D1 is recreated, update the DB binding in `cloudflare.config.ts` and the
+`migrate:production` script in `package.json` with the returned database ID.
 Apply the schema before deploying the Worker:
 
 ```bash
-bunx wrangler d1 migrations apply sigmo --remote
+bun run migrate:production
 ```
 
 ## Database access and migrations
 
 Runtime CRUD uses the native `D1Database` binding through the concrete
 `src/storage/authorization.ts` and `src/storage/push.ts` data-access types. Checked-in SQL files under `migrations/`
-are the only database schema source and are applied with Wrangler.
+are the only database schema source and are applied with the Cloudflare CLI.
 
 Create a migration after changing the data model, then review the generated SQL
 before applying it:
 
 ```bash
-bunx wrangler d1 migrations create sigmo describe_schema_change
-bunx wrangler d1 migrations apply sigmo --local
+bunx cf d1 migrations create describe_schema_change
+bunx cf d1 migrations apply 939c5754-8109-47b5-b7e5-3342fd20487f --local
 ```
 
-Replace `describe_schema_change` with a concise migration name.
+Replace `describe_schema_change` with a concise migration name. Local resource
+data now lives in `.cloudflare/state/`. To reuse an existing Wrangler simulation,
+stop the dev server and copy `.wrangler/state/` to `.cloudflare/state/` before
+the first local run.
 
 Queries use prepared statements and explicit result types. Device-limit
 activation uses `D1Database.batch()` so its
@@ -84,12 +91,15 @@ Configure all required Worker secrets interactively so their values do not
 appear in shell history:
 
 ```bash
-bunx wrangler secret put SIGMO_TELEGRAM_BOT_TOKEN
-bunx wrangler secret put SIGMO_TELEGRAM_WEBHOOK_SECRET
-bunx wrangler secret put SIGMO_LICENSE_PRIVATE_KEY
-bunx wrangler secret put SIGMO_LICENSE_PUBLIC_KEY
-bunx wrangler secret put SIGMO_CONFIG_ENCRYPTION_KEY
-bunx wrangler secret put SIGMO_ADMIN_TELEGRAM_IDS
+bunx cf workers secrets update SIGMO_TELEGRAM_BOT_TOKEN --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_TELEGRAM_WEBHOOK_SECRET --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_LICENSE_PRIVATE_KEY --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_LICENSE_PUBLIC_KEY --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_CONFIG_ENCRYPTION_KEY --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_ADMIN_TELEGRAM_IDS --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_APNS_KEY_ID --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_APNS_TEAM_ID --worker sigmo --type secret_text
+bunx cf workers secrets update SIGMO_APNS_PRIVATE_KEY --worker sigmo --type secret_text
 ```
 
 Formats:
@@ -195,7 +205,7 @@ VALUES
 Import it with:
 
 ```bash
-bunx wrangler d1 execute sigmo --remote --file ./entitlements.sql
+bunx cf d1 query 939c5754-8109-47b5-b7e5-3342fd20487f --sql "$(cat ./entitlements.sql)"
 ```
 
 Delete the local import file after verifying `/status <telegram_id>`.
@@ -215,8 +225,8 @@ bun run deploy
 From the repository root, run `python3 scripts/sync-http-contract.py --check`
 to check the iOS copies of the shared problem catalog and contract fixtures.
 
-The generated `worker-configuration.d.ts` is committed; run `bun run types`
-after changing bindings, variables, or required secrets.
+Run `bun run types` to generate Worker types in `.cloudflare/types/` for your
+editor. The lint and type-check scripts also generate these types.
 
 Oxlint runs TypeScript-aware checks, including unhandled promises and unsafe
 JSON access. Prettier checks source formatting; run `bun run format` to apply it.

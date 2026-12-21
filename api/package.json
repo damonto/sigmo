@@ -3,31 +3,33 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "migrate:production": "wrangler d1 migrations apply sigmo --remote",
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "migrate:production": "cf d1 migrations apply 939c5754-8109-47b5-b7e5-3342fd20487f",
     "deploy:production": "bun run migrate:production && bun run deploy",
-    "lint": "oxlint --deny-warnings src test vitest.config.ts",
-    "format": "prettier --write src test vitest.config.ts",
-    "format:check": "prettier --check src test vitest.config.ts",
+    "lint": "bun run types && oxlint --deny-warnings src test cloudflare.config.ts vite.config.ts vitest.config.ts",
+    "format": "prettier --write src test cloudflare.config.ts vite.config.ts vitest.config.ts",
+    "format:check": "prettier --check src test cloudflare.config.ts vite.config.ts vitest.config.ts",
     "test": "vitest run",
-    "types": "wrangler types",
-    "type-check": "wrangler types --check && tsc --noEmit",
-    "dry-run": "wrangler deploy --dry-run"
+    "types": "cf workers types",
+    "type-check": "bun run types && tsc --noEmit",
+    "dry-run": "cf deploy --dry-run"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.11.1",
-    "@types/node": "^26.6.11",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "prettier": "~3.10.2",
-    "typescript": "~7.0.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.172.1"
+    "@cloudflare/vite-plugin": "^2.2.0",
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@types/node": "^26.6.12",
+    "cf": "^1.2.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "prettier": "~3.10.3",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@resvg/resvg-wasm": "2.6.2",
-    "hono": "^5.0.0",
+    "hono": "^5.0.3",
     "jose": "6.3.1"
   }
 }

@@ -7,7 +7,7 @@
   "options": {
     "typeAware": true
   },
-  "ignorePatterns": ["worker-configuration.d.ts", "node_modules/**", ".wrangler/**"],
+  "ignorePatterns": [".cloudflare/**", "dist/**", "node_modules/**", ".wrangler/**"],
   "rules": {
     "curly": ["error", "all"],
     "eqeqeq": ["error", "always"],
@@ -31,7 +31,7 @@
   },
   "overrides": [
     {
-      "files": ["src/index.ts", "vitest.config.ts"],
+      "files": ["src/index.ts", "cloudflare.config.ts", "vite.config.ts", "vitest.config.ts"],
       "rules": {
         "import/no-default-export": "off"
       }
