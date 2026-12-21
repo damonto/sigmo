@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["fastmcp==4.2.5"]
+# dependencies = ["fastmcp==4.2.10"]
 # ///
 """Pull source through SSH and expose Apple's Xcode MCP on the Mac's loopback address."""
 

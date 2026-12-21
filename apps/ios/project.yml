@@ -28,10 +28,10 @@ settings:
 packages:
   LiveKitWebRTC:
     url: https://github.com/livekit/webrtc-xcframework
-    from: 150.7871.3
+    from: 150.7871.10
   PhoneNumberKit:
     url: https://github.com/PhoneNumberKit/PhoneNumberKit
-    from: 5.0.11
+    from: 5.1.0
 targets:
   Sigmo:
     type: application
