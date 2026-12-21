@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 )
 
 func (u *qmiSession) ActivateProvisioningIfSIMMissing(ctx context.Context) (err error) {
@@ -49,31 +50,34 @@ func (u *qmiSession) ActivateProvisioningIfSIMMissing(ctx context.Context) (err 
 	return nil
 }
 
-func qmiCardSession(slot uint8) (qcom.Session, error) {
+func qmiCardSession(slot uint8) (uim.SessionType, error) {
 	switch slot {
 	case 1:
-		return qcom.SessionCardSlot1, nil
+		return uim.SessionTypeCardOnSlot1, nil
 	case 2:
-		return qcom.SessionCardSlot2, nil
+		return uim.SessionTypeCardOnSlot2, nil
 	case 3:
-		return qcom.SessionCardSlot3, nil
+		return uim.SessionTypeCardOnSlot3, nil
 	case 4:
-		return qcom.SessionCardSlot4, nil
+		return uim.SessionTypeCardOnSlot4, nil
 	case 5:
-		return qcom.SessionCardSlot5, nil
+		return uim.SessionTypeCardOnSlot5, nil
 	default:
 		return 0, fmt.Errorf("map QMI UIM card session: slot %d is out of range", slot)
 	}
 }
 
 func changeQMIProvisioningSession(ctx context.Context, client qmiClient, slot uint8, aid []byte) error {
-	if err := client.ChangeProvisioningSession(ctx, qcom.ChangeProvisioningSessionRequest{
-		Session:  qcom.SessionPrimaryGWProvisioning,
-		Activate: true,
-		Slot:     slot,
-		AID:      slices.Clone(aid),
+	if err := client.ChangeProvisioningSession(ctx, uim.ChangeProvisioningSessionRequest{
+		SessionChange:          uim.SessionChangeType{SessionType: uim.SessionTypePrimaryGW, Activate: 1},
+		ApplicationInformation: &uim.ApplicationInformationType{Slot: uim.Slot(slot), AID: slices.Clone(aid)},
 	}); err != nil {
 		return fmt.Errorf("change provisioning session: %w", err)
 	}
 	return nil
+}
+
+func (c *qmiServiceClient) ChangeProvisioningSession(ctx context.Context, req uim.ChangeProvisioningSessionRequest) error {
+	_, err := qcom.CallOnce(ctx, c.Client, &req)
+	return err
 }

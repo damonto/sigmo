@@ -18,6 +18,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	usimcard "github.com/damonto/wwan-go/sim/card"
 )
 
@@ -1097,8 +1098,8 @@ func TestIsIMSCallAlreadyPresent(t *testing.T) {
 				Err:                     qcom.QMIErrorCallFailed,
 				HasVerboseCallEndReason: true,
 				VerboseCallEndReason: qcom.WDSVerboseCallEndReason{
-					Type:   qcom.WDSVerboseCallEndReasonTypeInternal,
-					Reason: qcom.WDSVerboseCallEndReasonInternalCallAlreadyPresent,
+					Type:   wds.VcerTypeInternal,
+					Reason: wds.VcerInternalInternalCallAlreadyPresent,
 				},
 			},
 			want: true,
@@ -1108,8 +1109,8 @@ func TestIsIMSCallAlreadyPresent(t *testing.T) {
 			err: fmt.Errorf("opening IMS PDN: %w", &qcom.WDSStartNetworkError{
 				HasVerboseCallEndReason: true,
 				VerboseCallEndReason: qcom.WDSVerboseCallEndReason{
-					Type:   qcom.WDSVerboseCallEndReasonTypeInternal,
-					Reason: qcom.WDSVerboseCallEndReasonInternalCallAlreadyPresent,
+					Type:   wds.VcerTypeInternal,
+					Reason: wds.VcerInternalInternalCallAlreadyPresent,
 				},
 			}),
 			want: true,
@@ -1119,8 +1120,8 @@ func TestIsIMSCallAlreadyPresent(t *testing.T) {
 			err: &qcom.WDSStartNetworkError{
 				HasVerboseCallEndReason: true,
 				VerboseCallEndReason: qcom.WDSVerboseCallEndReason{
-					Type:   qcom.WDSVerboseCallEndReasonTypeInternal,
-					Reason: qcom.WDSVerboseCallEndReasonInternalInterfaceInUse,
+					Type:   wds.VcerTypeInternal,
+					Reason: wds.VcerInternalIfaceInUse,
 				},
 			},
 		},

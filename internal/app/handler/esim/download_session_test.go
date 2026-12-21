@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/gorilla/websocket"
 )
 
@@ -76,7 +77,7 @@ func TestDownloadSessionIgnoresRepliesAfterCancellation(t *testing.T) {
 			} else {
 				cancel()
 			}
-			if session.waitForConfirm(ctx) {
+			if session.waitForConfirm(ctx) != elpa.ErrPostponed {
 				t.Fatal("accepted a queued confirmation after cancellation")
 			}
 			if code := session.waitForConfirmationCode(ctx); code != "" {

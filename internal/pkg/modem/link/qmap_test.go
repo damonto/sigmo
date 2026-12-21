@@ -15,6 +15,9 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func TestOpenQMAPSessionsRejectsMismatchedCallParameters(t *testing.T) {
@@ -26,24 +29,24 @@ func TestOpenQMAPSessionsRejectsMismatchedCallParameters(t *testing.T) {
 		{
 			name: "APN",
 			configs: []QMAPConfig{
-				{APN: "internet", IPPreference: qcom.WDSIPPreferenceIPv4, MuxID: 1},
-				{APN: "ims", IPPreference: qcom.WDSIPPreferenceIPv6, MuxID: 1},
+				{APN: "internet", IPPreference: wds.IPFamilyPrefIPv4, MuxID: 1},
+				{APN: "ims", IPPreference: wds.IPFamilyPrefIPv6, MuxID: 1},
 			},
 			want: "uses APN",
 		},
 		{
 			name: "profile",
 			configs: []QMAPConfig{
-				{APN: "internet", IPPreference: qcom.WDSIPPreferenceIPv4, ProfileIndex: 4, MuxID: 1},
-				{APN: "internet", IPPreference: qcom.WDSIPPreferenceIPv6, ProfileIndex: 6, MuxID: 1},
+				{APN: "internet", IPPreference: wds.IPFamilyPrefIPv4, ProfileIndex: 4, MuxID: 1},
+				{APN: "internet", IPPreference: wds.IPFamilyPrefIPv6, ProfileIndex: 6, MuxID: 1},
 			},
 			want: "uses profile",
 		},
 		{
 			name: "family",
 			configs: []QMAPConfig{
-				{APN: "internet", IPPreference: qcom.WDSIPPreferenceIPv4, MuxID: 1},
-				{APN: "internet", IPPreference: qcom.WDSIPPreferenceIPv4, MuxID: 1},
+				{APN: "internet", IPPreference: wds.IPFamilyPrefIPv4, MuxID: 1},
+				{APN: "internet", IPPreference: wds.IPFamilyPrefIPv4, MuxID: 1},
 			},
 			want: "IPv4 session is duplicated",
 		},
@@ -85,11 +88,11 @@ func TestNonQMAPLinkLayerForRawIP(t *testing.T) {
 	tests := []struct {
 		name    string
 		rawIP   string
-		want    qcom.WDALinkLayerProtocol
+		want    wda.LinkLayerProtocol
 		wantErr bool
 	}{
-		{name: "current Ethernet still prefers raw IP", rawIP: "N\n", want: qcom.WDALinkLayerRawIP},
-		{name: "raw IP framing", rawIP: "Y\n", want: qcom.WDALinkLayerRawIP},
+		{name: "current Ethernet still prefers raw IP", rawIP: "N\n", want: wda.LinkLayerIPMode},
+		{name: "raw IP framing", rawIP: "Y\n", want: wda.LinkLayerIPMode},
 		{name: "invalid state", rawIP: "maybe", wantErr: true},
 	}
 
@@ -110,10 +113,10 @@ func TestNonQMAPLinkLayerForFlags(t *testing.T) {
 	tests := []struct {
 		name  string
 		flags net.Flags
-		want  qcom.WDALinkLayerProtocol
+		want  wda.LinkLayerProtocol
 	}{
-		{name: "point-to-point fallback", flags: net.FlagPointToPoint | net.FlagUp, want: qcom.WDALinkLayerRawIP},
-		{name: "Ethernet fallback", flags: net.FlagBroadcast, want: qcom.WDALinkLayerEthernet},
+		{name: "point-to-point fallback", flags: net.FlagPointToPoint | net.FlagUp, want: wda.LinkLayerIPMode},
+		{name: "Ethernet fallback", flags: net.FlagBroadcast, want: wda.LinkLayerEthernetMode},
 	}
 
 	for _, tt := range tests {
@@ -128,12 +131,12 @@ func TestNonQMAPLinkLayerForFlags(t *testing.T) {
 func TestSyncNonQMAPHostDataFormat(t *testing.T) {
 	tests := []struct {
 		name        string
-		linkLayer   qcom.WDALinkLayerProtocol
+		linkLayer   wda.LinkLayerProtocol
 		passThrough bool
 		wantRawIP   string
 	}{
-		{name: "raw IP disables pass-through", linkLayer: qcom.WDALinkLayerRawIP, passThrough: true, wantRawIP: "Y"},
-		{name: "Ethernet without pass-through attribute", linkLayer: qcom.WDALinkLayerEthernet, wantRawIP: "N"},
+		{name: "raw IP disables pass-through", linkLayer: wda.LinkLayerIPMode, passThrough: true, wantRawIP: "Y"},
+		{name: "Ethernet without pass-through attribute", linkLayer: wda.LinkLayerEthernetMode, wantRawIP: "N"},
 	}
 
 	for _, tt := range tests {
@@ -208,16 +211,16 @@ func TestQMAPEndpointRejectsMissingPrimaryPort(t *testing.T) {
 }
 
 func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
-	endpoint := &qcom.DataEndpoint{Type: qcom.DataEndpointHSUSB, InterfaceID: 4}
-	rawIP := testWDADataFormat(qcom.WDALinkLayerRawIP, qcom.WDAAggregationDisabled)
-	ethernet := testWDADataFormat(qcom.WDALinkLayerEthernet, qcom.WDAAggregationDisabled)
+	endpoint := &wda.DataEpIDType{EpType: common.DataEpTypeHsusb, IfaceID: 4}
+	rawIP := testWDADataFormat(wda.LinkLayerIPMode)
+	ethernet := testWDADataFormat(wda.LinkLayerEthernetMode)
 
 	tests := []struct {
 		name             string
-		endpoint         *qcom.DataEndpoint
+		endpoint         *wda.DataEpIDType
 		defaultResults   []testWDAResult
 		endpointResults  []testWDAResult
-		setResults       []testWDAResult
+		setResults       []error
 		wantSetEndpoints []bool
 		wantErr          bool
 	}{
@@ -226,9 +229,18 @@ func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
 			defaultResults: []testWDAResult{{format: rawIP}},
 		},
 		{
+			name: "missing downlink aggregation needs an explicit disable",
+			defaultResults: []testWDAResult{
+				{format: &wda.GetDataFormatResponse{LinkProt: new(wda.LinkLayerIPMode), UlDataAggregationProtocol: new(wda.UlDataAggDisabled)}},
+				{format: rawIP},
+			},
+			setResults:       []error{nil},
+			wantSetEndpoints: []bool{false},
+		},
+		{
 			name:             "sets and verifies default endpoint",
 			defaultResults:   []testWDAResult{{format: ethernet}, {format: rawIP}},
-			setResults:       []testWDAResult{{format: rawIP}},
+			setResults:       []error{nil},
 			wantSetEndpoints: []bool{false},
 		},
 		{
@@ -236,24 +248,21 @@ func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
 			endpoint:         endpoint,
 			defaultResults:   []testWDAResult{{err: qcom.QMIErrorMissingArgument}},
 			endpointResults:  []testWDAResult{{format: ethernet}, {format: rawIP}},
-			setResults:       []testWDAResult{{format: rawIP}},
+			setResults:       []error{nil},
 			wantSetEndpoints: []bool{true},
 		},
 		{
-			name:            "set retries with endpoint",
-			endpoint:        endpoint,
-			defaultResults:  []testWDAResult{{format: ethernet}},
-			endpointResults: []testWDAResult{{format: rawIP}},
-			setResults: []testWDAResult{
-				{err: qcom.QMIErrorMissingArgument},
-				{format: rawIP},
-			},
+			name:             "set retries with endpoint",
+			endpoint:         endpoint,
+			defaultResults:   []testWDAResult{{format: ethernet}},
+			endpointResults:  []testWDAResult{{format: rawIP}},
+			setResults:       []error{qcom.QMIErrorMissingArgument, nil},
 			wantSetEndpoints: []bool{false, true},
 		},
 		{
 			name:             "rejects verification mismatch",
 			defaultResults:   []testWDAResult{{format: ethernet}, {format: ethernet}},
-			setResults:       []testWDAResult{{format: rawIP}},
+			setResults:       []error{nil},
 			wantSetEndpoints: []bool{false},
 			wantErr:          true,
 		},
@@ -271,7 +280,7 @@ func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
 				endpointResults: tt.endpointResults,
 				setResults:      tt.setResults,
 			}
-			err := restoreNonQMAPWDADataFormat(t.Context(), client, qcom.WDALinkLayerRawIP, tt.endpoint)
+			err := restoreNonQMAPWDADataFormat(t.Context(), client, wda.LinkLayerIPMode, tt.endpoint)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("restoreNonQMAPWDADataFormat() error = %v, wantErr %t", err, tt.wantErr)
 			}
@@ -279,7 +288,13 @@ func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
 				t.Fatalf("SetWDADataFormat() calls = %d, want %d", len(client.setConfigs), len(tt.wantSetEndpoints))
 			}
 			for i, wantEndpoint := range tt.wantSetEndpoints {
-				gotEndpoint := client.setConfigs[i].Endpoint != nil
+				req := client.setConfigs[i]
+				if req.LinkProt == nil || *req.LinkProt != wda.LinkLayerIPMode ||
+					req.UlDataAggregationProtocol == nil || *req.UlDataAggregationProtocol != wda.UlDataAggDisabled ||
+					req.DlDataAggregationProtocol == nil || *req.DlDataAggregationProtocol != wda.DlDataAggDisabled {
+					t.Fatalf("set request %d did not explicitly disable aggregation in raw-IP mode: %+v", i, req)
+				}
+				gotEndpoint := req.EpID != nil
 				if gotEndpoint != wantEndpoint {
 					t.Fatalf("SetWDADataFormat() call %d endpoint = %t, want %t", i, gotEndpoint, wantEndpoint)
 				}
@@ -289,47 +304,48 @@ func TestRestoreNonQMAPWDADataFormat(t *testing.T) {
 }
 
 type testWDAResult struct {
-	format qcom.WDADataFormat
+	format *wda.GetDataFormatResponse
 	err    error
 }
 
 type testWDADataFormatter struct {
 	defaultResults  []testWDAResult
 	endpointResults []testWDAResult
-	setResults      []testWDAResult
-	setConfigs      []qcom.WDADataFormatConfig
+	setResults      []error
+	setConfigs      []wda.SetDataFormatRequest
 }
 
-func (f *testWDADataFormatter) WDADataFormat(context.Context) (qcom.WDADataFormat, error) {
-	return popTestWDAResult(&f.defaultResults)
-}
-
-func (f *testWDADataFormatter) WDADataFormatForEndpoint(context.Context, *qcom.DataEndpoint) (qcom.WDADataFormat, error) {
+func (f *testWDADataFormatter) getFormat(_ context.Context, endpoint *wda.DataEpIDType) (*wda.GetDataFormatResponse, error) {
+	if endpoint == nil {
+		return popTestWDAResult(&f.defaultResults)
+	}
 	return popTestWDAResult(&f.endpointResults)
 }
 
-func (f *testWDADataFormatter) SetWDADataFormat(_ context.Context, config qcom.WDADataFormatConfig) (qcom.WDADataFormat, error) {
-	f.setConfigs = append(f.setConfigs, config)
-	return popTestWDAResult(&f.setResults)
+func (f *testWDADataFormatter) setFormat(_ context.Context, config *wda.SetDataFormatRequest) error {
+	f.setConfigs = append(f.setConfigs, *config)
+	if len(f.setResults) == 0 {
+		return errors.New("unexpected WDA set call")
+	}
+	err := f.setResults[0]
+	f.setResults = f.setResults[1:]
+	return err
 }
 
-func popTestWDAResult(results *[]testWDAResult) (qcom.WDADataFormat, error) {
+func popTestWDAResult(results *[]testWDAResult) (*wda.GetDataFormatResponse, error) {
 	if len(*results) == 0 {
-		return qcom.WDADataFormat{}, errors.New("unexpected WDA call")
+		return nil, errors.New("unexpected WDA call")
 	}
 	result := (*results)[0]
 	*results = (*results)[1:]
 	return result.format, result.err
 }
 
-func testWDADataFormat(linkLayer qcom.WDALinkLayerProtocol, aggregation qcom.WDAAggregationProtocol) qcom.WDADataFormat {
-	return qcom.WDADataFormat{
-		LinkLayerProtocol:        linkLayer,
-		LinkLayerProtocolKnown:   true,
-		UplinkAggregation:        aggregation,
-		UplinkAggregationKnown:   true,
-		DownlinkAggregation:      aggregation,
-		DownlinkAggregationKnown: true,
+func testWDADataFormat(linkLayer wda.LinkLayerProtocol) *wda.GetDataFormatResponse {
+	return &wda.GetDataFormatResponse{
+		LinkProt:                  &linkLayer,
+		UlDataAggregationProtocol: new(wda.UlDataAggDisabled),
+		DlDataAggregationProtocol: new(wda.DlDataAggDisabled),
 	}
 }
 
@@ -403,8 +419,8 @@ func TestMatchQMAPMuxInterface(t *testing.T) {
 
 func TestQMAPDualStackSharesProfileInRequestOrder(t *testing.T) {
 	configs := []QMAPConfig{
-		{APN: " internet ", IPPreference: qcom.WDSIPPreferenceIPv6},
-		{APN: "INTERNET", IPPreference: qcom.WDSIPPreferenceIPv4, ProfileIndex: 7},
+		{APN: " internet ", IPPreference: wds.IPFamilyPrefIPv6},
+		{APN: "INTERNET", IPPreference: wds.IPFamilyPrefIPv4, ProfileIndex: 7},
 	}
 	profile, err := validateQMAPConfigs(configs)
 	if err != nil || profile != 7 {
@@ -422,7 +438,7 @@ func TestQMAPDualStackSharesProfileInRequestOrder(t *testing.T) {
 }
 
 func TestQMAPSessionOwnership(t *testing.T) {
-	configs := []QMAPConfig{{IPPreference: qcom.WDSIPPreferenceIPv4}, {IPPreference: qcom.WDSIPPreferenceIPv6}}
+	configs := []QMAPConfig{{IPPreference: wds.IPFamilyPrefIPv4}, {IPPreference: wds.IPFamilyPrefIPv6}}
 	openErr := errors.New("open PDN")
 	closeErr := errors.New("close QMI")
 	for _, count := range []int{0, 1, 2} {
@@ -463,7 +479,7 @@ func TestQMAPSessionOwnership(t *testing.T) {
 
 func TestConcurrentQMAPCloseReleasesClientOnce(t *testing.T) {
 	var closes atomic.Int32
-	results, err := adoptQMAPSessions("mux", []QMAPConfig{{IPPreference: qcom.WDSIPPreferenceIPv4}, {IPPreference: qcom.WDSIPPreferenceIPv6}},
+	results, err := adoptQMAPSessions("mux", []QMAPConfig{{IPPreference: wds.IPFamilyPrefIPv4}, {IPPreference: wds.IPFamilyPrefIPv6}},
 		[]qcom.PDNOpenResult{{Session: &qcom.PDNSession{}}, {Session: &qcom.PDNSession{}}}, func() error {
 			closes.Add(1)
 			return nil

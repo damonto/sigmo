@@ -19,11 +19,7 @@ func smdsDownloadConfig(ctx context.Context, targetLPA *ilpa.Lease, event ts43.S
 	if targetIMEI == "" {
 		return ts43.DownloadConfig{}, errors.New("target IMEI is required for SM-DS discovery")
 	}
-	imei, err := sgp22.NewIMEI(targetIMEI)
-	if err != nil {
-		return ts43.DownloadConfig{}, fmt.Errorf("parse target IMEI: %w", err)
-	}
-	entries, err := targetLPA.Discovery(imei)
+	entries, err := targetLPA.Discovery(ctx, targetIMEI)
 	if err != nil {
 		return ts43.DownloadConfig{}, fmt.Errorf("discover SM-DS profiles: %w", err)
 	}

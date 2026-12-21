@@ -3,6 +3,8 @@ package lpa
 import (
 	"context"
 	"fmt"
+
+	euicchttp "github.com/damonto/euicc-go/http"
 )
 
 func lease(ctx context.Context, entry *poolEntry) (*Lease, error) {
@@ -58,29 +60,44 @@ func lease(ctx context.Context, entry *poolEntry) (*Lease, error) {
 
 func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) *Lease {
 	entry.client.operation.use(ctx)
+	// Legacy notification methods inherit the lease context. Discovery and download
+	// can still narrow it through the native HTTP client.
+	raw := entry.client.rawClient()
+	var previous *euicchttp.Client
+	if raw != nil && raw.HTTP != nil {
+		previous = raw.HTTP
+		raw.HTTP = previous.WithContext(ctx)
+	}
 	return newLease(entry.client, func(disposition leaseDisposition) error {
-		defer func() {
-			if entry.lockKey != "" {
-				operationLocks.Unlock(entry.lockKey)
-			}
-			entry.gate <- struct{}{}
-			releaseReservation(releaseSIMSlot)
-		}()
-
-		entry.client.operation.reset()
-		if disposition == leaseReusable {
-			return nil
+		if previous != nil {
+			raw.HTTP = previous
 		}
-		if entry.pool != nil {
-			entry.pool.mu.Lock()
-			if entry.pool.entries[entry.key] == entry {
-				delete(entry.pool.entries, entry.key)
-				closePoolEntryLocked(entry, errPoolEntryRetired)
-			}
-			entry.pool.mu.Unlock()
-		}
-		return entry.client.discard()
+		return releasePoolLease(entry, releaseSIMSlot, disposition)
 	})
+}
+
+func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition leaseDisposition) error {
+	defer func() {
+		if entry.lockKey != "" {
+			operationLocks.Unlock(entry.lockKey)
+		}
+		entry.gate <- struct{}{}
+		releaseReservation(releaseSIMSlot)
+	}()
+
+	entry.client.operation.reset()
+	if disposition == leaseReusable {
+		return nil
+	}
+	if entry.pool != nil {
+		entry.pool.mu.Lock()
+		if entry.pool.entries[entry.key] == entry {
+			delete(entry.pool.entries, entry.key)
+			closePoolEntryLocked(entry, errPoolEntryRetired)
+		}
+		entry.pool.mu.Unlock()
+	}
+	return entry.client.discard()
 }
 
 func releaseReservation(release func()) {

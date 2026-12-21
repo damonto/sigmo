@@ -9,6 +9,8 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 // PreparedQMAP identifies a prepared mux data port and its host interface.
@@ -72,7 +74,7 @@ func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (*q
 	}
 	return client, PreparedQMAP{
 		MuxDataPort: &qcom.WDSMuxDataPort{
-			Endpoint: &qcom.DataEndpoint{Type: qcom.DataEndpointHSUSB, InterfaceID: interfaceNumber},
+			Endpoint: &wds.DataEpIDType{EpType: common.DataEpTypeHsusb, IfaceID: interfaceNumber},
 			MuxID:    muxID,
 		},
 		InterfaceName: interfaceName,

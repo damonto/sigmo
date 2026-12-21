@@ -201,12 +201,24 @@ func cloneProfiles(profiles []*sgp22.ProfileInfo) []*sgp22.ProfileInfo {
 			cloned.NotificationConfigurationInfo[j] = &clonedConfig
 		}
 		if profile.SMDPProprietaryData != nil {
-			cloned.SMDPProprietaryData = profile.SMDPProprietaryData.Clone()
+			data := *profile.SMDPProprietaryData
+			data.AdditionalFields = slices.Clone(data.AdditionalFields)
+			for j, field := range data.AdditionalFields {
+				data.AdditionalFields[j] = slices.Clone(field)
+			}
+			cloned.SMDPProprietaryData = &data
 		}
-		if profile.ServiceSpecificData != nil {
-			cloned.ServiceSpecificData = profile.ServiceSpecificData.Clone()
-		}
+		cloned.ServiceSpecificData = cloneExtensions(profile.ServiceSpecificData)
+		cloned.NonStoredServiceSpecificData = cloneExtensions(profile.NonStoredServiceSpecificData)
 		result[i] = &cloned
+	}
+	return result
+}
+
+func cloneExtensions(fields []sgp22.VendorExtension) []sgp22.VendorExtension {
+	result := slices.Clone(fields)
+	for i, field := range result {
+		result[i].Data = slices.Clone(field.Data)
 	}
 	return result
 }

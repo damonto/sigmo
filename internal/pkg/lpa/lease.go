@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -27,10 +28,6 @@ type clientView struct {
 
 func (c *clientView) EID() ([]byte, error) {
 	return c.client.EID()
-}
-
-func (c *clientView) EUICCInfo2() (*bertlv.TLV, error) {
-	return c.client.EUICCInfo2()
 }
 
 func (c *clientView) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
@@ -60,11 +57,6 @@ func (c *clientView) EnableProfile(identifier any, refresh bool) error {
 	return c.client.EnableProfile(identifier, refresh)
 }
 
-func (c *clientView) DeleteProfile(identifier any) error {
-	defer c.cache.invalidateProfileData()
-	return c.client.DeleteProfile(identifier)
-}
-
 func (c *clientView) SetNickname(iccid sgp22.ICCID, nickname string) error {
 	defer c.cache.invalidateProfileData()
 	return c.client.SetNickname(iccid, nickname)
@@ -72,7 +64,14 @@ func (c *clientView) SetNickname(iccid sgp22.ICCID, nickname string) error {
 
 func (c *clientView) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
 	defer c.cache.invalidateProfileData()
-	return c.client.DownloadProfile(ctx, activationCode, opts)
+	result, err := c.client.DownloadProfile(ctx, activationCode, opts)
+	if result != nil && errors.Is(err, euicclpa.ErrNotificationPending) {
+		if retryErr := c.client.SendNotifications(); retryErr != nil {
+			return result, errors.Join(err, retryErr)
+		}
+		return result, result.Valid()
+	}
+	return result, err
 }
 
 // Lease grants serialized access to a pooled eUICC client. Close returns the
@@ -127,8 +126,12 @@ func (l *Lease) Logger() *slog.Logger {
 	return l.owner.Logger()
 }
 
-func (l *Lease) Delete(id sgp22.ICCID) error {
-	return l.owner.Delete(id)
+func (l *Lease) Delete(ctx context.Context, id sgp22.ICCID) error {
+	return l.owner.Delete(ctx, id)
+}
+
+func (l *Lease) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
+	return l.owner.DeleteSource(ctx, id)
 }
 
 func (l *Lease) SendNotification(searchCriteria any, delete bool) error {
@@ -139,6 +142,6 @@ func (l *Lease) Download(ctx context.Context, activationCode *euicclpa.Activatio
 	return l.owner.Download(ctx, activationCode, opts)
 }
 
-func (l *Lease) Discovery(imei sgp22.IMEI) ([]*sgp22.EventEntry, error) {
-	return l.owner.Discovery(imei)
+func (l *Lease) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntry, error) {
+	return l.owner.Discovery(ctx, imei)
 }

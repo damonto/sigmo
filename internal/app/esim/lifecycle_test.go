@@ -333,7 +333,7 @@ func (f *fakeLifecycleClient) EnableProfile(_ any, refresh bool) error {
 	return f.enableErr
 }
 
-func (f *fakeLifecycleClient) Delete(sgp22.ICCID) error {
+func (f *fakeLifecycleClient) Delete(context.Context, sgp22.ICCID) error {
 	return f.deleteErr
 }
 

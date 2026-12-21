@@ -15,6 +15,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func TestBearerMigrationPreservesCurrentConnectionSettings(t *testing.T) {
@@ -103,12 +104,12 @@ func TestDisableQMAPRetainsMigrationProfileAcrossReset(t *testing.T) {
 func TestQMAPIPPreferences(t *testing.T) {
 	tests := []struct {
 		name, input string
-		want        []qcom.WDSIPPreference
+		want        []wds.IPFamilyPreference
 		wantErr     bool
 	}{
-		{name: "dual stack starts both families", input: "ipv4v6", want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}},
-		{name: "ipv4", input: "ipv4", want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}},
-		{name: "ipv6", input: "ipv6", want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv6}},
+		{name: "dual stack starts both families", input: "ipv4v6", want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6}},
+		{name: "ipv4", input: "ipv4", want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4}},
+		{name: "ipv6", input: "ipv6", want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv6}},
 		{name: "invalid", input: "ppp", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -130,14 +131,14 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 	tests := []struct {
 		name         string
 		ipType       string
-		failures     map[qcom.WDSIPPreference]error
+		failures     map[wds.IPFamilyPreference]error
 		wantIPType   string
 		wantErrs     []error
-		wantOpened   []qcom.WDSIPPreference
+		wantOpened   []wds.IPFamilyPreference
 		wantRemoved  []uint8
-		emptyInfo    map[qcom.WDSIPPreference]bool
-		wrongFamily  map[qcom.WDSIPPreference]bool
-		nilSession   map[qcom.WDSIPPreference]bool
+		emptyInfo    map[wds.IPFamilyPreference]bool
+		wrongFamily  map[wds.IPFamilyPreference]bool
+		nilSession   map[wds.IPFamilyPreference]bool
 		wantErr      bool
 		wantSessions int
 	}{
@@ -145,78 +146,78 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 			name:         "combines dual stack on mux 1",
 			ipType:       "ipv4v6",
 			wantIPType:   "ipv4v6",
-			wantOpened:   []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:   []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantSessions: 2,
 		},
 		{
 			name:         "keeps IPv4 when IPv6 is unavailable",
 			ipType:       "ipv4v6",
-			failures:     map[qcom.WDSIPPreference]error{qcom.WDSIPPreferenceIPv6: errIPv6},
+			failures:     map[wds.IPFamilyPreference]error{wds.IPFamilyPrefIPv6: errIPv6},
 			wantIPType:   "ipv4",
-			wantOpened:   []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:   []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantSessions: 1,
 		},
 		{
 			name:         "keeps IPv6 when IPv4 is unavailable",
 			ipType:       "ipv4v6",
-			failures:     map[qcom.WDSIPPreference]error{qcom.WDSIPPreferenceIPv4: errIPv4},
+			failures:     map[wds.IPFamilyPreference]error{wds.IPFamilyPrefIPv4: errIPv4},
 			wantIPType:   "ipv6",
-			wantOpened:   []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:   []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantSessions: 1,
 		},
 		{
 			name:        "returns all errors when no family connects",
 			ipType:      "ipv4v6",
-			failures:    map[qcom.WDSIPPreference]error{qcom.WDSIPPreferenceIPv4: errIPv4, qcom.WDSIPPreferenceIPv6: errIPv6},
+			failures:    map[wds.IPFamilyPreference]error{wds.IPFamilyPrefIPv4: errIPv4, wds.IPFamilyPrefIPv6: errIPv6},
 			wantErrs:    []error{errIPv4, errIPv6},
-			wantOpened:  []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:  []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantRemoved: []uint8{internetQMAPMuxID},
 		},
 		{
 			name:        "single stack failure remains fatal",
 			ipType:      "ipv4",
-			failures:    map[qcom.WDSIPPreference]error{qcom.WDSIPPreferenceIPv4: errIPv4},
+			failures:    map[wds.IPFamilyPreference]error{wds.IPFamilyPrefIPv4: errIPv4},
 			wantErrs:    []error{errIPv4},
-			wantOpened:  []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4},
+			wantOpened:  []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4},
 			wantRemoved: []uint8{internetQMAPMuxID},
 		},
 		{
 			name:        "single stack without network configuration is fatal",
 			ipType:      "ipv4",
-			emptyInfo:   map[qcom.WDSIPPreference]bool{qcom.WDSIPPreferenceIPv4: true},
-			wantOpened:  []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4},
+			emptyInfo:   map[wds.IPFamilyPreference]bool{wds.IPFamilyPrefIPv4: true},
+			wantOpened:  []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4},
 			wantRemoved: []uint8{internetQMAPMuxID},
 			wantErr:     true,
 		},
 		{
 			name:        "single stack nil session is fatal",
 			ipType:      "ipv4",
-			nilSession:  map[qcom.WDSIPPreference]bool{qcom.WDSIPPreferenceIPv4: true},
-			wantOpened:  []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4},
+			nilSession:  map[wds.IPFamilyPreference]bool{wds.IPFamilyPrefIPv4: true},
+			wantOpened:  []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4},
 			wantRemoved: []uint8{internetQMAPMuxID},
 			wantErr:     true,
 		},
 		{
 			name:         "keeps configured family when the other runtime is empty",
 			ipType:       "ipv4v6",
-			emptyInfo:    map[qcom.WDSIPPreference]bool{qcom.WDSIPPreferenceIPv6: true},
+			emptyInfo:    map[wds.IPFamilyPreference]bool{wds.IPFamilyPrefIPv6: true},
 			wantIPType:   "ipv4",
-			wantOpened:   []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:   []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantSessions: 1,
 		},
 		{
 			name:         "keeps IPv4 when IPv6 runtime has the wrong family",
 			ipType:       "ipv4v6",
-			wrongFamily:  map[qcom.WDSIPPreference]bool{qcom.WDSIPPreferenceIPv6: true},
+			wrongFamily:  map[wds.IPFamilyPreference]bool{wds.IPFamilyPrefIPv6: true},
 			wantIPType:   "ipv4",
-			wantOpened:   []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6},
+			wantOpened:   []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6},
 			wantSessions: 1,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var opened []qcom.WDSIPPreference
+			var opened []wds.IPFamilyPreference
 			var removed []uint8
 			configureCalls := 0
 			connector := &Connector{}
@@ -239,7 +240,7 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 						IPv4SubnetMask: net.IPv4(255, 255, 255, 252),
 						IPv4Gateway:    net.IPv4(10, 0, 0, 1),
 					}
-					if cfg.IPPreference == qcom.WDSIPPreferenceIPv6 {
+					if cfg.IPPreference == wds.IPFamilyPrefIPv6 {
 						info = qcom.PDNInfo{
 							LocalIPv6:        net.ParseIP("2001:db8::2"),
 							IPv6Gateway:      net.ParseIP("2001:db8::1"),
@@ -325,11 +326,11 @@ func TestOpenQMAPFamilySessionsPassesOrderedDualStackBatch(t *testing.T) {
 		if len(configs) != 2 {
 			t.Fatalf("OpenQMAPSessions() configs = %d, want 2", len(configs))
 		}
-		if configs[0].IPPreference != qcom.WDSIPPreferenceIPv4 || configs[1].IPPreference != qcom.WDSIPPreferenceIPv6 {
+		if configs[0].IPPreference != wds.IPFamilyPrefIPv4 || configs[1].IPPreference != wds.IPFamilyPrefIPv6 {
 			t.Fatalf("OpenQMAPSessions() preferences = [%v %v], want [IPv4 IPv6]", configs[0].IPPreference, configs[1].IPPreference)
 		}
 		for _, cfg := range configs {
-			if cfg.APN != "cmnet" || cfg.MuxID != internetQMAPMuxID || cfg.Username != "user" || cfg.Password != "password" || cfg.Authentication != qcom.WDSAuthenticationPAP|qcom.WDSAuthenticationCHAP {
+			if cfg.APN != "cmnet" || cfg.MuxID != internetQMAPMuxID || cfg.Username != "user" || cfg.Password != "password" || cfg.Authentication != wds.MaskAuthPrefPAP|wds.MaskAuthPrefChap {
 				t.Fatalf("OpenQMAPSessions() config = %+v", cfg)
 			}
 		}
@@ -339,9 +340,9 @@ func TestOpenQMAPFamilySessionsPassesOrderedDualStackBatch(t *testing.T) {
 		}, nil
 	}
 
-	results, err := connector.openQMAPFamilySessions(t.Context(), &mmodem.Modem{}, Preferences{APN: "cmnet", APNUsername: "user", APNPassword: "password", APNAuth: "pap|chap"}, []qcom.WDSIPPreference{
-		qcom.WDSIPPreferenceIPv4,
-		qcom.WDSIPPreferenceIPv6,
+	results, err := connector.openQMAPFamilySessions(t.Context(), &mmodem.Modem{}, Preferences{APN: "cmnet", APNUsername: "user", APNPassword: "password", APNAuth: "pap|chap"}, []wds.IPFamilyPreference{
+		wds.IPFamilyPrefIPv4,
+		wds.IPFamilyPrefIPv6,
 	})
 	if err != nil {
 		t.Fatalf("openQMAPFamilySessions() error = %v", err)
@@ -381,9 +382,9 @@ func TestOpenQMAPFamilySessionsRejectsInvalidResults(t *testing.T) {
 			connector.qmap.openSessions = func(context.Context, *mmodem.Modem, []modemlink.QMAPConfig) ([]modemlink.QMAPSessionResult, error) {
 				return tt.opened, nil
 			}
-			preferences := []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}
+			preferences := []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4}
 			if tt.wantBatch {
-				preferences = append(preferences, qcom.WDSIPPreferenceIPv6)
+				preferences = append(preferences, wds.IPFamilyPrefIPv6)
 			}
 
 			results, err := connector.openQMAPFamilySessions(t.Context(), &mmodem.Modem{}, Preferences{APN: "internet"}, preferences)
@@ -783,13 +784,13 @@ func TestQMAPAuthenticationAliases(t *testing.T) {
 	tests := []struct {
 		name string
 		auth string
-		want qcom.WDSAuthenticationMask
+		want uint8
 	}{
-		{name: "default", auth: "", want: qcom.WDSAuthenticationPAP | qcom.WDSAuthenticationCHAP},
-		{name: "automatic alias", auth: "auto", want: qcom.WDSAuthenticationPAP | qcom.WDSAuthenticationCHAP},
-		{name: "comma separated", auth: "chap,pap", want: qcom.WDSAuthenticationPAP | qcom.WDSAuthenticationCHAP},
-		{name: "PAP", auth: "pap", want: qcom.WDSAuthenticationPAP},
-		{name: "MSCHAP matches normal QMI bearer", auth: "mschap", want: qcom.WDSAuthenticationCHAP},
+		{name: "default", auth: "", want: wds.MaskAuthPrefPAP | wds.MaskAuthPrefChap},
+		{name: "automatic alias", auth: "auto", want: wds.MaskAuthPrefPAP | wds.MaskAuthPrefChap},
+		{name: "comma separated", auth: "chap,pap", want: wds.MaskAuthPrefPAP | wds.MaskAuthPrefChap},
+		{name: "PAP", auth: "pap", want: wds.MaskAuthPrefPAP},
+		{name: "MSCHAP matches normal QMI bearer", auth: "mschap", want: wds.MaskAuthPrefChap},
 		{name: "none", auth: "none"},
 	}
 	for _, tt := range tests {

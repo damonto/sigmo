@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 
 	"github.com/damonto/euicc-go/lpa"
@@ -62,9 +61,8 @@ func newWithChannelFactoryLocked(ctx context.Context, cfg ChannelConfig, factory
 		operation:  operation,
 	}
 	opts := &lpa.Options{
-		AdminProtocolVersion: "2.2.0",
-		Logger:               logger,
-		MSS:                  currentSettings.FindModem(cfg.ConfigID).MSS,
+		Logger: logger,
+		MSS:    currentSettings.FindModem(cfg.ConfigID).MSS,
 	}
 	aids := supportedAIDs
 	if len(cfg.AID) > 0 {
@@ -93,8 +91,9 @@ func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory
 		}
 		ownedChannel := &contextSmartCardChannel{operation: l.operation, SmartCardChannel: channel}
 		opts.Channel = ownedChannel
-		client, err := newEUICCClient(l.operation, opts)
+		client, err := lpa.New(opts)
 		if err == nil {
+			client.HTTP = client.HTTP.WithContext(ctx)
 			l.clientView.client = client
 			l.channel = ownedChannel
 			l.logger.Info("LPA client created", "AID", fmt.Sprintf("%X", opts.AID))
@@ -114,17 +113,4 @@ func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory
 		result = errors.Join(result, errCacheableNoSupportedAID)
 	}
 	return result
-}
-
-func newEUICCClient(operation *operationContext, opts *lpa.Options) (*lpa.Client, error) {
-	client, err := lpa.New(opts)
-	if err != nil {
-		return nil, err
-	}
-	transport := client.HTTP.Client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	client.HTTP.Client.Transport = &contextRoundTripper{operation: operation, next: transport}
-	return client, nil
 }

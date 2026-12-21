@@ -1,17 +1,22 @@
 package lpa
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
+	euicchttp "github.com/damonto/euicc-go/http"
 	euicclpa "github.com/damonto/euicc-go/lpa"
 	sgp22 "github.com/damonto/euicc-go/v2"
+
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
@@ -26,7 +31,7 @@ func TestPoolCachesCardReads(t *testing.T) {
 	for range 8 {
 		readers.Go(func() {
 			inventories, err := pool.ProfileInventories(t.Context(), device)
-			if err != nil || len(inventories) != 1 || inventories[0].EID != "89" ||
+			if err != nil || len(inventories) != 1 || inventories[0].EID != strings.Repeat("89", 16) ||
 				len(inventories[0].Profiles) != 1 || inventories[0].Profiles[0].ProfileNickname != "original" {
 				t.Errorf("ProfileInventories() = %v, %v", inventories, err)
 			}
@@ -48,7 +53,7 @@ func TestPoolCachesCardReads(t *testing.T) {
 		t.Fatalf("profiles after caller edit = %v", profiles)
 	}
 	info = readCachedInfo(t, pool, device)
-	if info.EID != "89" || info.FreeSpace != 10 || info.Certificates[0] == "changed in caller" {
+	if info.EID != strings.Repeat("89", 16) || info.FreeSpace != 10 || info.Certificates[0] == "changed in caller" {
 		t.Fatalf("Info() after caller edit = %+v", info)
 	}
 	assertCardReads(t, card, cardReads{eid: 1, profiles: 1, info: 1})
@@ -61,8 +66,9 @@ func TestPoolCachesCardReads(t *testing.T) {
 }
 
 func TestProfileWritesInvalidateCardCache(t *testing.T) {
-	iccid := sgp22.ICCID{0x98, 0x76}
-	ac := &euicclpa.ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "example.invalid"}, IMEI: "123456789012345"}
+	iccid := sgp22.ICCID(bytes.Repeat([]byte{0x98}, 10))
+	ac := &euicclpa.ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "example.invalid"}}
+	opts := &euicclpa.DownloadOptions{Device: euicclpa.DeviceInfo{IMEI: "123456789012345"}}
 	for _, test := range []struct {
 		name string
 		run  func(context.Context, *Lease) error
@@ -71,11 +77,15 @@ func TestProfileWritesInvalidateCardCache(t *testing.T) {
 		{name: "rename", run: func(_ context.Context, l *Lease) error { return l.SetNickname(iccid, "updated") }},
 		{name: "enable", run: func(_ context.Context, l *Lease) error { return l.EnableProfile(iccid, true) }},
 		{name: "enable transport error", run: func(_ context.Context, l *Lease) error { return l.EnableProfile(iccid, true) }, fail: true},
-		{name: "delete", run: func(_ context.Context, l *Lease) error { return l.Delete(iccid) }},
-		{name: "delete followed by notification error", run: func(_ context.Context, l *Lease) error { return l.Delete(iccid) }, fail: true},
-		{name: "download", run: func(ctx context.Context, l *Lease) error { return l.Download(ctx, ac, nil) }, fail: true},
+		{name: "delete", run: func(ctx context.Context, l *Lease) error {
+			return l.Delete(WithDeletionApproval(ctx, iccid.String()), iccid)
+		}},
+		{name: "delete followed by notification error", run: func(ctx context.Context, l *Lease) error {
+			return l.Delete(WithDeletionApproval(ctx, iccid.String()), iccid)
+		}, fail: true},
+		{name: "download", run: func(ctx context.Context, l *Lease) error { return l.Download(ctx, ac, opts) }, fail: true},
 		{name: "transfer download", run: func(ctx context.Context, l *Lease) error {
-			_, err := l.DownloadProfile(ctx, ac, nil)
+			_, err := l.DownloadProfile(ctx, ac, opts)
 			return err
 		}, fail: true},
 	} {
@@ -99,7 +109,11 @@ func TestProfileWritesInvalidateCardCache(t *testing.T) {
 			if !errors.Is(err, wantErr) {
 				t.Fatalf("profile operation error = %v, want %v", err, wantErr)
 			}
-			assertCardReads(t, card, cardReads{eid: 1, profiles: 1, info: 1})
+			profileReads := 1
+			if strings.HasPrefix(test.name, "delete") {
+				profileReads++
+			}
+			assertCardReads(t, card, cardReads{eid: 1, profiles: profileReads, info: 1})
 
 			card.nickname, card.freeSpace = "updated", 12
 			if profiles := readInventory(t, pool, device).Profiles; len(profiles) != 1 || profiles[0].ProfileNickname != "updated" {
@@ -108,7 +122,7 @@ func TestProfileWritesInvalidateCardCache(t *testing.T) {
 			if info := readCachedInfo(t, pool, device); info.FreeSpace != 12 {
 				t.Fatalf("Info() after write = %+v", info)
 			}
-			assertCardReads(t, card, cardReads{eid: 1, profiles: 2, info: 2})
+			assertCardReads(t, card, cardReads{eid: 1, profiles: profileReads + 1, info: 2})
 		})
 	}
 }
@@ -161,10 +175,10 @@ func TestCardCacheRetriesFailedAndInterruptedReads(t *testing.T) {
 	card.eid = 0x90
 	for range 2 {
 		inventory := readInventory(t, pool, device)
-		if inventory.EID != "90" || len(inventory.Profiles) != 0 {
+		if inventory.EID != strings.Repeat("90", 16) || len(inventory.Profiles) != 0 {
 			t.Fatalf("inventory after SIM change = %+v", inventory)
 		}
-		if info := readCachedInfo(t, pool, device); info.EID != "90" {
+		if info := readCachedInfo(t, pool, device); info.EID != strings.Repeat("90", 16) {
 			t.Fatalf("Info() after SIM change = %+v", info)
 		}
 	}
@@ -190,15 +204,15 @@ func TestCardCacheIsScopedToModemSlotAndSecureElement(t *testing.T) {
 			}
 		}
 	}
-	assertEIDs("89", "90")
+	assertEIDs(strings.Repeat("89", 16), strings.Repeat("90", 16))
 	if err := pool.invalidateSIMSlots(t.Context(), device, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	device.PrimarySIMSlot = 2
-	assertEIDs("91")
+	assertEIDs(strings.Repeat("91", 16))
 	device.PrimarySIMSlot = 1
 	pool.addInventoryCard(device, 1, SEID0, &inventoryCard{eid: 0x92})
-	assertEIDs("92")
+	assertEIDs(strings.Repeat("92", 16))
 
 	pool.retire(t.Context(), device)
 	if _, err := pool.Acquire(t.Context(), device, SEID0); !errors.Is(err, ErrModemRetired) {
@@ -206,7 +220,7 @@ func TestCardCacheIsScopedToModemSlotAndSecureElement(t *testing.T) {
 	}
 	device = &modem.Modem{PrimarySIMSlot: 1, EquipmentIdentifier: "test-modem"}
 	pool.addInventoryCard(device, 1, SEID0, &inventoryCard{eid: 0x93})
-	assertEIDs("93")
+	assertEIDs(strings.Repeat("93", 16))
 }
 
 func TestProfileInventoriesRejectsPartialResultAfterSIMChange(t *testing.T) {
@@ -253,7 +267,7 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 	case *sgp22.GetEuiccDataRequest:
 		c.reads.eid++
 		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(62),
-			bertlv.NewValue(bertlv.Application.Primitive(26), []byte{c.eid})))
+			bertlv.NewValue(bertlv.Application.Primitive(26), bytes.Repeat([]byte{c.eid}, 16))))
 	case *sgp22.ProfileInfoListRequest:
 		c.reads.profiles++
 		if c.readErr != nil {
@@ -265,6 +279,8 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 		list := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0))
 		if c.nickname != "" {
 			list.Children = append(list.Children, bertlv.NewChildren(bertlv.Private.Constructed(3),
+				bertlv.NewValue(sgp22.TagICCID, bytes.Repeat([]byte{0x98}, 10)),
+				bertlv.NewValue(sgp22.TagProfileState, []byte{0}),
 				bertlv.NewValue(sgp22.TagNickname, []byte(c.nickname)),
 				bertlv.NewValue(sgp22.TagProfileIcon, []byte("icon"))))
 		}
@@ -274,15 +290,15 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 		if c.readErr != nil {
 			return c.readErr
 		}
-		freeSpace, err := bertlv.NewValue(bertlv.ContextSpecific.Primitive(2), []byte{c.freeSpace}).MarshalBinary()
-		if err != nil {
-			return err
-		}
+		field := func(n uint64, b ...byte) *bertlv.TLV { return bertlv.NewValue(bertlv.ContextSpecific.Primitive(n), b) }
 		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(34),
+			field(1, 2, 4, 0), field(2, 2, 5, 0), field(3, 1, 0, 0), field(5, 0, 0), field(8, 0, 0),
+			bertlv.NewValue(bertlv.Universal.Primitive(4), []byte{1, 0, 0}),
+			bertlv.NewChildren(bertlv.ContextSpecific.Constructed(9)),
 			bertlv.NewValue(bertlv.Universal.Primitive(12), []byte("2.4.0")),
 			bertlv.NewChildren(bertlv.ContextSpecific.Constructed(10),
 				bertlv.NewValue(bertlv.Universal.Primitive(4), []byte("issuer"))),
-			bertlv.NewValue(bertlv.ContextSpecific.Primitive(4), freeSpace)))
+			field(4, 0x81, 1, 1, 0x82, 1, c.freeSpace, 0x83, 1, 0)))
 	case *sgp22.SetNicknameRequest:
 		return resp.UnmarshalBERTLV(successfulProfileWrite(bertlv.ContextSpecific.Constructed(41)))
 	case *sgp22.ProfileOperationRequest:
@@ -325,7 +341,7 @@ func newInventoryPool() *Pool {
 func (p *Pool) addInventoryCard(device *modem.Modem, slot uint8, seID string, card *inventoryCard) {
 	key := poolKey{modem: device, slot: slot, seID: seID}
 	entry := newPoolEntry(p, key, &Client{
-		clientView: &clientView{client: &euicclpa.Client{APDU: card}},
+		clientView: &clientView{client: &euicclpa.Client{APDU: card, HTTP: &euicchttp.Client{Client: &http.Client{}}}},
 		logger:     slog.Default(),
 		shutdown:   func() error { return nil },
 	}, "")

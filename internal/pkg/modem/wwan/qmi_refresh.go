@@ -9,6 +9,7 @@ import (
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 )
 
 var qmiRefreshFilePaths = [][]byte{
@@ -17,8 +18,8 @@ var qmiRefreshFilePaths = [][]byte{
 }
 
 type qmiRefreshClient interface {
-	WatchRefreshAll(ctx context.Context, session qcom.Session, aid []byte) (<-chan qcom.RefreshEvent, error)
-	WatchRefreshFiles(ctx context.Context, req qcom.RefreshRegisterRequest) (<-chan qcom.RefreshEvent, error)
+	WatchRefreshAll(ctx context.Context, session uim.SessionType, aid []byte) (<-chan qcom.RefreshEvent, error)
+	WatchRefreshFiles(ctx context.Context, req qcom.RefreshWatchConfig) (<-chan qcom.RefreshEvent, error)
 }
 
 func (u *qmiSession) WatchSIMRefresh(ctx context.Context) (<-chan SIMRefreshEvent, error) {
@@ -106,11 +107,11 @@ func watchQMIRefresh(ctx context.Context, client qmiRefreshClient, slot uint8) (
 
 	type registration struct {
 		name    string
-		session qcom.Session
+		session uim.SessionType
 	}
 	registrations := []registration{
 		{name: "card-session-all", session: cardSession},
-		{name: "primary-gw-all", session: qcom.SessionPrimaryGWProvisioning},
+		{name: "primary-gw-all", session: uim.SessionTypePrimaryGW},
 	}
 	var errs error
 	unsupported := true
@@ -130,8 +131,8 @@ func watchQMIRefresh(ctx context.Context, client qmiRefreshClient, slot uint8) (
 	for _, path := range qmiRefreshFilePaths {
 		files = append(files, qcom.RefreshFile{Path: slices.Clone(path)})
 	}
-	events, err := client.WatchRefreshFiles(ctx, qcom.RefreshRegisterRequest{
-		Session: qcom.SessionPrimaryGWProvisioning,
+	events, err := client.WatchRefreshFiles(ctx, qcom.RefreshWatchConfig{
+		Session: uim.SessionTypePrimaryGW,
 		Files:   files,
 	})
 	if err != nil {

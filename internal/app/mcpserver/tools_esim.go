@@ -11,6 +11,7 @@ import (
 
 	appesim "github.com/damonto/sigmo/internal/app/esim"
 	"github.com/damonto/sigmo/internal/app/mcpauth"
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 )
 
 func (t *coreTools) registerESIM(c *Catalog) error {
@@ -75,44 +76,51 @@ func (t *coreTools) downloadESIMProfile(ctx context.Context, req *mcp.CallToolRe
 	}
 	var interactionErr error
 	opts := &elpa.DownloadOptions{
-		OnConfirm: func(info *sgp22.ProfileInfo) bool {
+		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
+			if strong {
+				interactionErr = NewToolError("interaction_required", "this profile requires strong user confirmation", nil)
+				return elpa.ErrPostponed
+			}
 			message := fmt.Sprintf("Install eSIM profile %q from %q with ICCID %s?", info.ProfileName, info.ServiceProviderName, info.ICCID.String())
 			result, elicitErr := req.Session.Elicit(ctx, &mcp.ElicitParams{Message: message, RequestedSchema: booleanSchema("accept", "Confirm profile installation")})
 			if elicitErr != nil {
 				interactionErr = NewToolError("interaction_required", "the MCP client must support form elicitation for eSIM download", elicitErr)
-				return false
+				return elpa.ErrPostponed
 			}
 			if result == nil {
 				interactionErr = NewToolError("interaction_required", "the MCP client returned no eSIM download confirmation", nil)
-				return false
+				return elpa.ErrPostponed
 			}
 			accepted, _ := result.Content["accept"].(bool)
 			if result.Action != "accept" || !accepted {
 				interactionErr = NewToolError("cancelled", "eSIM download was not confirmed", nil)
-				return false
+				if result.Action == "decline" || result.Action == "accept" {
+					return elpa.ErrRejected
+				}
+				return elpa.ErrPostponed
 			}
-			return true
+			return nil
 		},
-		OnEnterConfirmationCode: func() string {
+		GetConfirmationCode: func(ctx context.Context) (string, error) {
 			result, elicitErr := req.Session.Elicit(ctx, &mcp.ElicitParams{Message: "Enter the eSIM confirmation code.", RequestedSchema: stringSchema("code", "Confirmation code")})
 			if elicitErr != nil {
 				interactionErr = NewToolError("interaction_required", "the MCP client must support form elicitation for confirmation codes", elicitErr)
-				return ""
+				return "", interactionErr
 			}
 			if result == nil {
 				interactionErr = NewToolError("interaction_required", "the MCP client returned no confirmation code response", nil)
-				return ""
+				return "", interactionErr
 			}
 			if result.Action != "accept" {
 				interactionErr = NewToolError("cancelled", "confirmation code entry was cancelled", nil)
-				return ""
+				return "", interactionErr
 			}
 			code, _ := result.Content["code"].(string)
 			code = strings.TrimSpace(code)
 			if code == "" {
 				interactionErr = NewToolError("interaction_required", "a non-empty eSIM confirmation code is required", nil)
 			}
-			return code
+			return code, interactionErr
 		},
 	}
 	downloadErr := t.esim.DownloadProfile(ctx, input.ModemID, input.SEID, activationCode, opts)
@@ -177,6 +185,8 @@ func (t *coreTools) deleteESIMPolicy() GuardedToolPolicy[esimProfileInput] {
 }
 
 func (t *coreTools) deleteESIMProfile(ctx context.Context, _ *mcp.CallToolRequest, _ mcpauth.Grant, input esimProfileInput) (successOutput, error) {
+	// The guarded tool has obtained confirmation for this ICCID.
+	ctx = ilpa.WithDeletionApproval(ctx, strings.TrimSpace(input.ICCID))
 	if err := t.esim.RemoveProfile(ctx, input.ModemID, input.SEID, input.ICCID); err != nil {
 		return successOutput{}, OperationError("delete eSIM profile", err)
 	}

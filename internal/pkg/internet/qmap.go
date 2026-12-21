@@ -15,6 +15,7 @@ import (
 	modemlink "github.com/damonto/sigmo/internal/pkg/modem/link"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 const (
@@ -29,7 +30,7 @@ type qmapConnection struct {
 }
 
 type qmapSessionResult struct {
-	preference qcom.WDSIPPreference
+	preference wds.IPFamilyPreference
 	session    *modemlink.QMAPSession
 	err        error
 }
@@ -144,7 +145,7 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 }
 
 // addFamily takes ownership only if the new session can share the current mux.
-func (c *qmapConnection) addFamily(preference qcom.WDSIPPreference, session *modemlink.QMAPSession) (qmapLinkConfig, error) {
+func (c *qmapConnection) addFamily(preference wds.IPFamilyPreference, session *modemlink.QMAPSession) (qmapLinkConfig, error) {
 	if err := validateQMAPSessionFamily(preference, session.Info); err != nil {
 		return qmapLinkConfig{}, err
 	}
@@ -200,7 +201,7 @@ func (c *Connector) openQMAPFamilySessions(
 	ctx context.Context,
 	modem *mmodem.Modem,
 	prefs Preferences,
-	preferences []qcom.WDSIPPreference,
+	preferences []wds.IPFamilyPreference,
 ) ([]qmapSessionResult, error) {
 	authentication, err := qmapAuthentication(prefs.APNAuth)
 	if err != nil {
@@ -279,15 +280,15 @@ func (c *qmapConnection) response() *Connection {
 	return response
 }
 
-func validateQMAPSessionFamily(preference qcom.WDSIPPreference, info qcom.PDNInfo) error {
+func validateQMAPSessionFamily(preference wds.IPFamilyPreference, info qcom.PDNInfo) error {
 	hasIPv4 := len(info.LocalIPv4) > 0
 	hasIPv6 := len(info.LocalIPv6) > 0
 	switch preference {
-	case qcom.WDSIPPreferenceIPv4:
+	case wds.IPFamilyPrefIPv4:
 		if !hasIPv4 || hasIPv6 {
 			return fmt.Errorf("IPv4 session returned IPv4=%t IPv6=%t", hasIPv4, hasIPv6)
 		}
-	case qcom.WDSIPPreferenceIPv6:
+	case wds.IPFamilyPrefIPv6:
 		if hasIPv4 || !hasIPv6 {
 			return fmt.Errorf("IPv6 session returned IPv4=%t IPv6=%t", hasIPv4, hasIPv6)
 		}
@@ -519,20 +520,20 @@ func combineQMAPSessions(sessions []*modemlink.QMAPSession) (qmapLinkConfig, err
 	return combined, nil
 }
 
-func qmapIPPreferences(ipType string) ([]qcom.WDSIPPreference, error) {
+func qmapIPPreferences(ipType string) ([]wds.IPFamilyPreference, error) {
 	switch strings.ToLower(strings.TrimSpace(ipType)) {
 	case "", "ipv4v6":
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}, nil
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6}, nil
 	case "ipv4":
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}, nil
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4}, nil
 	case "ipv6":
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv6}, nil
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv6}, nil
 	default:
 		return nil, fmt.Errorf("%w: %s", mmodem.ErrUnsupportedBearerIPType, ipType)
 	}
 }
 
-func qmapAuthentication(auth string) (qcom.WDSAuthenticationMask, error) {
+func qmapAuthentication(auth string) (uint8, error) {
 	allowed, err := mmodem.BearerAllowedAuth(auth)
 	if err != nil {
 		return 0, err
@@ -543,13 +544,13 @@ func qmapAuthentication(auth string) (qcom.WDSAuthenticationMask, error) {
 		bearerAuthCHAP     = 4
 		bearerAuthMSCHAPv2 = 16
 	)
-	var authentication qcom.WDSAuthenticationMask
+	var authentication uint8
 	if allowed&bearerAuthPAP != 0 {
-		authentication |= qcom.WDSAuthenticationPAP
+		authentication |= wds.MaskAuthPrefPAP
 	}
 	// Preserve the normal QMI bearer mapping, including its MSCHAP alias.
 	if allowed&(bearerAuthCHAP|bearerAuthMSCHAPv2) != 0 {
-		authentication |= qcom.WDSAuthenticationCHAP
+		authentication |= wds.MaskAuthPrefChap
 	}
 	return authentication, nil
 }

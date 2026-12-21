@@ -37,25 +37,42 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 	if err != nil {
 		return nil, err
 	}
-	if ac.IMEI == "" {
-		imei, err := target.ThreeGPP().IMEI(ctx)
+	imei := downloadConfig.IMEI
+	if imei == "" {
+		imei, err = target.ThreeGPP().IMEI(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read target IMEI: %w", err)
 		}
-		ac.IMEI = imei
 	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageDownloading})
 	result, err := targetLPA.DownloadProfile(ctx, ac, &elpa.DownloadOptions{
+		Device: elpa.DeviceInfo{IMEI: imei},
 		OnProgress: func(stage elpa.DownloadStage) {
-			session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stage.String()})
+			session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: string(stage)})
 		},
-		OnConfirm: func(info *sgp22.ProfileInfo) bool {
+		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
 			preview := profilePreviewFrom(info)
 			session.sendIfConnected(wsServerMessage{
 				Type:    wsTypePreview,
 				Profile: &preview,
 			})
-			return true
+			if strong || ctx.Err() != nil {
+				return elpa.ErrPostponed
+			}
+			if err := session.send(wsServerMessage{Type: wsTypeUserInput, Input: &wsUserInputPrompt{
+				Text:        fmt.Sprintf("Install %s from %s (%s)?", info.ProfileName, info.ServiceProviderName, info.ICCID),
+				AcceptLabel: "Install", RejectLabel: "Cancel",
+			}}); err != nil {
+				return elpa.ErrPostponed
+			}
+			reply, err := session.waitMessage(ctx, session.inputCh)
+			if err != nil || reply.Accept == nil {
+				return elpa.ErrPostponed
+			}
+			if !*reply.Accept {
+				return elpa.ErrRejected
+			}
+			return nil
 		},
 	})
 	if err != nil {
@@ -64,11 +81,6 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 	var iccid sgp22.ICCID
 	if result != nil && result.Notification != nil {
 		iccid = result.Notification.ICCID
-		if result.Notification.SequenceNumber > 0 {
-			if err := targetLPA.SendNotification(result.Notification.SequenceNumber, false); err != nil {
-				return nil, fmt.Errorf("send install notification: %w", err)
-			}
-		}
 	}
 	if len(iccid) == 0 && downloadConfig.ProfileICCID != "" {
 		parsed, err := sgp22.NewICCID(downloadConfig.ProfileICCID)
@@ -96,7 +108,6 @@ func activationCode(downloadConfig ts43.DownloadConfig) (*elpa.ActivationCode, e
 		if err := ac.UnmarshalText([]byte(downloadConfig.ActivationCode)); err != nil {
 			return nil, err
 		}
-		ac.IMEI = downloadConfig.IMEI
 		return &ac, nil
 	}
 	var smdp ilpa.SMDPAddress
@@ -106,6 +117,5 @@ func activationCode(downloadConfig ts43.DownloadConfig) (*elpa.ActivationCode, e
 	return &elpa.ActivationCode{
 		SMDP:       smdp.URL(),
 		MatchingID: downloadConfig.MatchingID,
-		IMEI:       downloadConfig.IMEI,
 	}, nil
 }

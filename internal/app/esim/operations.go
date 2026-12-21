@@ -38,9 +38,9 @@ func (s *Service) DownloadProfile(ctx context.Context, modemID string, seID stri
 	return s.provisioning.Download(ctx, device, seID, activationCode, opts)
 }
 
-// ActivationCode builds an activation code using the selected modem's IMEI.
+// ActivationCode builds an activation code for the selected modem.
 func (s *Service) ActivationCode(ctx context.Context, modemID string, smdp string, matchingID string) (*elpa.ActivationCode, error) {
-	device, err := s.registry.Find(ctx, modemID)
+	_, err := s.registry.Find(ctx, modemID)
 	if err != nil {
 		return nil, err
 	}
@@ -48,14 +48,9 @@ func (s *Service) ActivationCode(ctx context.Context, modemID string, smdp strin
 	if err := address.UnmarshalText([]byte(smdp)); err != nil {
 		return nil, err
 	}
-	imei, err := device.ThreeGPP().IMEI(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read modem IMEI: %w", err)
-	}
 	return &elpa.ActivationCode{
 		SMDP:       address.URL(),
 		MatchingID: strings.TrimSpace(matchingID),
-		IMEI:       imei,
 	}, nil
 }
 

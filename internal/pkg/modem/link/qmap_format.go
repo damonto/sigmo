@@ -13,12 +13,24 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
 )
 
 type wdaDataFormatter interface {
-	WDADataFormat(context.Context) (qcom.WDADataFormat, error)
-	WDADataFormatForEndpoint(context.Context, *qcom.DataEndpoint) (qcom.WDADataFormat, error)
-	SetWDADataFormat(context.Context, qcom.WDADataFormatConfig) (qcom.WDADataFormat, error)
+	getFormat(context.Context, *wda.DataEpIDType) (*wda.GetDataFormatResponse, error)
+	setFormat(context.Context, *wda.SetDataFormatRequest) error
+}
+
+type wdaClient struct{ client *qcom.Client }
+
+func (c wdaClient) getFormat(ctx context.Context, endpoint *wda.DataEpIDType) (*wda.GetDataFormatResponse, error) {
+	return qcom.Call(ctx, c.client, &wda.GetDataFormatRequest{EpID: endpoint})
+}
+
+func (c wdaClient) setFormat(ctx context.Context, request *wda.SetDataFormatRequest) error {
+	_, err := qcom.Call(ctx, c.client, request)
+	return err
 }
 
 // RestoreNonQMAPDataFormat disables QMAP aggregation and restores the host
@@ -48,12 +60,12 @@ func RestoreNonQMAPDataFormat(ctx context.Context, modem *mmodem.Modem) error {
 	if err := netlink.SetDown(parent); err != nil {
 		return fmt.Errorf("set non-QMAP interface down: %w", err)
 	}
-	var endpoint *qcom.DataEndpoint
+	var endpoint *wda.DataEpIDType
 	interfaceNumber, endpointErr := qmapInterfaceNumber(parent)
 	if endpointErr == nil {
-		endpoint = &qcom.DataEndpoint{Type: qcom.DataEndpointHSUSB, InterfaceID: interfaceNumber}
+		endpoint = &wda.DataEpIDType{EpType: common.DataEpTypeHsusb, IfaceID: interfaceNumber}
 	}
-	if err := restoreNonQMAPWDADataFormat(ctx, client, linkLayer, endpoint); err != nil {
+	if err := restoreNonQMAPWDADataFormat(ctx, wdaClient{client}, linkLayer, endpoint); err != nil {
 		formatErr := fmt.Errorf("restore non-QMAP data format: %w", err)
 		if endpoint == nil && errors.Is(err, qcom.QMIErrorMissingArgument) {
 			return errors.Join(formatErr, fmt.Errorf("resolve WDA endpoint: %w", endpointErr))
@@ -68,12 +80,12 @@ func RestoreNonQMAPDataFormat(ctx context.Context, modem *mmodem.Modem) error {
 	return nil
 }
 
-func restoreNonQMAPWDADataFormat(ctx context.Context, client wdaDataFormatter, linkLayer qcom.WDALinkLayerProtocol, endpoint *qcom.DataEndpoint) error {
-	format, err := client.WDADataFormat(ctx)
-	var usedEndpoint *qcom.DataEndpoint
+func restoreNonQMAPWDADataFormat(ctx context.Context, client wdaDataFormatter, linkLayer wda.LinkLayerProtocol, endpoint *wda.DataEpIDType) error {
+	format, err := client.getFormat(ctx, nil)
+	var usedEndpoint *wda.DataEpIDType
 	if errors.Is(err, qcom.QMIErrorMissingArgument) && endpoint != nil {
 		usedEndpoint = endpoint
-		format, err = client.WDADataFormatForEndpoint(ctx, usedEndpoint)
+		format, err = client.getFormat(ctx, usedEndpoint)
 	}
 	if err != nil {
 		return fmt.Errorf("query QMI WDA data format: %w", err)
@@ -82,28 +94,27 @@ func restoreNonQMAPWDADataFormat(ctx context.Context, client wdaDataFormatter, l
 		return nil
 	}
 
-	disabled := qcom.WDAAggregationDisabled
-	config := qcom.WDADataFormatConfig{
-		LinkLayerProtocol:   &linkLayer,
-		UplinkAggregation:   &disabled,
-		DownlinkAggregation: &disabled,
-		Endpoint:            usedEndpoint,
+	config := &wda.SetDataFormatRequest{
+		LinkProt:                  &linkLayer,
+		UlDataAggregationProtocol: new(wda.UlDataAggDisabled),
+		DlDataAggregationProtocol: new(wda.DlDataAggDisabled),
+		EpID:                      usedEndpoint,
 	}
-	_, err = client.SetWDADataFormat(ctx, config)
+	err = client.setFormat(ctx, config)
 	if errors.Is(err, qcom.QMIErrorMissingArgument) && usedEndpoint == nil && endpoint != nil {
 		usedEndpoint = endpoint
-		config.Endpoint = usedEndpoint
-		_, err = client.SetWDADataFormat(ctx, config)
+		config.EpID = usedEndpoint
+		err = client.setFormat(ctx, config)
 	}
 	if err != nil {
-		current, getErr := queryWDADataFormat(ctx, client, usedEndpoint)
+		current, getErr := client.getFormat(ctx, usedEndpoint)
 		if getErr == nil && isNonQMAP(current, linkLayer) {
 			return nil
 		}
 		return fmt.Errorf("set QMI WDA data format: %w", err)
 	}
 
-	format, err = queryWDADataFormat(ctx, client, usedEndpoint)
+	format, err = client.getFormat(ctx, usedEndpoint)
 	if err != nil {
 		return fmt.Errorf("verify QMI WDA data format: %w", err)
 	}
@@ -113,14 +124,7 @@ func restoreNonQMAPWDADataFormat(ctx context.Context, client wdaDataFormatter, l
 	return nil
 }
 
-func queryWDADataFormat(ctx context.Context, client wdaDataFormatter, endpoint *qcom.DataEndpoint) (qcom.WDADataFormat, error) {
-	if endpoint == nil {
-		return client.WDADataFormat(ctx)
-	}
-	return client.WDADataFormatForEndpoint(ctx, endpoint)
-}
-
-func nonQMAPLinkLayer(parent string) (qcom.WDALinkLayerProtocol, bool, error) {
+func nonQMAPLinkLayer(parent string) (wda.LinkLayerProtocol, bool, error) {
 	rawIP, err := os.ReadFile(filepath.Join("/sys/class/net", parent, "qmi", "raw_ip"))
 	if err == nil {
 		linkLayer, err := nonQMAPLinkLayerForRawIP(string(rawIP))
@@ -136,30 +140,30 @@ func nonQMAPLinkLayer(parent string) (qcom.WDALinkLayerProtocol, bool, error) {
 	return nonQMAPLinkLayerForFlags(interfaceState.Flags), false, nil
 }
 
-func nonQMAPLinkLayerForRawIP(rawIP string) (qcom.WDALinkLayerProtocol, error) {
+func nonQMAPLinkLayerForRawIP(rawIP string) (wda.LinkLayerProtocol, error) {
 	switch strings.ToUpper(strings.TrimSpace(rawIP)) {
 	case "Y", "N":
 		// The sysfs capability means qmi_wwan supports raw IP. Its current
 		// value is state, not the preferred format for the next bearer.
-		return qcom.WDALinkLayerRawIP, nil
+		return wda.LinkLayerIPMode, nil
 	default:
 		return 0, fmt.Errorf("unexpected QMI raw IP mode %q", strings.TrimSpace(rawIP))
 	}
 }
 
-func nonQMAPLinkLayerForFlags(flags net.Flags) qcom.WDALinkLayerProtocol {
+func nonQMAPLinkLayerForFlags(flags net.Flags) wda.LinkLayerProtocol {
 	if flags&net.FlagPointToPoint != 0 {
-		return qcom.WDALinkLayerRawIP
+		return wda.LinkLayerIPMode
 	}
-	return qcom.WDALinkLayerEthernet
+	return wda.LinkLayerEthernetMode
 }
 
-func syncNonQMAPHostDataFormat(qmiDir string, linkLayer qcom.WDALinkLayerProtocol) error {
+func syncNonQMAPHostDataFormat(qmiDir string, linkLayer wda.LinkLayerProtocol) error {
 	if err := writeOptionalQMIDataFormat(filepath.Join(qmiDir, "pass_through"), "N"); err != nil {
 		return fmt.Errorf("disable QMI pass-through mode: %w", err)
 	}
 	rawIP := "N"
-	if linkLayer == qcom.WDALinkLayerRawIP {
+	if linkLayer == wda.LinkLayerIPMode {
 		rawIP = "Y"
 	}
 	rawIPPath := filepath.Join(qmiDir, "raw_ip")
@@ -186,24 +190,25 @@ func writeOptionalQMIDataFormat(path, value string) error {
 	return os.WriteFile(path, []byte(value), 0)
 }
 
-func isNonQMAP(format qcom.WDADataFormat, linkLayer qcom.WDALinkLayerProtocol) bool {
-	return format.LinkLayerProtocolKnown && format.LinkLayerProtocol == linkLayer &&
-		format.UplinkAggregationKnown && format.UplinkAggregation == qcom.WDAAggregationDisabled &&
-		format.DownlinkAggregationKnown && format.DownlinkAggregation == qcom.WDAAggregationDisabled
+func isNonQMAP(format *wda.GetDataFormatResponse, linkLayer wda.LinkLayerProtocol) bool {
+	return format.LinkProt != nil && *format.LinkProt == linkLayer &&
+		format.UlDataAggregationProtocol != nil && *format.UlDataAggregationProtocol == wda.UlDataAggDisabled &&
+		format.DlDataAggregationProtocol != nil && *format.DlDataAggregationProtocol == wda.DlDataAggDisabled
 }
 
 func ensureQMAP(ctx context.Context, client *qcom.Client) error {
-	format, err := client.WDADataFormat(ctx)
+	wdaPort := wdaClient{client}
+	format, err := wdaPort.getFormat(ctx, nil)
 	if err == nil && isQMAP(format) {
 		return nil
 	}
-	rawIP := qcom.WDALinkLayerRawIP
-	qmap := qcom.WDAAggregationQMAP
-	_, err = client.SetWDADataFormat(ctx, qcom.WDADataFormatConfig{
-		LinkLayerProtocol: &rawIP, UplinkAggregation: &qmap, DownlinkAggregation: &qmap,
+	err = wdaPort.setFormat(ctx, &wda.SetDataFormatRequest{
+		LinkProt:                  new(wda.LinkLayerIPMode),
+		UlDataAggregationProtocol: new(wda.UlDataAggQmapEnabled),
+		DlDataAggregationProtocol: new(wda.DlDataAggQmapEnabled),
 	})
 	if err != nil {
-		format, getErr := client.WDADataFormat(ctx)
+		format, getErr := wdaPort.getFormat(ctx, nil)
 		if getErr == nil && isQMAP(format) {
 			return nil
 		}
@@ -217,7 +222,7 @@ func ensureQMAP(ctx context.Context, client *qcom.Client) error {
 	return err
 }
 
-func isQMAP(format qcom.WDADataFormat) bool {
-	return format.UplinkAggregationKnown && format.UplinkAggregation == qcom.WDAAggregationQMAP &&
-		format.DownlinkAggregationKnown && format.DownlinkAggregation == qcom.WDAAggregationQMAP
+func isQMAP(format *wda.GetDataFormatResponse) bool {
+	return format.UlDataAggregationProtocol != nil && *format.UlDataAggregationProtocol == wda.UlDataAggQmapEnabled &&
+		format.DlDataAggregationProtocol != nil && *format.DlDataAggregationProtocol == wda.DlDataAggQmapEnabled
 }

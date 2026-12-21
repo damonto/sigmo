@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
 )
 
 func configureQMICAT(ctx context.Context, imei string, cat *qcom.CAT, profile CATProfile) (bool, error) {
@@ -19,17 +20,17 @@ func configureQMICAT(ctx context.Context, imei string, cat *qcom.CAT, profile CA
 		return false, fmt.Errorf("read QMI CAT configuration: %w", err)
 	}
 	profileChanged := !equalCATProfile(config.CustomProfile, profile.Data)
-	configurationChanged := config.Mode != qcom.CATConfigCustomRaw || profileChanged
+	configurationChanged := config.Mode != cat2.ConfigModeCustomRaw || profileChanged
 	if configurationChanged {
 		slog.Info(
 			"set QMI CAT configuration",
 			"imei", imei,
 			"from", config.Mode,
-			"to", qcom.CATConfigCustomRaw,
+			"to", cat2.ConfigModeCustomRaw,
 			"profileChanged", profileChanged,
 		)
 		if err := cat.SetConfiguration(ctx, qcom.CATConfiguration{
-			Mode:          qcom.CATConfigCustomRaw,
+			Mode:          cat2.ConfigModeCustomRaw,
 			CustomProfile: slices.Clone(profile.Data),
 		}); err != nil {
 			return false, fmt.Errorf("set QMI CAT CustomRaw mode: %w", err)

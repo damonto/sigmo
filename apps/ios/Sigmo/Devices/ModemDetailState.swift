@@ -265,7 +265,7 @@ final class ModemDetailState {
             self.removeProfile(profile)
             await self.prepareHistoryAssignment(for: profile.iccid)
         }) { api, token in
-            try await api.detailMutation(id, path: ["secure-elements", profile.seId, "esim-profiles", profile.iccid], method: "DELETE", token: token)
+            try await api.detailMutation(id, path: ["secure-elements", profile.seId, "esim-profiles", profile.iccid], method: "DELETE", value: ["confirmed": true], token: token)
         }
         guard deleted else { return false }
         // A stale inventory response cannot undo the confirmed deletion.

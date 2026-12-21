@@ -20,12 +20,12 @@ type deletionProbe struct {
 	beforeDelete func()
 }
 
-func (p *deletionProbe) Delete(iccid sgp22.ICCID) error {
+func (p *deletionProbe) Delete(ctx context.Context, iccid sgp22.ICCID) error {
 	if p.beforeDelete != nil {
 		p.beforeDelete()
 	}
 	p.deletions++
-	return p.fakeLifecycleClient.Delete(iccid)
+	return p.fakeLifecycleClient.Delete(ctx, iccid)
 }
 
 func TestDeletionHistoryPersistsIntentAndRecovery(t *testing.T) {

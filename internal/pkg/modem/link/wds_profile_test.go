@@ -4,36 +4,33 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func TestSelectWDSProfileIndex(t *testing.T) {
-	profile := func(index uint8, apn string, pdp qcom.WDSPDPType) qcom.WDSProfileSettings {
-		return qcom.WDSProfileSettings{
-			ID:  qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: index},
-			APN: apn, APNKnown: true, PDPType: pdp, PDPKnown: true,
-		}
+	profile := func(index uint8, apn string, pdp wds.PDPType) wdsProfile {
+		return wdsProfile{index: index, apn: &apn, pdpType: &pdp}
 	}
-	profiles := []qcom.WDSProfileSettings{
-		profile(3, "other", qcom.WDSPDPTypeIPv4),
-		profile(4, "ereseller", qcom.WDSPDPTypeIPv4v6),
-		profile(5, "ereseller", qcom.WDSPDPTypeIPv4),
-		profile(6, "ereseller", qcom.WDSPDPTypeIPv6),
+	profiles := []wdsProfile{
+		profile(3, "other", wds.PDPTypePDPIPv4),
+		profile(4, "ereseller", wds.PDPTypePDPIpv4v6),
+		profile(5, "ereseller", wds.PDPTypePDPIPv4),
+		profile(6, "ereseller", wds.PDPTypePDPIPv6),
 	}
 	tests := []struct {
 		name       string
 		apn        string
-		preference qcom.WDSIPPreference
-		profiles   []qcom.WDSProfileSettings
+		preference wds.IPFamilyPreference
+		profiles   []wdsProfile
 		want       uint8
 		wantErr    bool
 		wantIs     error
 	}{
-		{name: "exact IPv4", apn: "ereseller", preference: qcom.WDSIPPreferenceIPv4, profiles: profiles, want: 5},
-		{name: "exact IPv6", apn: " EReseller ", preference: qcom.WDSIPPreferenceIPv6, profiles: profiles, want: 6},
-		{name: "dual stack fallback", apn: "ereseller", preference: qcom.WDSIPPreferenceIPv6, profiles: profiles[:2], want: 4},
-		{name: "profile not found", apn: "missing", preference: qcom.WDSIPPreferenceIPv4, profiles: profiles, wantErr: true, wantIs: qcom.ErrWDSProfileNotFound},
-		{name: "APN required", preference: qcom.WDSIPPreferenceIPv4, profiles: profiles, wantErr: true},
+		{name: "exact IPv4", apn: "ereseller", preference: wds.IPFamilyPrefIPv4, profiles: profiles, want: 5},
+		{name: "exact IPv6", apn: " EReseller ", preference: wds.IPFamilyPrefIPv6, profiles: profiles, want: 6},
+		{name: "dual stack fallback", apn: "ereseller", preference: wds.IPFamilyPrefIPv6, profiles: profiles[:2], want: 4},
+		{name: "profile not found", apn: "missing", preference: wds.IPFamilyPrefIPv4, profiles: profiles, wantErr: true, wantIs: errWDSProfileNotFound},
+		{name: "APN required", preference: wds.IPFamilyPrefIPv4, profiles: profiles, wantErr: true},
 		{name: "IP preference required", apn: "ereseller", profiles: profiles, wantErr: true},
 	}
 
@@ -60,27 +57,24 @@ func TestSelectWDSProfileIndex(t *testing.T) {
 }
 
 func TestSelectWDSDualStackProfileIndex(t *testing.T) {
-	profile := func(index uint8, apn string, pdp qcom.WDSPDPType) qcom.WDSProfileSettings {
-		return qcom.WDSProfileSettings{
-			ID:  qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: index},
-			APN: apn, APNKnown: true, PDPType: pdp, PDPKnown: true,
-		}
+	profile := func(index uint8, apn string, pdp wds.PDPType) wdsProfile {
+		return wdsProfile{index: index, apn: &apn, pdpType: &pdp}
 	}
-	profiles := []qcom.WDSProfileSettings{
-		profile(4, "ereseller", qcom.WDSPDPTypeIPv4),
-		profile(5, "ereseller", qcom.WDSPDPTypeIPv6),
-		profile(6, "ereseller", qcom.WDSPDPTypeIPv4v6),
+	profiles := []wdsProfile{
+		profile(4, "ereseller", wds.PDPTypePDPIPv4),
+		profile(5, "ereseller", wds.PDPTypePDPIPv6),
+		profile(6, "ereseller", wds.PDPTypePDPIpv4v6),
 	}
 	tests := []struct {
 		name     string
 		apn      string
-		profiles []qcom.WDSProfileSettings
+		profiles []wdsProfile
 		want     uint8
 		wantErr  bool
 		wantIs   error
 	}{
 		{name: "shared dual-stack profile", apn: " EReseller ", profiles: profiles, want: 6},
-		{name: "separate family profiles are not shared", apn: "ereseller", profiles: profiles[:2], wantErr: true, wantIs: qcom.ErrWDSProfileNotFound},
+		{name: "separate family profiles are not shared", apn: "ereseller", profiles: profiles[:2], wantErr: true, wantIs: errWDSProfileNotFound},
 		{name: "APN required", profiles: profiles, wantErr: true},
 	}
 

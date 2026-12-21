@@ -53,6 +53,7 @@ export const useEsimApi = () => {
       `modems/${id}/secure-elements/${seId}/esim-profiles/${iccid}`,
       {
         method: 'DELETE',
+        body: JSON.stringify({ confirmed: true }),
       },
     )
     invalidateCommunicationDirectory()

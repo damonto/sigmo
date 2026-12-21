@@ -504,6 +504,7 @@ func (s *transferRunner) handleSourceProfileDeletion(ctx context.Context, sessio
 		if err := session.confirmSourceDeletion(ctx, event.ICCID); err != nil {
 			return result, err
 		}
+		ctx = ilpa.WithDeletionApproval(ctx, event.ICCID)
 	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageDeleting})
 	active.source.Close()

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
 	usim "github.com/damonto/wwan-go/sim"
 	stkpkg "github.com/damonto/wwan-go/sim/stk"
 )
@@ -21,7 +22,7 @@ const (
 )
 
 type qmiCATCommandSource interface {
-	CachedProactiveCommand(ctx context.Context, commandID qcom.CATCachedCommandID) (qcom.CATCommand, error)
+	CachedProactiveCommand(ctx context.Context, commandID cat2.CachedCommandID) (qcom.CATCommand, error)
 	ForceClaimCommands(ctx context.Context, config qcom.CATEventClaimConfig) (<-chan qcom.CATCommand, qcom.CATEventClaim, error)
 }
 
@@ -74,7 +75,7 @@ func newQMICATReader(cfg qmiCATReaderConfig) *qmiCATReader {
 }
 
 func (r *qmiCATReader) Commands(ctx context.Context, profile stkpkg.Profile) (<-chan usim.STKSession, error) {
-	cached, cacheErr := r.cat.CachedProactiveCommand(ctx, qcom.CATCachedCommandSetupMenu)
+	cached, cacheErr := r.cat.CachedProactiveCommand(ctx, cat2.CachedCommandIDSetupMenu)
 	claimConfig := qcom.CATEventClaimConfig{
 		RawMask:          profile.QMIEventMask(),
 		FullFunctionMask: profile.QMIFullFunctionMask(),

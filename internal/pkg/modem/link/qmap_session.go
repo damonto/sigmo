@@ -10,15 +10,16 @@ import (
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 // QMAPConfig describes one IP-family packet-data call on a QMAP mux.
 type QMAPConfig struct {
 	Username       string
 	Password       string
-	Authentication qcom.WDSAuthenticationMask
+	Authentication uint8
 	APN            string
-	IPPreference   qcom.WDSIPPreference
+	IPPreference   wds.IPFamilyPreference
 	ProfileIndex   uint8
 	MuxID          uint8
 }
@@ -107,12 +108,12 @@ func validateQMAPConfigs(configs []QMAPConfig) (uint8, error) {
 			profileIndex = cfg.ProfileIndex
 		}
 		switch cfg.IPPreference {
-		case qcom.WDSIPPreferenceIPv4:
+		case wds.IPFamilyPrefIPv4:
 			if hasIPv4 {
 				return 0, errors.New("QMAP IPv4 session is duplicated")
 			}
 			hasIPv4 = true
-		case qcom.WDSIPPreferenceIPv6:
+		case wds.IPFamilyPrefIPv6:
 			if hasIPv6 {
 				return 0, errors.New("QMAP IPv6 session is duplicated")
 			}
@@ -134,7 +135,7 @@ func qmapPDNConfigs(ctx context.Context, client *qcom.Client, port *qcom.WDSMuxD
 		} else {
 			profileIndex, profileErr = wdsProfileIndex(ctx, client, apn, configs[0].IPPreference)
 		}
-		if profileErr != nil && !errors.Is(profileErr, qcom.ErrWDSProfileNotFound) {
+		if profileErr != nil && !errors.Is(profileErr, errWDSProfileNotFound) {
 			return nil, fmt.Errorf("find QMAP profile: %w", profileErr)
 		}
 	}

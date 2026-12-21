@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
-
 	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
@@ -33,12 +31,8 @@ func (p *provisioning) Discovery(ctx context.Context, modem *mmodem.Modem, seID 
 	if err != nil {
 		return nil, fmt.Errorf("read modem IMEI: %w", err)
 	}
-	imei, err := sgp22.NewIMEI(imeiValue)
-	if err != nil {
-		return nil, fmt.Errorf("parse modem IMEI %s: %w", imeiValue, err)
-	}
 
-	entries, err := client.Discovery(imei)
+	entries, err := client.Discovery(ctx, imeiValue)
 	if err != nil {
 		return nil, fmt.Errorf("discover profiles: %w", err)
 	}

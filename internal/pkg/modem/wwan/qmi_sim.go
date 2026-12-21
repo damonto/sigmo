@@ -11,6 +11,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/modem/msisdn"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	usim "github.com/damonto/wwan-go/sim"
 	usimcard "github.com/damonto/wwan-go/sim/card"
 	"github.com/damonto/wwan-go/sim/simfile"
@@ -22,7 +23,7 @@ const (
 )
 
 var qmiMSISDNFile = qcom.File{
-	Session: qcom.SessionPrimaryGWProvisioning,
+	Session: uim.SessionTypePrimaryGW,
 	Path:    []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x40},
 }
 
@@ -230,9 +231,9 @@ func decodeQMIICCID(raw []byte) (string, error) {
 func qmiCardStatus(status qcom.CardStatus) cardStatus {
 	cards := make([]card, len(status.Cards))
 	for i, card := range status.Cards {
-		cards[i].Present = card.State == qcom.CardStatePresent
+		cards[i].Present = card.State == uim.CardStatePresent
 		for _, app := range card.Applications {
-			if app.Type != qcom.ApplicationTypeUSIM {
+			if app.Type != uim.AppTypeUSIM {
 				continue
 			}
 			cards[i].USIMApplications = append(cards[i].USIMApplications, usimApplication{
@@ -262,10 +263,10 @@ func deviceUSIMApplication(card card) (usimApplication, bool) {
 }
 
 func qmiUSIMReady(card qcom.Card, app qcom.CardApplication) bool {
-	return card.State == qcom.CardStatePresent &&
-		app.Type == qcom.ApplicationTypeUSIM &&
-		app.State == qcom.ApplicationStateReady &&
-		app.PersonalizationState == qcom.PersonalizationStateReady
+	return card.State == uim.CardStatePresent &&
+		app.Type == uim.AppTypeUSIM &&
+		app.State == uim.AppStateReady &&
+		app.PersonalizationState == uim.PersoStateReady
 }
 
 func deviceUSIMPresentForSlot(status cardStatus, slot uint8) bool {

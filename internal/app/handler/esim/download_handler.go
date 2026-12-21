@@ -66,7 +66,7 @@ func (h *DownloadHandler) Download(c *echo.Context) error {
 		return nil
 	}
 
-	activationCode, err := buildActivationCode(c.Request().Context(), modem, start)
+	activationCode, err := buildActivationCode(start)
 	if err != nil {
 		_ = conn.WriteJSON(downloadServerMessage{Type: wsTypeError, Message: err.Error()})
 		return nil
@@ -82,25 +82,31 @@ func (h *DownloadHandler) Download(c *echo.Context) error {
 		OnProgress: func(stage elpa.DownloadStage) {
 			session.sendIfConnected(downloadServerMessage{
 				Type:  wsTypeProgress,
-				Stage: stage.String(),
+				Stage: string(stage),
 			})
 		},
-		OnConfirm: func(info *sgp22.ProfileInfo) bool {
+		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
+			if strong {
+				return elpa.ErrPostponed
+			}
 			preview := profilePreviewFrom(info)
 			if err := session.send(downloadServerMessage{
 				Type:    wsTypePreview,
 				Profile: &preview,
 			}); err != nil {
-				return false
+				return elpa.ErrPostponed
 			}
-			return session.waitForConfirm(downloadCtx)
+			return session.waitForConfirm(ctx)
 		},
-		OnEnterConfirmationCode: func() string {
+		GetConfirmationCode: func(ctx context.Context) (string, error) {
+			if code := strings.TrimSpace(start.ConfirmationCode); code != "" {
+				return code, nil
+			}
 			session.sendIfConnected(downloadServerMessage{
 				Type: wsTypeConfirmationCodeRequired,
 			})
-			code := session.waitForConfirmationCode(downloadCtx)
-			return strings.TrimSpace(code)
+			code := session.waitForConfirmationCode(ctx)
+			return strings.TrimSpace(code), ctx.Err()
 		},
 	}
 

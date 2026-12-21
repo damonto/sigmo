@@ -2,7 +2,6 @@ package lpa
 
 import (
 	"context"
-	"net/http"
 	"sync"
 
 	"github.com/damonto/euicc-go/driver"
@@ -45,19 +44,6 @@ func (c *operationContext) reset() {
 	c.mu.Lock()
 	c.current = nil
 	c.mu.Unlock()
-}
-
-type contextRoundTripper struct {
-	operation *operationContext
-	next      http.RoundTripper
-}
-
-func (t *contextRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx := t.operation.context()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return t.next.RoundTrip(req.Clone(ctx))
 }
 
 type contextSmartCardChannel struct {

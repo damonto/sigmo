@@ -7,7 +7,16 @@ import (
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/imsa"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
+
+type qmiServiceClient struct {
+	*qcom.Client
+}
 
 type qmiSession struct {
 	slot           uint8
@@ -48,7 +57,7 @@ func newQMISessionWithQCOMOpener(cfg Config, open func(context.Context, uint8) (
 			if err != nil {
 				return nil, err
 			}
-			return client, nil
+			return &qmiServiceClient{client}, nil
 		},
 	}
 }
@@ -60,7 +69,7 @@ func (u *qmiSession) Close() error {
 		if u.refreshDone != nil {
 			close(u.refreshDone)
 		}
-		clients := make([]qmiClient, 0, len(u.clients))
+		clients := make([]closer, 0, len(u.clients)+len(u.cats))
 		for _, client := range u.clients {
 			clients = append(clients, client)
 		}
@@ -118,19 +127,19 @@ func (u *qmiSession) evictClient(slot uint8, client qmiClient) {
 }
 
 type qmiClient interface {
-	MSISDN(ctx context.Context) (qcom.DMSGetMSISDNResponse, error)
+	MSISDN(ctx context.Context) (*dms.GetMsisdnResponse, error)
 	FileAttributes(ctx context.Context, file qcom.File) (qcom.FileAttributes, error)
 	ReadTransparent(ctx context.Context, req qcom.TransparentRead) ([]byte, error)
 	WriteRecord(ctx context.Context, req qcom.RecordWrite) error
-	IMSAStatus(ctx context.Context) (qcom.IMSAStatus, error)
-	NASServingSystem(ctx context.Context) (qcom.NASServingSystem, error)
-	SystemSelectionPreference(ctx context.Context) (qcom.NASSystemSelectionPreference, error)
-	WDSProfiles(ctx context.Context, profileType qcom.WDSProfileType) ([]qcom.WDSProfile, error)
-	WDSProfileSettings(ctx context.Context, id qcom.WDSProfileID) (qcom.WDSProfileSettings, error)
+	IMSAStatus(ctx context.Context) (*imsa.GetRegistrationStatusResponse, error)
+	NASServingSystem(ctx context.Context) (nas.ServingSystemType, error)
+	SystemSelectionPreference(ctx context.Context) (*nas.GetSystemSelectionPreferenceResponse, error)
+	WDSProfiles(ctx context.Context, profileType wds.ProfileType) ([]wds.ProfileInfoType, error)
+	WDSProfileSettings(ctx context.Context, id wds.ProfileIdentifierType) (*wds.GetProfileSettingsResponse, error)
 	IMSSTestMode(ctx context.Context) (bool, error)
 	SetIMSSTestMode(ctx context.Context, enabled bool) error
 	CardStatus(ctx context.Context) (qcom.CardStatus, error)
-	ChangeProvisioningSession(ctx context.Context, req qcom.ChangeProvisioningSessionRequest) error
+	ChangeProvisioningSession(ctx context.Context, req uim.ChangeProvisioningSessionRequest) error
 	Close() error
 }
 

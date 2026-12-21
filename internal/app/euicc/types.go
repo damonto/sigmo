@@ -14,7 +14,7 @@ type SEItemResponse struct {
 	Label        string        `json:"label" jsonschema:"human-readable secure-element label"`
 	AID          string        `json:"aid" jsonschema:"hexadecimal application identifier used to address the eUICC application"`
 	EID          string        `json:"eid" jsonschema:"eUICC identifier; empty when it cannot be read"`
-	FreeSpace    int32         `json:"freeSpace" jsonschema:"free eUICC profile storage in bytes"`
+	FreeSpace    uint64        `json:"freeSpace" jsonschema:"free eUICC profile storage in bytes"`
 	SASUP        SASUPResponse `json:"sasUp" jsonschema:"security accreditation information reported by the eUICC"`
 	Certificates []string      `json:"certificates" jsonschema:"eUICC certificate identifiers"`
 }

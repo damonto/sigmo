@@ -12,6 +12,8 @@ import (
 	"github.com/damonto/wwan-go/at"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	usim "github.com/damonto/wwan-go/sim"
 	usimcard "github.com/damonto/wwan-go/sim/card"
 )
@@ -177,26 +179,26 @@ func openVoLTEQMIClient(ctx context.Context, modem *mmodem.Modem, slot uint8, cf
 }
 
 func ensureVoLTEQMIDataFormat(ctx context.Context, client *qcom.Client) error {
-	format, err := client.WDADataFormat(ctx)
-	if err == nil && format.LinkLayerProtocolKnown && format.LinkLayerProtocol == qcom.WDALinkLayerRawIP {
+	isRawIP := func() bool {
+		format, err := qcom.Call(ctx, client, &wda.GetDataFormatRequest{})
+		return err == nil && format.LinkProt != nil && *format.LinkProt == wda.LinkLayerIPMode
+	}
+	if isRawIP() {
 		return nil
 	}
-	if err := client.SetWDALinkLayerProtocol(ctx, qcom.WDALinkLayerRawIP); err != nil {
-		format, readErr := client.WDADataFormat(ctx)
-		if readErr == nil && format.LinkLayerProtocolKnown && format.LinkLayerProtocol == qcom.WDALinkLayerRawIP {
-			return nil
-		}
-		return err
+	_, err := qcom.Call(ctx, client, &wda.SetDataFormatRequest{LinkProt: new(wda.LinkLayerIPMode)})
+	if err != nil && isRawIP() {
+		return nil
 	}
-	return nil
+	return err
 }
 
 func isIMSCallAlreadyPresent(err error) bool {
 	var startErr *qcom.WDSStartNetworkError
 	return errors.As(err, &startErr) &&
 		startErr.HasVerboseCallEndReason &&
-		startErr.VerboseCallEndReason.Type == qcom.WDSVerboseCallEndReasonTypeInternal &&
-		startErr.VerboseCallEndReason.Reason == qcom.WDSVerboseCallEndReasonInternalCallAlreadyPresent
+		startErr.VerboseCallEndReason.Type == wds.VcerTypeInternal &&
+		startErr.VerboseCallEndReason.Reason == wds.VcerInternalInternalCallAlreadyPresent
 }
 
 func voLTEEndpoint(modem *mmodem.Modem) (mmodem.DeviceEndpoint, error) {

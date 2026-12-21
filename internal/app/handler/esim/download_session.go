@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/gorilla/websocket"
 )
 
@@ -111,22 +112,25 @@ func (s *downloadSession) sendIfConnected(msg downloadServerMessage) {
 	_ = s.send(msg) // Progress is best effort; a write failure closes the session.
 }
 
-func (s *downloadSession) waitForConfirm(ctx context.Context) bool {
+func (s *downloadSession) waitForConfirm(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return false
+		return elpa.ErrPostponed
 	}
 	select {
 	case <-s.disconnectCh:
-		return false
+		return elpa.ErrPostponed
 	default:
 	}
 	select {
 	case accept := <-s.confirmCh:
-		return accept
+		if accept {
+			return nil
+		}
+		return elpa.ErrRejected
 	case <-ctx.Done():
-		return false
+		return elpa.ErrPostponed
 	case <-s.disconnectCh:
-		return false
+		return elpa.ErrPostponed
 	}
 }
 

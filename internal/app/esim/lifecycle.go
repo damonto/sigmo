@@ -55,7 +55,7 @@ type lifecycleClient interface {
 	RetrieveNotificationList(any) ([]*sgp22.PendingNotification, error)
 	HandleNotification(*sgp22.PendingNotification) error
 	EnableProfile(any, bool) error
-	Delete(sgp22.ICCID) error
+	Delete(context.Context, sgp22.ICCID) error
 	RemoveNotificationFromList(sgp22.SequenceNumber) error
 	Invalidate() error
 	Close() error
@@ -334,8 +334,8 @@ func (l *lifecycle) PrepareDelete(ctx context.Context, modem *mmodem.Modem, seID
 	return session, nil
 }
 
-func (s *deleteSession) Delete() error {
-	if err := s.client.Delete(s.iccid); err != nil {
+func (s *deleteSession) Delete(ctx context.Context) error {
+	if err := s.client.Delete(ctx, s.iccid); err != nil {
 		return fmt.Errorf("delete profile %s: %w", s.iccid.String(), err)
 	}
 	return nil

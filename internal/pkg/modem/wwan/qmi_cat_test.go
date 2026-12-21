@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
 	usim "github.com/damonto/wwan-go/sim"
 	stkpkg "github.com/damonto/wwan-go/sim/stk"
 )
@@ -222,7 +223,7 @@ type fakeQMICATCommandSource struct {
 	claimErr       error
 }
 
-func (c *fakeQMICATCommandSource) CachedProactiveCommand(context.Context, qcom.CATCachedCommandID) (qcom.CATCommand, error) {
+func (c *fakeQMICATCommandSource) CachedProactiveCommand(context.Context, cat2.CachedCommandID) (qcom.CATCommand, error) {
 	c.mu.Lock()
 	c.calls = append(c.calls, "cache")
 	c.mu.Unlock()

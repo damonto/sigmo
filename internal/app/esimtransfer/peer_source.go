@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/damonto/sigmo/internal/app/httpapi"
 	"github.com/damonto/ts43-go"
 	"github.com/labstack/echo/v5"
+
+	"github.com/damonto/sigmo/internal/app/httpapi"
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 )
 
 // peerBackend keeps the hardware boundary small enough to exercise authorization
@@ -392,6 +394,8 @@ func (s *transferRunner) peerDelete(ctx context.Context, selection peerSelection
 	if err := s.verifyPeerProfile(ctx, selection, approved, eid); err != nil {
 		return err
 	}
+	// Source-side approval covers deletion of the selected profile if the carrier requires it.
+	ctx = ilpa.WithDeletionApproval(ctx, approved.ICCID)
 	if err := s.deleteSourceProfile(ctx, s.settingsSnapshot(), selectionStart(selection), approved.ICCID); err != nil {
 		return fmt.Errorf("delete approved source profile: %w", err)
 	}

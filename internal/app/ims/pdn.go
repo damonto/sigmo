@@ -12,6 +12,7 @@ import (
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 type qcomIMSPDN struct {
@@ -25,9 +26,9 @@ func (p *qcomIMSPDN) OpenIMSPDN(ctx context.Context, req lte.PDNRequest) (lte.PD
 	cfg.APN = req.APN
 	switch req.PDNType {
 	case "ipv4":
-		cfg.IPPreference = qcom.WDSIPPreferenceIPv4
+		cfg.IPPreference = wds.IPFamilyPrefIPv4
 	case "ipv6":
-		cfg.IPPreference = qcom.WDSIPPreferenceIPv6
+		cfg.IPPreference = wds.IPFamilyPrefIPv6
 	case "ipv4v6":
 		// Let WDS negotiate the family and retry on a network restriction.
 		cfg.IPPreference = qcom.WDSIPPreferenceDefault

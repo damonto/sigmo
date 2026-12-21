@@ -13,6 +13,11 @@ import (
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/imsa"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	qmitransport "github.com/damonto/wwan-go/qcom/qmi"
 )
 
@@ -24,7 +29,7 @@ func TestDeviceMSISDNQMI(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{name: "voice number", client: &fakeQMIClient{msisdn: qcom.DMSGetMSISDNResponse{VoiceNumber: " +15551234567 "}}, want: "+15551234567"},
+		{name: "voice number", client: &fakeQMIClient{msisdn: dms.GetMsisdnResponse{VoiceNumber: " +15551234567 "}}, want: "+15551234567"},
 		{name: "empty number", client: &fakeQMIClient{}},
 		{name: "query error", client: &fakeQMIClient{msisdnErr: readErr}, wantErr: readErr},
 	}
@@ -78,7 +83,7 @@ func TestDeviceUpdateMSISDNQMI(t *testing.T) {
 	if err := device.UpdateMSISDN(t.Context(), "+12345"); err != nil {
 		t.Fatalf("UpdateMSISDN() error = %v", err)
 	}
-	if client.writeRecord.Record != 1 || client.writeRecord.File.Session != qcom.SessionPrimaryGWProvisioning || !bytes.Equal(client.writeRecord.File.Path, qmiMSISDNFile.Path) {
+	if client.writeRecord.Record != 1 || client.writeRecord.File.Session != uim.SessionTypePrimaryGW || !bytes.Equal(client.writeRecord.File.Path, qmiMSISDNFile.Path) {
 		t.Fatalf("WriteRecord request = %+v", client.writeRecord)
 	}
 	if len(client.writeRecord.Data) != 32 || client.writeRecord.Data[19] != 0x91 {
@@ -90,36 +95,30 @@ func TestDeviceVoLTEStatusQMI(t *testing.T) {
 	errIMSA := errors.New("imsa rejected")
 	tests := []struct {
 		name    string
-		status  qcom.IMSAStatus
+		status  imsa.GetRegistrationStatusResponse
 		err     error
 		want    VoLTEStatus
 		wantErr error
 	}{
 		{
-			name: "not registered",
-			status: qcom.IMSAStatus{
-				RegistrationKnown: true,
-				Registration:      qcom.IMSRegistrationStatusNotRegistered,
+			name: "registration status takes precedence over legacy flag",
+			status: imsa.GetRegistrationStatusResponse{
+				IMSRegistered: new(uint8(1)),
+				IMSRegStatus:  new(imsa.StatusNotRegistered),
 			},
 			want: VoLTEStatus{Known: true},
 		},
 		{
 			name: "ims registered without volte",
-			status: qcom.IMSAStatus{
-				RegistrationKnown: true,
-				Registration:      qcom.IMSRegistrationStatusRegistered,
+			status: imsa.GetRegistrationStatusResponse{
+				IMSRegStatus: new(imsa.StatusRegistered),
 			},
 			want: VoLTEStatus{Known: true, Occupied: true},
 		},
 		{
-			name: "volte registered",
-			status: qcom.IMSAStatus{
-				RegistrationKnown: true,
-				Registration:      qcom.IMSRegistrationStatusRegistered,
-				VoIPServiceKnown:  true,
-				VoIPService:       qcom.IMSServiceStatusFullService,
-				VoIPRATKnown:      true,
-				VoIPRAT:           qcom.IMSServiceRATWWAN,
+			name: "legacy registration flag",
+			status: imsa.GetRegistrationStatusResponse{
+				IMSRegistered: new(uint8(1)),
 			},
 			want: VoLTEStatus{Known: true, Occupied: true},
 		},
@@ -193,26 +192,26 @@ func TestDevicePacketServiceStatusQMI(t *testing.T) {
 	errNAS := errors.New("NAS rejected")
 	tests := []struct {
 		name    string
-		serving qcom.NASServingSystem
+		serving nas.ServingSystemType
 		err     error
 		want    PacketServiceStatus
 		wantErr error
 	}{
 		{
 			name: "registered attached LTE",
-			serving: qcom.NASServingSystem{
-				RegistrationState: qcom.NASRegistrationRegistered,
-				PSAttachState:     qcom.NASAttachAttached,
-				RadioInterfaces:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceUMTS, qcom.NASRadioInterfaceLTE},
+			serving: nas.ServingSystemType{
+				RegistrationState: nas.Registered,
+				PsAttachState:     nas.PsAttached,
+				RadioIf:           []nas.RadioIf{nas.RadioIfUMTS, nas.RadioIfLTE},
 			},
 			want: PacketServiceStatus{Registered: true, PSAttached: true, LTE: true},
 		},
 		{
 			name: "registered detached LTE",
-			serving: qcom.NASServingSystem{
-				RegistrationState: qcom.NASRegistrationRegistered,
-				PSAttachState:     qcom.NASAttachDetached,
-				RadioInterfaces:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceLTE},
+			serving: nas.ServingSystemType{
+				RegistrationState: nas.Registered,
+				PsAttachState:     nas.PsDetached,
+				RadioIf:           []nas.RadioIf{nas.RadioIfLTE},
 			},
 			want: PacketServiceStatus{Registered: true, LTE: true},
 		},
@@ -245,34 +244,38 @@ func TestDeviceNetworkSelectionQMI(t *testing.T) {
 	errNAS := errors.New("NAS rejected")
 	tests := []struct {
 		name      string
-		selection qcom.NASSystemSelectionPreference
+		selection nas.GetSystemSelectionPreferenceResponse
 		err       error
 		want      NetworkSelection
 		wantErr   error
 	}{
 		{
 			name: "automatic",
-			selection: qcom.NASSystemSelectionPreference{
-				NetworkSelection:      qcom.NASNetworkSelectionAutomatic,
-				NetworkSelectionKnown: true,
+			selection: nas.GetSystemSelectionPreferenceResponse{
+				NetSelPref: new(nas.NetSelPrefAutomatic),
 			},
 			want: NetworkSelection{Mode: NetworkSelectionAutomatic},
 		},
 		{
 			name: "manual with PLMN",
-			selection: qcom.NASSystemSelectionPreference{
-				NetworkSelection:      qcom.NASNetworkSelectionManual,
-				NetworkSelectionKnown: true,
-				ManualPLMN:            qcom.NASPLMN{MCC: 460, MNC: 1},
-				ManualPLMNKnown:       true,
+			selection: nas.GetSystemSelectionPreferenceResponse{
+				NetSelPref:       new(nas.NetSelPrefManual),
+				ManualNetSelPLMN: &nas.MNCPCSDigitIncludeStatusType{MCC: 460, MNC: 1},
 			},
 			want: NetworkSelection{Mode: NetworkSelectionManual, OperatorID: "46001"},
 		},
 		{
+			name: "manual with three digit MNC",
+			selection: nas.GetSystemSelectionPreferenceResponse{
+				NetSelPref:       new(nas.NetSelPrefManual),
+				ManualNetSelPLMN: &nas.MNCPCSDigitIncludeStatusType{MCC: 460, MNC: 1, MNCIncludesPCSDigit: 1},
+			},
+			want: NetworkSelection{Mode: NetworkSelectionManual, OperatorID: "460001"},
+		},
+		{
 			name: "manual without PLMN",
-			selection: qcom.NASSystemSelectionPreference{
-				NetworkSelection:      qcom.NASNetworkSelectionManual,
-				NetworkSelectionKnown: true,
+			selection: nas.GetSystemSelectionPreferenceResponse{
+				NetSelPref: new(nas.NetSelPrefManual),
 			},
 			want: NetworkSelection{Mode: NetworkSelectionManual},
 		},
@@ -394,10 +397,10 @@ func TestQMISessionRejectsUSIMAfterClose(t *testing.T) {
 }
 
 func TestOpenSessionReusesQMIClientUntilClose(t *testing.T) {
-	client := &fakeQMIClient{nasServingSystem: qcom.NASServingSystem{
-		RegistrationState: qcom.NASRegistrationRegistered,
-		PSAttachState:     qcom.NASAttachAttached,
-		RadioInterfaces:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceLTE},
+	client := &fakeQMIClient{nasServingSystem: nas.ServingSystemType{
+		RegistrationState: nas.Registered,
+		PsAttachState:     nas.PsAttached,
+		RadioIf:           []nas.RadioIf{nas.RadioIfLTE},
 	}}
 	session, err := OpenSession(Config{PortType: PortTypeQMI, Device: "/dev/cdc-wdm0", Slot: 1})
 	if err != nil {
@@ -438,10 +441,10 @@ func TestOpenSessionReusesQMIClientUntilClose(t *testing.T) {
 func TestOpenSessionReopensQMIClientAfterTerminalError(t *testing.T) {
 	transportErr := &qmitransport.TransportError{Err: errors.New("transport disconnected")}
 	first := &fakeQMIClient{nasServingSystemErr: transportErr}
-	second := &fakeQMIClient{nasServingSystem: qcom.NASServingSystem{
-		RegistrationState: qcom.NASRegistrationRegistered,
-		PSAttachState:     qcom.NASAttachAttached,
-		RadioInterfaces:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceLTE},
+	second := &fakeQMIClient{nasServingSystem: nas.ServingSystemType{
+		RegistrationState: nas.Registered,
+		PsAttachState:     nas.PsAttached,
+		RadioIf:           []nas.RadioIf{nas.RadioIfLTE},
 	}}
 	session, err := OpenSession(Config{PortType: PortTypeQMI, Device: "/dev/cdc-wdm0", Slot: 1})
 	if err != nil {
@@ -494,51 +497,51 @@ func TestDeviceIMSProfileQMI(t *testing.T) {
 	errSettings := errors.New("profile settings rejected")
 	tests := []struct {
 		name            string
-		profiles        []qcom.WDSProfile
-		profileSettings map[uint8]qcom.WDSProfileSettings
+		profiles        []wds.ProfileInfoType
+		profileSettings map[uint8]wds.GetProfileSettingsResponse
 		settingsErr     error
 		want            IMSProfile
 		wantErr         bool
 	}{
 		{
 			name: "selects IMS profile",
-			profiles: []qcom.WDSProfile{
-				{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 1}},
-				{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 2}},
+			profiles: []wds.ProfileInfoType{
+				{ProfileType: wds.ProfileType3GPP, ProfileIndex: 1},
+				{ProfileType: wds.ProfileType3GPP, ProfileIndex: 2},
 			},
-			profileSettings: map[uint8]qcom.WDSProfileSettings{
-				1: {APNKnown: true, APN: "internet", IMCNKnown: true, IMCN: true},
-				2: {APNKnown: true, APN: "ims", PDPKnown: true, PDPType: qcom.WDSPDPTypeIPv6, IMCNKnown: true, IMCN: true},
+			profileSettings: map[uint8]wds.GetProfileSettingsResponse{
+				1: {APNName: new("internet"), ImCnFlag: new(uint8(1))},
+				2: {APNName: new("ims"), PDPType: new(wds.PDPTypePDPIPv6), ImCnFlag: new(uint8(1))},
 			},
 			want: IMSProfile{Index: 2, PDNType: "ipv6"},
 		},
 		{
 			name:     "selects IPv4 IMS profile",
-			profiles: []qcom.WDSProfile{{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 3}}},
-			profileSettings: map[uint8]qcom.WDSProfileSettings{
-				3: {APNKnown: true, APN: " IMS ", PDPKnown: true, PDPType: qcom.WDSPDPTypeIPv4, IMCNKnown: true, IMCN: true},
+			profiles: []wds.ProfileInfoType{{ProfileType: wds.ProfileType3GPP, ProfileIndex: 3}},
+			profileSettings: map[uint8]wds.GetProfileSettingsResponse{
+				3: {APNName: new(" IMS "), PDPType: new(wds.PDPTypePDPIPv4), ImCnFlag: new(uint8(1))},
 			},
 			want: IMSProfile{Index: 3, PDNType: "ipv4"},
 		},
 		{
 			name:     "selects dual-stack IMS profile",
-			profiles: []qcom.WDSProfile{{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 4}}},
-			profileSettings: map[uint8]qcom.WDSProfileSettings{
-				4: {APNKnown: true, APN: "ims", PDPKnown: true, PDPType: qcom.WDSPDPTypeIPv4v6},
+			profiles: []wds.ProfileInfoType{{ProfileType: wds.ProfileType3GPP, ProfileIndex: 4}},
+			profileSettings: map[uint8]wds.GetProfileSettingsResponse{
+				4: {APNName: new("ims"), PDPType: new(wds.PDPTypePDPIpv4v6)},
 			},
 			want: IMSProfile{Index: 4, PDNType: "ipv4v6"},
 		},
 		{
 			name:     "selects IMS profile without optional metadata",
-			profiles: []qcom.WDSProfile{{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 2}}},
-			profileSettings: map[uint8]qcom.WDSProfileSettings{
-				2: {APNKnown: true, APN: "ims"},
+			profiles: []wds.ProfileInfoType{{ProfileType: wds.ProfileType3GPP, ProfileIndex: 2}},
+			profileSettings: map[uint8]wds.GetProfileSettingsResponse{
+				2: {APNName: new("ims")},
 			},
 			want: IMSProfile{Index: 2},
 		},
 		{
 			name:        "profile settings rejected",
-			profiles:    []qcom.WDSProfile{{ID: qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: 2}}},
+			profiles:    []wds.ProfileInfoType{{ProfileType: wds.ProfileType3GPP, ProfileIndex: 2}},
 			settingsErr: errSettings,
 			wantErr:     true,
 		},
@@ -721,7 +724,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			openSlot: 1,
 			client: &fakeQMIClient{
 				transparentData: rawICCID,
-				cardStatus:      qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+				cardStatus:      qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 			},
 			want: SIMState{
 				Supported:   true,
@@ -731,7 +734,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 				ICCID:       iccid,
 				Slot:        1,
 			},
-			wantFile:  qcom.File{Session: qcom.SessionCardSlot1, Path: qmiICCIDFilePath},
+			wantFile:  qcom.File{Session: uim.SessionTypeCardOnSlot1, Path: qmiICCIDFilePath},
 			wantCalls: []string{"card-status", "read-transparent"},
 		},
 		{
@@ -740,7 +743,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			openSlot: 1,
 			client: &fakeQMIClient{
 				transparentData: rawICCID,
-				cardStatus:      qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+				cardStatus:      qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 			},
 			want: SIMState{
 				Supported:   true,
@@ -750,7 +753,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 				ICCID:       iccid,
 				Slot:        1,
 			},
-			wantFile:  qcom.File{Session: qcom.SessionCardSlot1, Path: qmiICCIDFilePath},
+			wantFile:  qcom.File{Session: uim.SessionTypeCardOnSlot1, Path: qmiICCIDFilePath},
 			wantCalls: []string{"card-status", "read-transparent"},
 		},
 		{
@@ -759,7 +762,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			openSlot: 2,
 			client: &fakeQMIClient{
 				transparentData: rawICCID,
-				cardStatus:      qmiTestCardStatusForSlot(2, qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+				cardStatus:      qmiTestCardStatusForSlot(2, uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 			},
 			want: SIMState{
 				Supported:   true,
@@ -769,7 +772,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 				ICCID:       iccid,
 				Slot:        2,
 			},
-			wantFile:  qcom.File{Session: qcom.SessionCardSlot2, Path: qmiICCIDFilePath},
+			wantFile:  qcom.File{Session: uim.SessionTypeCardOnSlot2, Path: qmiICCIDFilePath},
 			wantCalls: []string{"card-status", "read-transparent"},
 		},
 		{
@@ -778,7 +781,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			openSlot: 1,
 			client: &fakeQMIClient{
 				transparentData: rawOtherICCID,
-				cardStatus:      qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+				cardStatus:      qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 			},
 			want: SIMState{
 				Supported:     true,
@@ -788,7 +791,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 				ICCID:         "8986000000000000001",
 				Slot:          1,
 			},
-			wantFile:  qcom.File{Session: qcom.SessionCardSlot1, Path: qmiICCIDFilePath},
+			wantFile:  qcom.File{Session: uim.SessionTypeCardOnSlot1, Path: qmiICCIDFilePath},
 			wantCalls: []string{"card-status", "read-transparent"},
 		},
 		{
@@ -806,10 +809,10 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			openSlot: 1,
 			client: &fakeQMIClient{
 				transparentErr: errICCID,
-				cardStatus:     qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+				cardStatus:     qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 			},
 			want:      SIMState{Supported: true, Recoverable: true, Ready: true, Slot: 1},
-			wantFile:  qcom.File{Session: qcom.SessionCardSlot1, Path: qmiICCIDFilePath},
+			wantFile:  qcom.File{Session: uim.SessionTypeCardOnSlot1, Path: qmiICCIDFilePath},
 			wantCalls: []string{"card-status", "read-transparent"},
 			wantErr:   errICCID,
 		},
@@ -817,7 +820,7 @@ func TestQMIDeviceSIMState(t *testing.T) {
 			name:      "waits for USIM application",
 			target:    Target{Slot: 1, ICCID: iccid},
 			openSlot:  1,
-			client:    &fakeQMIClient{transparentData: rawICCID, cardStatus: qmiTestCardStatus(qcom.ApplicationStateDetected, qcom.PersonalizationStateReady, nil)},
+			client:    &fakeQMIClient{transparentData: rawICCID, cardStatus: qmiTestCardStatus(uim.AppStateDetected, uim.PersoStateReady, nil)},
 			want:      SIMState{Supported: true, Recoverable: true, Slot: 1},
 			wantCalls: []string{"card-status"},
 		},
@@ -864,7 +867,7 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 		cfg       Config
 		client    *fakeQMIClient
 		wantCalls []string
-		wantReq   qcom.ChangeProvisioningSessionRequest
+		wantReq   uim.ChangeProvisioningSessionRequest
 		wantErr   error
 		wantText  string
 	}{
@@ -872,7 +875,7 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 			name: "skips ready usim application",
 			cfg:  testQMIConfig(1),
 			client: &fakeQMIClient{
-				cardStatus: qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, aid),
+				cardStatus: qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, aid),
 			},
 			wantCalls: []string{"card-status"},
 		},
@@ -880,14 +883,12 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 			name: "activates primary provisioning session",
 			cfg:  testQMIConfig(2),
 			client: &fakeQMIClient{
-				cardStatus: qmiTestCardStatusForSlot(2, qcom.ApplicationStateReady, qcom.PersonalizationStateInProgress, aid),
+				cardStatus: qmiTestCardStatusForSlot(2, uim.AppStateReady, uim.PersoStateInProgress, aid),
 			},
 			wantCalls: []string{"card-status", "change-provisioning:2"},
-			wantReq: qcom.ChangeProvisioningSessionRequest{
-				Session:  qcom.SessionPrimaryGWProvisioning,
-				Activate: true,
-				Slot:     2,
-				AID:      aid,
+			wantReq: uim.ChangeProvisioningSessionRequest{
+				SessionChange:          uim.SessionChangeType{SessionType: uim.SessionTypePrimaryGW, Activate: 1},
+				ApplicationInformation: &uim.ApplicationInformationType{Slot: uim.Slot2, AID: aid},
 			},
 		},
 		{
@@ -901,7 +902,7 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 			name: "returns empty aid error",
 			cfg:  testQMIConfig(1),
 			client: &fakeQMIClient{
-				cardStatus: qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateInProgress, nil),
+				cardStatus: qmiTestCardStatus(uim.AppStateReady, uim.PersoStateInProgress, nil),
 			},
 			wantCalls: []string{"card-status"},
 			wantText:  "AID is empty",
@@ -910,7 +911,7 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 			name: "returns provisioning error",
 			cfg:  testQMIConfig(1),
 			client: &fakeQMIClient{
-				cardStatus:      qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateInProgress, aid),
+				cardStatus:      qmiTestCardStatus(uim.AppStateReady, uim.PersoStateInProgress, aid),
 				provisioningErr: errProvisioning,
 			},
 			wantCalls: []string{"card-status", "change-provisioning:1"},
@@ -942,7 +943,7 @@ func TestQMIDeviceActivateProvisioningIfSIMMissing(t *testing.T) {
 			if !slices.Equal(tt.client.calls, tt.wantCalls) {
 				t.Fatalf("client calls = %v, want %v", tt.client.calls, tt.wantCalls)
 			}
-			if tt.wantReq.Slot != 0 && !qmiChangeProvisioningRequestEqual(tt.client.changeReq, tt.wantReq) {
+			if tt.wantReq.ApplicationInformation != nil && !qmiChangeProvisioningRequestEqual(tt.client.changeReq, tt.wantReq) {
 				t.Fatalf("ChangeProvisioningSession() request = %+v, want %+v", tt.client.changeReq, tt.wantReq)
 			}
 		})
@@ -999,33 +1000,33 @@ func TestWatchQMIRefreshFallbacks(t *testing.T) {
 		allErrs          []error
 		filesErr         error
 		wantRegistration string
-		wantSessions     []qcom.Session
+		wantSessions     []uim.SessionType
 		wantFiles        bool
 		wantErr          error
 	}{
 		{
 			name:             "card session",
 			wantRegistration: "card-session-all",
-			wantSessions:     []qcom.Session{qcom.SessionCardSlot1},
+			wantSessions:     []uim.SessionType{uim.SessionTypeCardOnSlot1},
 		},
 		{
 			name:             "primary GW",
 			allErrs:          []error{cardErr},
 			wantRegistration: "primary-gw-all",
-			wantSessions:     []qcom.Session{qcom.SessionCardSlot1, qcom.SessionPrimaryGWProvisioning},
+			wantSessions:     []uim.SessionType{uim.SessionTypeCardOnSlot1, uim.SessionTypePrimaryGW},
 		},
 		{
 			name:             "ICCID and IMSI files",
 			allErrs:          []error{cardErr, primaryErr},
 			wantRegistration: "primary-gw-files",
-			wantSessions:     []qcom.Session{qcom.SessionCardSlot1, qcom.SessionPrimaryGWProvisioning},
+			wantSessions:     []uim.SessionType{uim.SessionTypeCardOnSlot1, uim.SessionTypePrimaryGW},
 			wantFiles:        true,
 		},
 		{
 			name:         "unsupported",
 			allErrs:      []error{qcom.QMIErrorNotSupported, qcom.QMIErrorInvalidQMICommand},
 			filesErr:     qcom.QMIErrorDeviceUnsupported,
-			wantSessions: []qcom.Session{qcom.SessionCardSlot1, qcom.SessionPrimaryGWProvisioning},
+			wantSessions: []uim.SessionType{uim.SessionTypeCardOnSlot1, uim.SessionTypePrimaryGW},
 			wantFiles:    true,
 			wantErr:      ErrUnsupported,
 		},
@@ -1050,7 +1051,7 @@ func TestWatchQMIRefreshFallbacks(t *testing.T) {
 				t.Fatalf("refresh-all sessions = %v, want %v", client.allSessions, tt.wantSessions)
 			}
 			if tt.wantFiles {
-				if client.filesReq.Session != qcom.SessionPrimaryGWProvisioning || len(client.filesReq.Files) != 2 {
+				if client.filesReq.Session != uim.SessionTypePrimaryGW || len(client.filesReq.Files) != 2 {
 					t.Fatalf("refresh files request = %+v, want primary GW ICCID and IMSI", client.filesReq)
 				}
 			} else if len(client.filesReq.Files) != 0 {
@@ -1129,7 +1130,7 @@ func TestWatchSIMRefreshReopensClientAfterReset(t *testing.T) {
 		},
 	}
 	second := &fakeQMIClient{
-		cardStatus:      qmiTestCardStatus(qcom.ApplicationStateReady, qcom.PersonalizationStateReady, []byte{0x01}),
+		cardStatus:      qmiTestCardStatus(uim.AppStateReady, uim.PersoStateReady, []byte{0x01}),
 		transparentData: []byte{0x98, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF1},
 	}
 	clients := []qmiClient{first, second}
@@ -1147,7 +1148,7 @@ func TestWatchSIMRefreshReopensClientAfterReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WatchSIMRefresh() error = %v", err)
 	}
-	rawEvents <- qcom.RefreshEvent{Stage: qcom.RefreshStageEndWithSuccess, Mode: qcom.RefreshModeReset}
+	rawEvents <- qcom.RefreshEvent{Stage: uim.RefreshStageEndWithSuccess, Mode: uim.RefreshModeReset}
 	event, ok := <-events
 	if !ok || event.Stage != SIMRefreshEndWithSuccess || event.Mode != SIMRefreshReset {
 		t.Fatalf("refresh event = %+v, open %t", event, ok)
@@ -1176,7 +1177,7 @@ func TestWatchSIMRefreshReopensClientAfterReset(t *testing.T) {
 
 type fakeQMIClient struct {
 	calls               []string
-	msisdn              qcom.DMSGetMSISDNResponse
+	msisdn              dms.GetMsisdnResponse
 	msisdnErr           error
 	fileAttributes      qcom.FileAttributes
 	fileAttributesErr   error
@@ -1185,15 +1186,15 @@ type fakeQMIClient struct {
 	transparentErr      error
 	writeRecord         qcom.RecordWrite
 	writeRecordErr      error
-	imsaStatus          qcom.IMSAStatus
+	imsaStatus          imsa.GetRegistrationStatusResponse
 	imsaStatusErr       error
-	nasServingSystem    qcom.NASServingSystem
+	nasServingSystem    nas.ServingSystemType
 	nasServingSystemErr error
-	selection           qcom.NASSystemSelectionPreference
+	selection           nas.GetSystemSelectionPreferenceResponse
 	selectionErr        error
-	wdsProfiles         []qcom.WDSProfile
+	wdsProfiles         []wds.ProfileInfoType
 	wdsProfilesErr      error
-	wdsProfileSettings  map[uint8]qcom.WDSProfileSettings
+	wdsProfileSettings  map[uint8]wds.GetProfileSettingsResponse
 	wdsSettingsErr      error
 	imssTestMode        bool
 	imssTestModeErr     error
@@ -1201,15 +1202,15 @@ type fakeQMIClient struct {
 	setIMSSTestModeErr  error
 	cardStatus          qcom.CardStatus
 	cardStatusErr       error
-	changeReq           qcom.ChangeProvisioningSessionRequest
+	changeReq           uim.ChangeProvisioningSessionRequest
 	provisioningErr     error
 }
 
 type fakeQMIRefreshClient struct {
 	stream      chan qcom.RefreshEvent
 	allErrs     []error
-	allSessions []qcom.Session
-	filesReq    qcom.RefreshRegisterRequest
+	allSessions []uim.SessionType
+	filesReq    qcom.RefreshWatchConfig
 	filesErr    error
 }
 
@@ -1218,7 +1219,7 @@ type fakeQMIClientWithRefresh struct {
 	*fakeQMIRefreshClient
 }
 
-func (c *fakeQMIRefreshClient) WatchRefreshAll(_ context.Context, session qcom.Session, _ []byte) (<-chan qcom.RefreshEvent, error) {
+func (c *fakeQMIRefreshClient) WatchRefreshAll(_ context.Context, session uim.SessionType, _ []byte) (<-chan qcom.RefreshEvent, error) {
 	c.allSessions = append(c.allSessions, session)
 	index := len(c.allSessions) - 1
 	if index < len(c.allErrs) {
@@ -1227,14 +1228,14 @@ func (c *fakeQMIRefreshClient) WatchRefreshAll(_ context.Context, session qcom.S
 	return c.stream, nil
 }
 
-func (c *fakeQMIRefreshClient) WatchRefreshFiles(_ context.Context, req qcom.RefreshRegisterRequest) (<-chan qcom.RefreshEvent, error) {
+func (c *fakeQMIRefreshClient) WatchRefreshFiles(_ context.Context, req qcom.RefreshWatchConfig) (<-chan qcom.RefreshEvent, error) {
 	c.filesReq = req
 	return c.stream, c.filesErr
 }
 
-func (r *fakeQMIClient) MSISDN(context.Context) (qcom.DMSGetMSISDNResponse, error) {
+func (r *fakeQMIClient) MSISDN(context.Context) (*dms.GetMsisdnResponse, error) {
 	r.calls = append(r.calls, "msisdn")
-	return r.msisdn, r.msisdnErr
+	return &r.msisdn, r.msisdnErr
 }
 
 func (r *fakeQMIClient) FileAttributes(context.Context, qcom.File) (qcom.FileAttributes, error) {
@@ -1254,32 +1255,33 @@ func (r *fakeQMIClient) WriteRecord(_ context.Context, req qcom.RecordWrite) err
 	return r.writeRecordErr
 }
 
-func (r *fakeQMIClient) IMSAStatus(context.Context) (qcom.IMSAStatus, error) {
+func (r *fakeQMIClient) IMSAStatus(context.Context) (*imsa.GetRegistrationStatusResponse, error) {
 	r.calls = append(r.calls, "imsa-status")
-	return r.imsaStatus, r.imsaStatusErr
+	return &r.imsaStatus, r.imsaStatusErr
 }
 
-func (r *fakeQMIClient) NASServingSystem(context.Context) (qcom.NASServingSystem, error) {
+func (r *fakeQMIClient) NASServingSystem(context.Context) (nas.ServingSystemType, error) {
 	r.calls = append(r.calls, "nas-serving-system")
 	return r.nasServingSystem, r.nasServingSystemErr
 }
 
-func (r *fakeQMIClient) SystemSelectionPreference(context.Context) (qcom.NASSystemSelectionPreference, error) {
+func (r *fakeQMIClient) SystemSelectionPreference(context.Context) (*nas.GetSystemSelectionPreferenceResponse, error) {
 	r.calls = append(r.calls, "system-selection-preference")
-	return r.selection, r.selectionErr
+	return &r.selection, r.selectionErr
 }
 
-func (r *fakeQMIClient) WDSProfiles(context.Context, qcom.WDSProfileType) ([]qcom.WDSProfile, error) {
+func (r *fakeQMIClient) WDSProfiles(context.Context, wds.ProfileType) ([]wds.ProfileInfoType, error) {
 	r.calls = append(r.calls, "wds-profiles")
 	return slices.Clone(r.wdsProfiles), r.wdsProfilesErr
 }
 
-func (r *fakeQMIClient) WDSProfileSettings(_ context.Context, id qcom.WDSProfileID) (qcom.WDSProfileSettings, error) {
-	r.calls = append(r.calls, fmtCall("wds-profile", id.Index))
+func (r *fakeQMIClient) WDSProfileSettings(_ context.Context, id wds.ProfileIdentifierType) (*wds.GetProfileSettingsResponse, error) {
+	r.calls = append(r.calls, fmtCall("wds-profile", id.ProfileIndex))
 	if r.wdsSettingsErr != nil {
-		return qcom.WDSProfileSettings{}, r.wdsSettingsErr
+		return nil, r.wdsSettingsErr
 	}
-	return r.wdsProfileSettings[id.Index], nil
+	settings := r.wdsProfileSettings[id.ProfileIndex]
+	return &settings, nil
 }
 
 func (r *fakeQMIClient) IMSSTestMode(context.Context) (bool, error) {
@@ -1298,8 +1300,8 @@ func (r *fakeQMIClient) CardStatus(context.Context) (qcom.CardStatus, error) {
 	return r.cardStatus, r.cardStatusErr
 }
 
-func (r *fakeQMIClient) ChangeProvisioningSession(_ context.Context, req qcom.ChangeProvisioningSessionRequest) error {
-	r.calls = append(r.calls, fmtCall("change-provisioning", req.Slot))
+func (r *fakeQMIClient) ChangeProvisioningSession(_ context.Context, req uim.ChangeProvisioningSessionRequest) error {
+	r.calls = append(r.calls, fmtCall("change-provisioning", uint8(req.ApplicationInformation.Slot)))
 	r.changeReq = req
 	return r.provisioningErr
 }
@@ -1331,16 +1333,16 @@ func testQMIConfig(slot uint8) Config {
 	return Config{PortType: PortTypeQMI, Device: "/dev/cdc-wdm0", Slot: slot, IMEI: "imei-1"}
 }
 
-func qmiTestCardStatus(appState qcom.ApplicationState, personalizationState qcom.PersonalizationState, aid []byte) qcom.CardStatus {
+func qmiTestCardStatus(appState uim.AppState, personalizationState uim.PersoState, aid []byte) qcom.CardStatus {
 	return qmiTestCardStatusForSlot(1, appState, personalizationState, aid)
 }
 
-func qmiTestCardStatusForSlot(slot uint8, appState qcom.ApplicationState, personalizationState qcom.PersonalizationState, aid []byte) qcom.CardStatus {
+func qmiTestCardStatusForSlot(slot uint8, appState uim.AppState, personalizationState uim.PersoState, aid []byte) qcom.CardStatus {
 	cards := make([]qcom.Card, slot)
 	cards[slot-1] = qcom.Card{
-		State: qcom.CardStatePresent,
+		State: uim.CardStatePresent,
 		Applications: []qcom.CardApplication{{
-			Type:                 qcom.ApplicationTypeUSIM,
+			Type:                 uim.AppTypeUSIM,
 			State:                appState,
 			PersonalizationState: personalizationState,
 			AID:                  slices.Clone(aid),
@@ -1349,11 +1351,11 @@ func qmiTestCardStatusForSlot(slot uint8, appState qcom.ApplicationState, person
 	return qcom.CardStatus{Cards: cards}
 }
 
-func qmiChangeProvisioningRequestEqual(a, b qcom.ChangeProvisioningSessionRequest) bool {
-	return a.Session == b.Session &&
-		a.Activate == b.Activate &&
-		a.Slot == b.Slot &&
-		slices.Equal(a.AID, b.AID)
+func qmiChangeProvisioningRequestEqual(a, b uim.ChangeProvisioningSessionRequest) bool {
+	return a.SessionChange == b.SessionChange &&
+		a.ApplicationInformation != nil && b.ApplicationInformation != nil &&
+		a.ApplicationInformation.Slot == b.ApplicationInformation.Slot &&
+		slices.Equal(a.ApplicationInformation.AID, b.ApplicationInformation.AID)
 }
 
 func fmtCall(action string, slot uint8) string {

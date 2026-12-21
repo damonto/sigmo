@@ -8,6 +8,11 @@ import (
 	"strings"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/imsa"
+	"github.com/damonto/wwan-go/qcom/idl/imss"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func (u *qmiSession) VoLTEStatus(ctx context.Context) (result VoLTEStatus, err error) {
@@ -30,7 +35,13 @@ func (u *qmiSession) VoLTEStatus(ctx context.Context) (result VoLTEStatus, err e
 			return VoLTEStatus{}, fmt.Errorf("read QMI IMSA status: %w", err)
 		}
 	}
-	return VoLTEStatus{Known: status.RegistrationKnown, Occupied: status.IMSRegistered()}, nil
+	if status.IMSRegStatus != nil {
+		return VoLTEStatus{Known: true, Occupied: *status.IMSRegStatus == imsa.StatusRegistered}, nil
+	}
+	if status.IMSRegistered != nil {
+		return VoLTEStatus{Known: true, Occupied: *status.IMSRegistered != 0}, nil
+	}
+	return VoLTEStatus{}, nil
 }
 
 func (u *qmiSession) PacketServiceStatus(ctx context.Context) (result PacketServiceStatus, err error) {
@@ -45,9 +56,9 @@ func (u *qmiSession) PacketServiceStatus(ctx context.Context) (result PacketServ
 		return PacketServiceStatus{}, fmt.Errorf("read QMI NAS serving system: %w", err)
 	}
 	return PacketServiceStatus{
-		Registered: serving.RegistrationState == qcom.NASRegistrationRegistered,
-		PSAttached: serving.PSAttachState == qcom.NASAttachAttached,
-		LTE:        slices.Contains(serving.RadioInterfaces, qcom.NASRadioInterfaceLTE),
+		Registered: serving.RegistrationState == nas.Registered,
+		PSAttached: serving.PsAttachState == nas.PsAttached,
+		LTE:        slices.Contains(serving.RadioIf, nas.RadioIfLTE),
 	}, nil
 }
 
@@ -67,20 +78,24 @@ func (u *qmiSession) NetworkSelection(ctx context.Context) (result NetworkSelect
 		}
 		return NetworkSelection{}, fmt.Errorf("read QMI NAS system selection preference: %w", err)
 	}
-	if !preference.NetworkSelectionKnown {
+	if preference.NetSelPref == nil {
 		return NetworkSelection{}, ErrUnsupported
 	}
-	switch preference.NetworkSelection {
-	case qcom.NASNetworkSelectionAutomatic:
+	switch *preference.NetSelPref {
+	case nas.NetSelPrefAutomatic:
 		return NetworkSelection{Mode: NetworkSelectionAutomatic}, nil
-	case qcom.NASNetworkSelectionManual:
+	case nas.NetSelPrefManual:
 		selection := NetworkSelection{Mode: NetworkSelectionManual}
-		if preference.ManualPLMNKnown {
-			selection.OperatorID = preference.ManualPLMN.String()
+		if plmn := preference.ManualNetSelPLMN; plmn != nil {
+			width := 2
+			if plmn.MNCIncludesPCSDigit != 0 {
+				width = 3
+			}
+			selection.OperatorID = fmt.Sprintf("%03d%0*d", plmn.MCC, width, plmn.MNC)
 		}
 		return selection, nil
 	default:
-		return NetworkSelection{}, fmt.Errorf("QMI NAS network selection %d is unknown", preference.NetworkSelection)
+		return NetworkSelection{}, fmt.Errorf("QMI NAS network selection %d is unknown", *preference.NetSelPref)
 	}
 }
 
@@ -91,18 +106,19 @@ func (u *qmiSession) IMSProfile(ctx context.Context) (result IMSProfile, err err
 	}
 	defer func() { release(err) }()
 
-	profiles, err := client.WDSProfiles(ctx, qcom.WDSProfileType3GPP)
+	profiles, err := client.WDSProfiles(ctx, wds.ProfileType3GPP)
 	if err != nil {
 		return IMSProfile{}, fmt.Errorf("read QMI WDS profiles: %w", err)
 	}
 	for _, profile := range profiles {
-		settings, err := client.WDSProfileSettings(ctx, profile.ID)
+		id := wds.ProfileIdentifierType{ProfileType: profile.ProfileType, ProfileIndex: profile.ProfileIndex}
+		settings, err := client.WDSProfileSettings(ctx, id)
 		if err != nil {
-			return IMSProfile{}, fmt.Errorf("read QMI WDS profile %d: %w", profile.ID.Index, err)
+			return IMSProfile{}, fmt.Errorf("read QMI WDS profile %d: %w", profile.ProfileIndex, err)
 		}
 		if isIMSProfile(settings) {
 			return IMSProfile{
-				Index:   profile.ID.Index,
+				Index:   profile.ProfileIndex,
 				PDNType: imsProfilePDNType(settings),
 			}, nil
 		}
@@ -110,22 +126,22 @@ func (u *qmiSession) IMSProfile(ctx context.Context) (result IMSProfile, err err
 	return IMSProfile{}, errors.New("IMS WDS profile is unavailable")
 }
 
-func isIMSProfile(settings qcom.WDSProfileSettings) bool {
+func isIMSProfile(settings *wds.GetProfileSettingsResponse) bool {
 	// Some carrier-provisioned Qualcomm profiles omit optional IMS metadata. The
 	// APN is the portable identifier exposed consistently by QMI and AT interfaces.
-	return settings.APNKnown && strings.EqualFold(strings.TrimSpace(settings.APN), "ims")
+	return settings.APNName != nil && strings.EqualFold(strings.TrimSpace(*settings.APNName), "ims")
 }
 
-func imsProfilePDNType(settings qcom.WDSProfileSettings) string {
-	if !settings.PDPKnown {
+func imsProfilePDNType(settings *wds.GetProfileSettingsResponse) string {
+	if settings.PDPType == nil {
 		return ""
 	}
-	switch settings.PDPType {
-	case qcom.WDSPDPTypeIPv4:
+	switch *settings.PDPType {
+	case wds.PDPTypePDPIPv4:
 		return "ipv4"
-	case qcom.WDSPDPTypeIPv6:
+	case wds.PDPTypePDPIPv6:
 		return "ipv6"
-	case qcom.WDSPDPTypeIPv4v6:
+	case wds.PDPTypePDPIpv4v6:
 		return "ipv4v6"
 	default:
 		return ""
@@ -164,4 +180,56 @@ func (u *qmiSession) SetIMSSTestMode(ctx context.Context, enabled bool) (err err
 		return fmt.Errorf("set QMI IMSS test mode: %w", err)
 	}
 	return nil
+}
+
+func (c *qmiServiceClient) MSISDN(ctx context.Context) (*dms.GetMsisdnResponse, error) {
+	return qcom.Call(ctx, c.Client, &dms.GetMsisdnRequest{})
+}
+
+func (c *qmiServiceClient) IMSAStatus(ctx context.Context) (*imsa.GetRegistrationStatusResponse, error) {
+	return qcom.Call(ctx, c.Client, &imsa.GetRegistrationStatusRequest{})
+}
+
+func (c *qmiServiceClient) NASServingSystem(ctx context.Context) (nas.ServingSystemType, error) {
+	r, err := qcom.Call(ctx, c.Client, &nas.GetServingSystemRequest{})
+	if err != nil {
+		return nas.ServingSystemType{}, err
+	}
+	return r.ServingSystem, nil
+}
+
+func (c *qmiServiceClient) SystemSelectionPreference(ctx context.Context) (*nas.GetSystemSelectionPreferenceResponse, error) {
+	return qcom.Call(ctx, c.Client, &nas.GetSystemSelectionPreferenceRequest{})
+}
+
+func (c *qmiServiceClient) WDSProfiles(ctx context.Context, profileType wds.ProfileType) ([]wds.ProfileInfoType, error) {
+	r, err := qcom.Call(ctx, c.Client, &wds.GetProfileListRequest{ProfileType: &profileType})
+	if err != nil {
+		return nil, err
+	}
+	return r.ProfileList, nil
+}
+
+func (c *qmiServiceClient) WDSProfileSettings(ctx context.Context, id wds.ProfileIdentifierType) (*wds.GetProfileSettingsResponse, error) {
+	return qcom.Call(ctx, c.Client, &wds.GetProfileSettingsRequest{Profile: id})
+}
+
+func (c *qmiServiceClient) IMSSTestMode(ctx context.Context) (bool, error) {
+	r, err := qcom.Call(ctx, c.Client, &imss.GetRegMgrConfigRequest{})
+	if err != nil {
+		return false, err
+	}
+	if r.IMSTestMode == nil {
+		return false, errors.New("QMI IMSS test mode field missing")
+	}
+	return *r.IMSTestMode != 0, nil
+}
+
+func (c *qmiServiceClient) SetIMSSTestMode(ctx context.Context, enabled bool) error {
+	var flag uint8
+	if enabled {
+		flag = 1
+	}
+	_, err := qcom.Call(ctx, c.Client, &imss.SetRegMgrConfigRequest{IMSTestModeEnabled: &flag})
+	return err
 }

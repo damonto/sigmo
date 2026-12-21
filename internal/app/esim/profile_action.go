@@ -120,7 +120,7 @@ func (s *Service) DeleteProfile(ctx context.Context, modem *mmodem.Modem, seID s
 			return err
 		}
 	}
-	if err := session.Delete(); err != nil {
+	if err := session.Delete(ctx); err != nil {
 		return err
 	}
 	if s.profile != nil && s.profile.history != nil {

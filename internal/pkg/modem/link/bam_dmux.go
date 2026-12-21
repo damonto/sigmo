@@ -9,6 +9,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
 )
 
 // Qualcomm410RawIPLease owns the WDA client that keeps the modem data format in
@@ -29,7 +30,7 @@ func OpenQualcomm410RawIPLease(ctx context.Context) (*Qualcomm410RawIPLease, err
 	if err != nil {
 		return nil, fmt.Errorf("open BAM-DMUX QMI proxy %s: %w", modem.Qualcomm410InternetQMI, err)
 	}
-	if err := restoreNonQMAPWDADataFormat(ctx, client, qcom.WDALinkLayerRawIP, nil); err != nil {
+	if err := restoreNonQMAPWDADataFormat(ctx, wdaClient{client}, wda.LinkLayerIPMode, nil); err != nil {
 		return nil, errors.Join(fmt.Errorf("set BAM-DMUX raw IP: %w", err), client.Close())
 	}
 	return &Qualcomm410RawIPLease{client: client}, nil

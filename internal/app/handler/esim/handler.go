@@ -11,6 +11,7 @@ import (
 
 	appesim "github.com/damonto/sigmo/internal/app/esim"
 	"github.com/damonto/sigmo/internal/app/httpapi"
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
 
@@ -124,7 +125,17 @@ func (h *Handler) Delete(c *echo.Context) error {
 		}
 		return httpapi.BadRequest(c, "invalid_iccid", err)
 	}
-	if err := h.service.DeleteProfile(c.Request().Context(), modem, c.Param("seId"), iccid); err != nil {
+	var approval struct {
+		Confirmed bool `json:"confirmed"`
+	}
+	if err := c.Bind(&approval); err != nil {
+		return httpapi.BadRequest(c, "deletion_confirmation_required", err)
+	}
+	if !approval.Confirmed {
+		return httpapi.BadRequest(c, "deletion_confirmation_required", errors.New("confirm permanent profile deletion"))
+	}
+	ctx := ilpa.WithDeletionApproval(c.Request().Context(), iccid.String())
+	if err := h.service.DeleteProfile(ctx, modem, c.Param("seId"), iccid); err != nil {
 		if errors.Is(err, appesim.ErrActiveProfileCannotDelete) {
 			return httpapi.Error(c, http.StatusConflict, "active_esim_profile", err.Error())
 		}

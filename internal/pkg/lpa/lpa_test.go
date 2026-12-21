@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -217,7 +217,7 @@ func TestNewWithChannelFactoryDisconnectsWhenOptionsAreInvalid(t *testing.T) {
 	_, err := NewWithChannelFactory(t.Context(), ChannelConfig{
 		AID:      supportedAIDs[0],
 		ConfigID: "invalid-mss",
-		Settings: &settings.Settings{Modems: map[string]settings.Modem{"invalid-mss": {MSS: 255}}},
+		Settings: &settings.Settings{Modems: map[string]settings.Modem{"invalid-mss": {MSS: 256}}},
 	}, func(context.Context) (driver.SmartCardChannel, error) {
 		return channel, nil
 	})
@@ -250,36 +250,25 @@ func TestNewWithChannelFactoryReleasesLockAfterFactoryFailure(t *testing.T) {
 	assertLockReleased(t, key)
 }
 
-func TestContextRoundTripperCancelsInFlightRequest(t *testing.T) {
-	operation := newOperationContext(t.Context())
-	transport := &contextRoundTripper{
-		operation: operation,
-		next: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-			<-req.Context().Done()
-			return nil, req.Context().Err()
-		}),
-	}
+func TestLeaseBindsNotificationRequestContext(t *testing.T) {
+	device := &mmodem.Modem{PrimarySIMSlot: 1}
+	pool := newInventoryPool()
+	pool.addInventoryCard(device, 1, SEIDDefault, &inventoryCard{})
 	ctx, cancel := context.WithCancel(t.Context())
-	operation.use(ctx)
-	req, err := http.NewRequest(http.MethodGet, "http://example.invalid", nil)
+	defer cancel()
+	leased, err := pool.Acquire(ctx, device, SEIDDefault)
 	if err != nil {
-		t.Fatalf("NewRequest() error = %v", err)
+		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := transport.RoundTrip(req)
-		done <- err
-	}()
+	defer leased.Close()
+	req, err := leased.client.HTTP.NewRequest(&url.URL{Scheme: "https", Host: "example.invalid"}, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("RoundTrip() error = %v, want %v", err, context.Canceled)
+	if !errors.Is(req.Context().Err(), context.Canceled) {
+		t.Fatal("HTTP request outlived the lease operation")
 	}
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
 }
 
 func TestNewWithChannelFactoryStopsWaitingForLockAfterCancellation(t *testing.T) {
@@ -352,7 +341,7 @@ func TestNewWithChannelFactoryLogger(t *testing.T) {
 					t.Fatalf("TransmitRaw() error = %v", err)
 				}
 			},
-			want: "msg=\"[APDU] sending\"",
+			want: "msg=\"send APDU\"",
 		},
 	}
 

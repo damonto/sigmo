@@ -284,7 +284,7 @@ func (s *transferRunner) deleteModemSourceProfile(ctx context.Context, currentSe
 			sourceLPA.Logger().Warn("close source LPA client", "error", cerr)
 		}
 	}()
-	if err := sourceLPA.Delete(iccid); err != nil {
+	if err := sourceLPA.DeleteSource(ctx, iccid); err != nil {
 		return fmt.Errorf("delete source profile: %w", err)
 	}
 	return nil
@@ -356,7 +356,7 @@ func (s *transferRunner) deleteCCIDSourceProfile(ctx context.Context, currentSet
 			return fmt.Errorf("enable source fallback profile: %w", err)
 		}
 	}
-	if err := sourceLPA.Delete(iccid); err != nil {
+	if err := sourceLPA.DeleteSource(ctx, iccid); err != nil {
 		return fmt.Errorf("delete source profile: %w", err)
 	}
 	return nil
