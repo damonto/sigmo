@@ -171,7 +171,6 @@ const en = {
   simPin: {
     title: 'SIM PIN',
     protection: 'PIN Protection',
-    simActions: 'SIM actions',
     description:
       'PIN protects your SIM. Incorrect codes consume attempts. Get your PUK from your carrier.',
     loading: 'Reading SIM PIN status…',

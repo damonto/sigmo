@@ -164,7 +164,6 @@ const zh = {
   simPin: {
     title: 'SIM PIN',
     protection: 'PIN 保护',
-    simActions: 'SIM 卡操作',
     description: 'PIN 用于保护 SIM 卡。输入错误会消耗尝试次数。PUK 请向运营商获取。',
     loading: '正在读取 SIM PIN 状态…',
     submitting: '正在提交…',

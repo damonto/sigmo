@@ -3,13 +3,16 @@ import type { ComputedRef, Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ModemNetworkSummary from '@/components/modem/ModemNetworkSummary.vue'
+import SimPinDialog from '@/components/modem/SimPinDialog.vue'
 import type { InternetPublicResponse, InternetTrafficResponse } from '@/types/internet'
 import type { Modem } from '@/types/modem'
 import type { SEsResponse } from '@/types/se'
+import type { SimPinStatus } from '@/types/simPin'
 import ModemDetailView from '@/views/ModemDetailView.vue'
 
 const api = vi.hoisted(() => ({
   unlockSim: vi.fn(),
+  simPinStatus: vi.fn<() => Promise<SimPinStatus>>(),
   switchSimSlot: vi.fn(),
   getTraffic: vi.fn<(id: string, signal: AbortSignal) => Promise<InternetTrafficResponse>>(),
   getPublic: vi.fn<(id: string, signal: AbortSignal) => Promise<InternetPublicResponse>>(),
@@ -64,7 +67,7 @@ const toastHarness = vi.hoisted(() => ({
 }))
 
 vi.mock('@/apis/simPin', () => ({
-  useSimPinApi: () => ({ status: vi.fn().mockRejectedValue({ status: 404 }), submit: vi.fn() }),
+  useSimPinApi: () => ({ status: api.simPinStatus, submit: vi.fn() }),
 }))
 
 vi.mock('@/apis/modem', () => ({
@@ -410,6 +413,7 @@ describe('ModemDetailView', () => {
       routeHarness.route.params.id = 'modem-1'
     }
     vi.clearAllMocks()
+    api.simPinStatus.mockReset().mockRejectedValue({ status: 404 })
     api.unlockSim.mockResolvedValue(undefined)
     api.switchSimSlot.mockResolvedValue(undefined)
     api.getTraffic.mockReset().mockResolvedValue({ connected: false, sessionId: '', sample: null })
@@ -753,6 +757,27 @@ describe('ModemDetailView', () => {
     expect(simAppHarness.openRootMenu).toHaveBeenCalledTimes(1)
   })
 
+  it('opens SIM PIN directly from the physical SIM actions when supported', async () => {
+    if (!detailHarness.modem) throw new Error('missing modem detail')
+    detailHarness.modem.value = physicalModem()
+    api.simPinStatus.mockResolvedValue({
+      supported: true,
+      enabled: false,
+      lock: 'none',
+      pinRetries: 3,
+      pukRetries: 10,
+      simToken: 'token',
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const pin = wrapper.findAll('button').find((button) => button.text() === 'simPin.title')
+    if (!pin) throw new Error('missing SIM PIN button')
+    await pin.trigger('click')
+    expect(wrapper.getComponent(SimPinDialog).props('controller').open.value).toBe(true)
+  })
+
   it('shows Reminder and STK actions above the physical SIM details', async () => {
     if (detailHarness.modem) {
       detailHarness.modem.value = physicalModem()
@@ -767,7 +792,7 @@ describe('ModemDetailView', () => {
     const actions = wrapper.findAll('button').map((button) => button.text())
     expect(actions).toContain('modemDetail.reminder.title')
     expect(actions).toContain('modemDetail.simApplication.title')
-    expect(wrapper.find('[aria-label="simPin.simActions"]').exists()).toBe(false)
+    expect(actions).not.toContain('simPin.title')
     expect(wrapper.text()).toContain('Renew the plan')
     expect(wrapper.text()).toContain('modemDetail.reminder.everyDays')
 

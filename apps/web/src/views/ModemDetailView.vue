@@ -6,8 +6,8 @@ import {
   ChevronRight,
   CreditCard,
   Download,
-  EllipsisVertical,
   Info,
+  KeyRound,
   Plus,
 } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
@@ -32,12 +32,6 @@ import ModemLineMsisdnDialog from '@/components/modem/settings/ModemLineMsisdnDi
 import SimAutomationsDialog from '@/components/modem/SimAutomationsDialog.vue'
 import SimApplicationDialog from '@/components/modem/SimApplicationDialog.vue'
 import SimPinDialog from '@/components/modem/SimPinDialog.vue'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import SimPinUnlockDialog from '@/components/modem/SimPinUnlockDialog.vue'
 import SimSlotSwitcher from '@/components/modem/SimSlotSwitcher.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -556,22 +550,20 @@ void fetchCapabilities()
       class="min-w-0 space-y-3 lg:col-span-2"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <DropdownMenu v-if="simPin.available.value">
-          <DropdownMenuTrigger as-child>
-            <Button
-              variant="outline"
-              size="icon"
-              :aria-label="t('simPin.simActions')"
-              ><EllipsisVertical class="size-4"
-            /></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            class="w-56"
-          >
-            <DropdownMenuItem @click="simPin.show">{{ t('simPin.title') }}</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <Button
+          v-if="simPin.available.value"
+          type="button"
+          variant="outline"
+          class="justify-start gap-2"
+          aria-haspopup="dialog"
+          @click="simPin.show"
+        >
+          <KeyRound
+            class="size-4"
+            aria-hidden="true"
+          />
+          {{ t('simPin.title') }}
+        </Button>
         <Button
           v-if="modem.sim.identifier"
           type="button"
