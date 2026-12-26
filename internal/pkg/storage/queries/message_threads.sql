@@ -21,14 +21,14 @@ WITH ranked AS (
         SELECT c.participant_key, m.id, m.timestamp,
             SUM(CASE WHEN m.incoming = 1 AND m.is_read = 0 THEN 1 ELSE 0 END) OVER (PARTITION BY c.participant_key) AS unread,
             MAX(c.marked_unread) OVER (PARTITION BY c.participant_key) AS marked,
-            MAX(CASE WHEN like(sqlc.arg(search_pattern), m.text, '\') THEN 1 ELSE 0 END) OVER (PARTITION BY c.participant_key) AS text_match,
+            MAX(CASE WHEN like(sqlc.arg(search_pattern), m.text, char(92)) THEN 1 ELSE 0 END) OVER (PARTITION BY c.participant_key) AS text_match,
             ROW_NUMBER() OVER (PARTITION BY c.participant_key ORDER BY julianday(m.timestamp) DESC, m.id DESC) AS row_rank
         FROM messages m JOIN conversations c ON c.id = m.conversation_id LEFT JOIN sim_profiles l ON l.profile_id = m.history_profile_id
         WHERE  (CAST(sqlc.arg(profile_id) AS TEXT) = '' OR m.history_profile_id = sqlc.arg(profile_id)) AND (CAST(sqlc.arg(modem_id) AS TEXT) = '' OR l.modem_id = sqlc.arg(modem_id)) AND m.id <= sqlc.arg(snapshot)
     ) SELECT participant_key, id, CAST(unread AS INTEGER) AS unread_count, CAST(marked AS INTEGER) AS marked_unread FROM ranked
       WHERE row_rank = 1 AND (CAST(sqlc.arg(cursor_id) AS TEXT) = '' OR (julianday(timestamp), id) < (julianday(CAST(sqlc.arg(cursor_timestamp) AS TEXT)), CAST(CAST(sqlc.arg(cursor_id) AS TEXT) AS INTEGER)))
-        AND (CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), participant_key, '\')
-          OR EXISTS (SELECT 1 FROM contact_numbers n JOIN contacts contact ON contact.id = n.contact_id WHERE n.number_key = participant_key AND like(sqlc.arg(search_pattern), contact.name, '\'))
+        AND (CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), participant_key, char(92))
+          OR EXISTS (SELECT 1 FROM contact_numbers n JOIN contacts contact ON contact.id = n.contact_id WHERE n.number_key = participant_key AND like(sqlc.arg(search_pattern), contact.name, char(92)))
           OR text_match = 1)
       ORDER BY julianday(timestamp) DESC, id DESC LIMIT sqlc.arg(page_limit);
 

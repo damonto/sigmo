@@ -32,6 +32,9 @@ New static application queries and queries changed for a feature belong in
 `queries/`; sqlc generates their typed Go parameters and row scanning.
 Historical Go migrations retain their own SQL, independent of current queries.
 
+Search queries use `char(92)` for the backslash escape character because sqlc
+1.32 misreads a backslash before a closing quote in SQLite string literals.
+
 ## Adding migrations
 
 The initial migration sequence is:

@@ -11,9 +11,9 @@ Development host                          Mac
 
 ## Requirements
 
-- Linux: Git and Python 3.10 or later. MCP client calls and gateway tests also need FastMCP 4.2.10; `uv` can provide an isolated environment.
+- Linux: Git and Python 3.10 or later. MCP client calls and gateway tests need Python 3.11 or later and FastMCP 4.2.11; `uv` can provide an isolated environment.
 - An SSH endpoint on the development host reachable from the Mac, with local and remote TCP forwarding permitted. Use a stable Tailscale name/address or DNS name. No incoming Mac connection is needed.
-- Mac: full Xcode with external-agent tools enabled, an iOS simulator runtime, XcodeGen 2.44.1 or later, Python 3.10 or later available as `python`, and `uv` on the terminal's PATH. Existing mise installations are supported.
+- Mac: full Xcode with external-agent tools enabled, an iOS simulator runtime, XcodeGen 2.44.1 or later, Python 3.11 or later available as `python`, and `uv` on the terminal's PATH. Existing mise installations are supported.
 - A running macOS user session. Xcode may require approval for the agent and project folder from the Xcode MCP menu-bar control.
 
 ## Start the services
@@ -155,7 +155,7 @@ The default endpoint is `http://127.0.0.1:8765/mcp` on the development host. Ove
 ## Validation and current limits
 
 ```sh
-uv run --with fastmcp==4.2.10 \
+uv run --with fastmcp==4.2.11 \
   python -m unittest discover -s scripts/ios -p 'test_*.py' -v
 ```
 

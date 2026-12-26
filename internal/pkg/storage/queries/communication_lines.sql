@@ -46,8 +46,8 @@ SELECT c.*, CAST(COALESCE((SELECT p.label FROM sim_profiles p WHERE p.profile_id
 FROM calls c WHERE
     (CAST(sqlc.arg(profile_id) AS TEXT) = '' OR c.history_profile_id = sqlc.arg(profile_id))
     AND (CAST(sqlc.arg(modem_id) AS TEXT) = '' OR c.history_profile_id IN (SELECT p.profile_id FROM sim_profiles p WHERE p.modem_id = sqlc.arg(modem_id)))
-    AND (CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), c.number, '\')
-        OR c.number IN (SELECT n.number_key FROM contact_numbers n JOIN contacts contact ON contact.id = n.contact_id WHERE like(sqlc.arg(search_pattern), contact.name, '\')))
+    AND (CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), c.number, char(92))
+        OR c.number IN (SELECT n.number_key FROM contact_numbers n JOIN contacts contact ON contact.id = n.contact_id WHERE like(sqlc.arg(search_pattern), contact.name, char(92))))
     AND (CAST(sqlc.arg(missed) AS INTEGER) = 0 OR (c.direction = 'incoming' AND c.state IN ('ended', 'failed') AND c.answered_at = '0001-01-01T00:00:00Z'))
     AND rowid <= CAST(sqlc.arg(snapshot) AS INTEGER)
     AND (CAST(sqlc.arg(cursor_id) AS TEXT) = '' OR (julianday(c.started_at), c.id) < (julianday(CAST(sqlc.arg(cursor_timestamp) AS TEXT)), sqlc.arg(cursor_id)))

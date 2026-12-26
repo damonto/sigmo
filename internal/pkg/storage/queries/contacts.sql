@@ -14,9 +14,9 @@ VALUES (?, ?, ?, ?, ?, ?);
 -- name: ListContacts :many
 SELECT id, name, notes, CAST(avatar IS NOT NULL AS INTEGER) AS has_avatar, avatar_color, updated_at
 FROM contacts c
-WHERE CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), c.name, '\')
+WHERE CAST(sqlc.arg(search) AS TEXT) = '' OR like(sqlc.arg(search_pattern), c.name, char(92))
     OR EXISTS (SELECT 1 FROM contact_numbers n WHERE n.contact_id = c.id
-        AND (like(sqlc.arg(search_pattern), n.number, '\') OR like(sqlc.arg(search_pattern), n.number_key, '\')))
+        AND (like(sqlc.arg(search_pattern), n.number, char(92)) OR like(sqlc.arg(search_pattern), n.number_key, char(92))))
 ORDER BY name COLLATE NOCASE, id;
 
 -- name: ReadContact :one

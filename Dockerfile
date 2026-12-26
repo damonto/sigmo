@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.5
 ARG BUN_VERSION=1
-ARG ALPINE_VERSION=3.20
+ARG ALPINE_VERSION=3.25
 
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-alpine AS frontend
 

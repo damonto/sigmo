@@ -53,6 +53,52 @@ func TestContactLifecycle(t *testing.T) {
 	}
 }
 
+func TestSearchTreatsWildcardCharactersLiterally(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	literal := `literal %_\`
+	contact, err := s.SaveContact(ctx, Contact{Name: literal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveContact(ctx, Contact{Name: "ordinary"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []Call{
+		{ID: "literal", Number: literal},
+		{ID: "ordinary", Number: "ordinary"},
+	} {
+		call.ProfileID, call.ModemID = "a", "modem-a"
+		call.Route = "volte"
+		call.Direction, call.State = "outgoing", "ended"
+		if err := s.SaveCall(ctx, call); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertThreadMessage(t, s, "a", "10086", literal)
+	insertThreadMessage(t, s, "a", "10010", "ordinary")
+	for _, search := range []string{"%", "_", `\`} {
+		t.Run(search, func(t *testing.T) {
+			contacts, err := s.Contacts(ctx, search)
+			if err != nil || len(contacts) != 1 || contacts[0].ID != contact.ID {
+				t.Fatalf("Contacts() = %+v, %v", contacts, err)
+			}
+			calls, err := s.ListCalls(ctx, "a", "modem-a", 10, search)
+			if err != nil || len(calls) != 1 || calls[0].ID != "literal" {
+				t.Fatalf("ListCalls() = %+v, %v", calls, err)
+			}
+			history, _, err := s.CallHistory(ctx, HistoryFilter{Query: search})
+			if err != nil || len(history) != 1 || history[0].ID != "literal" {
+				t.Fatalf("CallHistory() = %+v, %v", history, err)
+			}
+			threads, err := s.MessageThreads(ctx, HistoryFilter{Query: search})
+			if err != nil || len(threads.Items) != 1 || threads.Items[0].Participant != "10086" {
+				t.Fatalf("MessageThreads() = %+v, %v", threads, err)
+			}
+		})
+	}
+}
+
 func TestProfileReconciliationDoesNotOverwriteNewerDeletion(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()

@@ -201,7 +201,7 @@ services, including official carrier configuration delivery, run in the
 
 If you wish to contribute or modify the source:
 
-1.  **Prerequisites**: Go 1.27.3, Bun (for Vue).
+1.  **Prerequisites**: Go 1.27.5, Bun (for Vue).
 2.  **Build Frontend**:
     ```bash
     (cd apps/web && bun install && bun run build)

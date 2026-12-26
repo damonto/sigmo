@@ -60,7 +60,7 @@ SELECT c.*, CAST(COALESCE((SELECT p.label FROM sim_profiles p WHERE p.profile_id
 FROM calls c WHERE c.profile_id = ? AND c.modem_id = ?
     AND (json_array_length(CAST(sqlc.arg(search_patterns) AS TEXT)) = 0
         OR EXISTS (SELECT 1 FROM json_each(CAST(sqlc.arg(search_patterns) AS TEXT))
-            WHERE c.number LIKE value ESCAPE '\'))
+            WHERE c.number LIKE value ESCAPE char(92)))
 ORDER BY updated_at DESC LIMIT sqlc.arg(page_limit);
 
 -- name: ClaimCall :execrows

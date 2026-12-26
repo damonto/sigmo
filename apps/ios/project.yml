@@ -31,7 +31,7 @@ packages:
     from: 150.7871.10
   PhoneNumberKit:
     url: https://github.com/PhoneNumberKit/PhoneNumberKit
-    from: 5.1.0
+    from: 5.1.1
 targets:
   Sigmo:
     type: application

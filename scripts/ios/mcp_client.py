@@ -1,6 +1,6 @@
 # /// script
-# requires-python = ">=3.10"
-# dependencies = ["fastmcp==4.2.10"]
+# requires-python = ">=3.11"
+# dependencies = ["fastmcp==4.2.11"]
 # ///
 """Inspect and call Xcode MCP through the development host's local SSH forward."""
 
