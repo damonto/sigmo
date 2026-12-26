@@ -16,7 +16,7 @@
     "dry-run": "cf deploy --dry-run"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^2.2.0",
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@cloudflare/vitest-plugin": "^1.13.0",
     "@types/node": "^26.6.12",
     "cf": "^1.2.0",
