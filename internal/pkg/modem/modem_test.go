@@ -431,6 +431,32 @@ func TestApplySIMInfoPreservesSlotHardwareDuringProfileTransition(t *testing.T) 
 	}
 }
 
+func TestSIMObservationUsesSlotATR(t *testing.T) {
+	m := new(Modem)
+	atr := []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC}
+	slots := []wwanmodem.SIMSlot{{Index: 1, Active: true, State: wwanmodem.SIMStateReady, ICCID: "profile-a", ATR: atr}}
+	m.applySIMObservation(wwanmodem.SIMInfo{Slot: 1, State: wwanmodem.SIMStateReady}, slots)
+	atr[0] = 0
+	if got := m.Snapshot().SIMKind(); got != SIMKindEUICC {
+		t.Fatalf("SIM kind = %q, want eUICC from slot ATR", got)
+	}
+	m.applySIMInfo(wwanmodem.SIMInfo{Slot: 1, State: wwanmodem.SIMStateAbsent})
+	m.applySIMInfo(wwanmodem.SIMInfo{Slot: 1, State: wwanmodem.SIMStateReady, ICCID: "profile-b"})
+	if got := m.Snapshot().SIMKind(); got != SIMKindUnknown {
+		t.Fatalf("replacement inherited removed card ATR, kind = %q", got)
+	}
+}
+
+func TestSIMObservationRejectsConflictingSlotEID(t *testing.T) {
+	m := new(Modem)
+	slots := []wwanmodem.SIMSlot{{Index: 1, Active: true, State: wwanmodem.SIMStateReady, ICCID: "physical", EID: "old", ATR: westkKnownATR}}
+	m.applySIMObservation(wwanmodem.SIMInfo{Slot: 1, State: wwanmodem.SIMStateReady, EID: "new"}, slots)
+	sim := m.Snapshot().SIM
+	if sim.Identifier != "" || sim.EID != "new" || len(sim.ATR) != 0 {
+		t.Fatalf("logical SIM inherited physical card data: %+v", sim)
+	}
+}
+
 func TestApplySIMSlotsFiltersUnavailableSlots(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -557,6 +583,24 @@ func TestApplySIMSlotsDoesNotMoveIdentityBetweenSlots(t *testing.T) {
 	}
 	if snapshot.Slots[1].Identifier != "8901000000000000002" {
 		t.Fatalf("slot two identifier = %q", snapshot.Slots[1].Identifier)
+	}
+}
+
+func TestLogicalSIMUsesFreshSlotIdentity(t *testing.T) {
+	m := new(Modem)
+	info := wwanmodem.SIMInfo{Slot: 1, State: wwanmodem.SIMStateReady, ICCID: "remote"}
+	m.applySIMInfo(info)
+	identity := m.SIMIdentity()
+	info.ICCID = ""
+	slots := []wwanmodem.SIMSlot{{Index: 1, Active: true, State: wwanmodem.SIMStateReady, ICCID: "remote"}}
+	m.applySIMObservation(info, slots)
+	if got := m.SIMIdentity(); got != identity {
+		t.Fatalf("unchanged remote SIM identity = %+v, want %+v", got, identity)
+	}
+	slots[0].ICCID = ""
+	m.applySIMObservation(info, slots)
+	if got := m.SIMIdentity(); got == identity || got.ICCID != "" {
+		t.Fatalf("missing fresh identity = %+v", got)
 	}
 }
 

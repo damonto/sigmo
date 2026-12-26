@@ -54,6 +54,13 @@ func (m *Modem) applySIMInfo(info wwanmodem.SIMInfo) {
 	}
 	m.runtimeMu.Lock()
 	previousIdentity := m.simIdentityLocked()
+	m.applySIMInfoLocked(info)
+	m.invalidateSIMIdentityLocked(previousIdentity)
+	m.runtimeMu.Unlock()
+	m.notifyNumberChanged()
+}
+
+func (m *Modem) applySIMInfoLocked(info wwanmodem.SIMInfo) {
 	// The process-owned QMI control client is created for slot 1, so some
 	// firmware reports that configured slot in SIMInfo even when another
 	// physical slot is active. SIMSlots is authoritative once discovered.
@@ -67,7 +74,10 @@ func (m *Modem) applySIMInfo(info wwanmodem.SIMInfo) {
 			sim.Active = false
 		}
 	}
-	m.SIM = mergeSIMMetadata(previous, simFromInfo(m, info))
+	m.SIM = simFromInfo(m, info)
+	if info.State != wwanmodem.SIMStateAbsent {
+		m.SIM = mergeSIMMetadata(previous, m.SIM)
+	}
 	if m.PrimarySIMSlot != 0 {
 		if m.slotSIMs == nil {
 			m.slotSIMs = make(map[uint32]*SIM)
@@ -80,13 +90,10 @@ func (m *Modem) applySIMInfo(info wwanmodem.SIMInfo) {
 		m.Number = ""
 	}
 	m.Status.SIM = info.State
-	m.invalidateSIMIdentityLocked(previousIdentity)
 	if m.PrimarySIMSlot != 0 && !slices.Contains(m.SIMSlots, m.PrimarySIMSlot) {
 		m.SIMSlots = append(m.SIMSlots, m.PrimarySIMSlot)
 		slices.Sort(m.SIMSlots)
 	}
-	m.runtimeMu.Unlock()
-	m.notifyNumberChanged()
 }
 
 func activeSIMSlot(slots map[uint32]*SIM) uint32 {
@@ -104,7 +111,7 @@ func activeSIMSlot(slots map[uint32]*SIM) uint32 {
 }
 
 func mergeSIMMetadata(previous, current *SIM) *SIM {
-	if previous == nil || current == nil {
+	if previous == nil || current == nil || conflictingEIDs(previous.EID, current.EID) {
 		return current
 	}
 	if previous.Slot == current.Slot && atrSupportsEUICC(previous.ATR) &&
@@ -112,7 +119,9 @@ func mergeSIMMetadata(previous, current *SIM) *SIM {
 		// ICCID disappears briefly while one eUICC profile replaces another.
 		// ATR and EID describe the card hardware, so keep them through that
 		// transition and the first identity-only update for the new profile.
-		current.ATR = slices.Clone(previous.ATR)
+		if !atrSupportsEUICC(current.ATR) {
+			current.ATR = slices.Clone(previous.ATR)
+		}
 		if current.EID == "" {
 			current.EID = previous.EID
 		}
@@ -142,6 +151,10 @@ func mergeSIMMetadata(previous, current *SIM) *SIM {
 		current.SPN = previous.SPN
 	}
 	return current
+}
+
+func conflictingEIDs(a, b string) bool {
+	return a != "" && b != "" && a != b
 }
 
 func sameSIMIdentity(a, b *SIM) bool {
@@ -202,7 +215,49 @@ func (m *Modem) applySIMSlots(slots []wwanmodem.SIMSlot) {
 	m.runtimeMu.Lock()
 	defer m.runtimeMu.Unlock()
 	previousIdentity := m.simIdentityLocked()
+	m.applySIMSlotsLocked(slots)
+	m.invalidateSIMIdentityLocked(previousIdentity)
+}
 
+// Only a unique active slot can supplement a logical card observation.
+func reconcileSIMSlots(info *wwanmodem.SIMInfo, slots []wwanmodem.SIMSlot) []wwanmodem.SIMSlot {
+	if info.State != wwanmodem.SIMStateReady {
+		return slots
+	}
+	active := -1
+	for i, slot := range slots {
+		if slot.Active && slot.Index != 0 {
+			if active >= 0 {
+				return slots
+			}
+			active = i
+		}
+	}
+	if active < 0 || slots[active].State != wwanmodem.SIMStateReady {
+		return slots
+	}
+	slot := slots[active]
+	// With Remote UIM, the physical and logical reports can describe different cards.
+	differentProfile := info.ICCID != "" && slot.ICCID != "" && info.ICCID != slot.ICCID
+	differentATR := len(info.ATR) != 0 && len(slot.ATR) != 0 && !slices.Equal(info.ATR, slot.ATR)
+	if differentProfile || differentATR || conflictingEIDs(info.EID, slot.EID) {
+		slots = slices.Clone(slots)
+		slots[active].ICCID, slots[active].EID, slots[active].ATR = info.ICCID, info.EID, info.ATR
+		return slots
+	}
+	if info.ICCID == "" {
+		info.ICCID = slot.ICCID
+	}
+	if info.EID == "" {
+		info.EID = slot.EID
+	}
+	if len(info.ATR) == 0 {
+		info.ATR = slot.ATR
+	}
+	return slots
+}
+
+func (m *Modem) applySIMSlotsLocked(slots []wwanmodem.SIMSlot) {
 	previousIdentifier := ""
 	if m.SIM != nil {
 		previousIdentifier = strings.TrimSpace(m.SIM.Identifier)
@@ -228,6 +283,8 @@ func (m *Modem) applySIMSlots(slots []wwanmodem.SIMSlot) {
 			active = index
 			if slot.State == wwanmodem.SIMStateAbsent {
 				m.Status.SIM = wwanmodem.SIMStateAbsent
+				known[index] = &SIM{modem: m, Slot: index, Active: true}
+				continue
 			}
 		}
 
@@ -235,7 +292,8 @@ func (m *Modem) applySIMSlots(slots []wwanmodem.SIMSlot) {
 			(m.SIM.Slot == index || (m.SIM.Slot == 0 && m.PrimarySIMSlot == index) || (identifier != "" && m.SIM.Identifier == identifier)) {
 			cached = m.SIM
 		}
-		if cached == nil || (identifier != "" && cached.Identifier != "" && cached.Identifier != identifier) {
+		eid := strings.TrimSpace(slot.EID)
+		if cached == nil || conflictingEIDs(cached.EID, eid) || (identifier != "" && cached.Identifier != "" && cached.Identifier != identifier) {
 			cached = &SIM{modem: m, Slot: index}
 		} else {
 			cached = cloneSIM(m, cached)
@@ -245,7 +303,10 @@ func (m *Modem) applySIMSlots(slots []wwanmodem.SIMSlot) {
 		if identifier != "" {
 			cached.Identifier = identifier
 		}
-		if eid := strings.TrimSpace(slot.EID); eid != "" {
+		if len(slot.ATR) != 0 {
+			cached.ATR = slices.Clone(slot.ATR)
+		}
+		if eid != "" {
 			cached.EID = eid
 		}
 		known[index] = cached
@@ -265,7 +326,6 @@ func (m *Modem) applySIMSlots(slots []wwanmodem.SIMSlot) {
 		known[m.PrimarySIMSlot] = cloneSIM(m, m.SIM)
 	}
 	m.slotSIMs = known
-	m.invalidateSIMIdentityLocked(previousIdentity)
 }
 
 type runtimeCallbacks struct {
@@ -304,7 +364,7 @@ func (m *Modem) watchStatus(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if m.reportTerminalRuntimeError(err) {
+		if m.reportWatcherFailure(ctx, err) {
 			return
 		}
 		slog.Warn("modem status watcher stopped", "imei", m.EquipmentIdentifier, "generation", m.Generation(), "error", err)
@@ -326,7 +386,7 @@ func (m *Modem) watchSIM(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if m.reportTerminalRuntimeError(err) {
+		if m.reportWatcherFailure(ctx, err) {
 			return
 		}
 		slog.Warn("modem SIM watcher stopped", "imei", m.EquipmentIdentifier, "generation", m.Generation(), "error", err)
@@ -337,14 +397,26 @@ func (m *Modem) watchSIM(ctx context.Context) {
 }
 
 func (m *Modem) applySIMRuntimeUpdate(ctx context.Context, info wwanmodem.SIMInfo) {
-	previous := currentSIMIdentity(m)
 	slots, err := m.core.SIMSlots(ctx)
 	if err != nil {
 		slog.Debug("refresh physical SIM slots", "imei", m.EquipmentIdentifier, "error", err)
-	} else {
-		m.applySIMSlots(slots)
+		slots = nil
 	}
-	m.applySIMInfo(info)
+	m.applySIMObservation(info, slots)
+}
+
+// Publish slot topology and logical card status as a single observation. Firmware
+// can return an ICCID in slot status while the optional EF_ICCID read times out.
+func (m *Modem) applySIMObservation(info wwanmodem.SIMInfo, slots []wwanmodem.SIMSlot) {
+	m.runtimeMu.Lock()
+	previous := m.simIdentityLocked()
+	if slots != nil {
+		m.applySIMSlotsLocked(reconcileSIMSlots(&info, slots))
+	}
+	m.applySIMInfoLocked(info)
+	m.invalidateSIMIdentityLocked(previous)
+	m.runtimeMu.Unlock()
+	m.notifyNumberChanged()
 	m.notifySIMChanged(previous)
 }
 
