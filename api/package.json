@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@resvg/resvg-wasm": "2.6.2",
-    "hono": "^5.0.3",
+    "hono": "^5.0.5",
     "jose": "6.3.1"
   }
 }
