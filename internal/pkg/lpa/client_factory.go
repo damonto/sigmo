@@ -64,17 +64,17 @@ func newWithChannelFactoryLocked(ctx context.Context, cfg ChannelConfig, factory
 		Logger: logger,
 		MSS:    currentSettings.FindModem(cfg.ConfigID).MSS,
 	}
-	aids := supportedAIDs
-	if len(cfg.AID) > 0 {
-		aids = [][]byte{cfg.AID}
-	}
-	if err := instance.tryCreateClient(ctx, opts, factory, aids); err != nil {
+	if err := instance.tryCreateClient(ctx, opts, factory, cfg); err != nil {
 		return nil, err
 	}
 	return instance, nil
 }
 
-func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory ChannelFactory, aids [][]byte) error {
+func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory ChannelFactory, cfg ChannelConfig) error {
+	aids := supportedAIDs
+	if len(cfg.AID) > 0 {
+		aids = [][]byte{cfg.AID}
+	}
 	var errs error
 	allUnsupported := true
 	for _, aid := range aids {
@@ -103,10 +103,17 @@ func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory
 		// validates options before taking ownership. The wrapper makes this
 		// fallback safe in both cases.
 		closeErr := ownedChannel.Disconnect()
-		allUnsupported = allUnsupported && closeErr == nil && errors.Is(err, errAIDNotSupported)
+		rejected := closeErr == nil && errors.Is(err, errAIDNotSupported)
+		allUnsupported = allUnsupported && rejected
 		err = errors.Join(err, closeErr)
 		l.logger.Warn("failed to create LPA client", "AID", fmt.Sprintf("%X", opts.AID), "error", err)
 		errs = errors.Join(errs, fmt.Errorf("open AID %X: %w", opts.AID, err))
+		if cfg.requireAIDRejection && !rejected {
+			return errs
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return errs
+		}
 	}
 	result := errors.Join(ErrNoSupportedAID, errs)
 	if allUnsupported && errs != nil {

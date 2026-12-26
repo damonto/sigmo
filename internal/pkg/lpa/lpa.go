@@ -68,10 +68,11 @@ func newModemClient(ctx context.Context, cfg modemClientConfig) (*Client, error)
 // reservation and the corresponding LPA lock.
 func newClientForSlot(ctx context.Context, cfg modemClientConfig) (*Client, error) {
 	return newWithChannelFactoryLocked(ctx, ChannelConfig{
-		ConfigID: cfg.modem.EquipmentIdentifier,
-		AID:      cfg.aid,
-		Settings: cfg.settings,
-		Logger:   cfg.modem.Logger(),
+		requireAIDRejection: cfg.modem.PrimaryPortType() == wwanmodem.PortQMI,
+		ConfigID:            cfg.modem.EquipmentIdentifier,
+		AID:                 cfg.aid,
+		Settings:            cfg.settings,
+		Logger:              cfg.modem.Logger(),
 	}, func(ctx context.Context) (driver.SmartCardChannel, error) {
 		return cfg.modem.OpenAPDUChannel(ctx, cfg.slot)
 	})

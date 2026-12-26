@@ -5,11 +5,14 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/damonto/wwan-go/qcom"
 )
 
 type fakeQMILPAReader struct {
 	activated       int
 	openedAID       []byte
+	openErr         error
 	openedChannel   uint8
 	transmitChannel uint8
 	command         []byte
@@ -26,7 +29,7 @@ func (f *fakeQMILPAReader) ActivateSlot(context.Context) error {
 
 func (f *fakeQMILPAReader) OpenLogicalChannel(_ context.Context, aid []byte) (uint8, error) {
 	f.openedAID = slices.Clone(aid)
-	return f.openedChannel, nil
+	return f.openedChannel, f.openErr
 }
 
 func (f *fakeQMILPAReader) SendAPDU(ctx context.Context, channel uint8, command []byte) ([]byte, error) {
@@ -38,6 +41,30 @@ func (f *fakeQMILPAReader) SendAPDU(ctx context.Context, channel uint8, command 
 		}
 	}
 	return []byte{0x90, 0x00}, nil
+}
+
+func TestQMILPAChannelClassifiesSelectFailure(t *testing.T) {
+	aid := []byte{0xA0}
+	for _, tt := range []struct {
+		name     string
+		aid      []byte
+		err      error
+		rejected bool
+	}{
+		{"SELECT failed", aid, qcom.QMIErrorSIMFileNotFound, true},
+		{"no AID selected", nil, qcom.QMIErrorSIMFileNotFound, false},
+		{"command unsupported", aid, qcom.QMIErrorNotSupported, false},
+		{"channel exhausted", aid, qcom.QMIErrorInsufficientResources, false},
+		{"internal failure", aid, qcom.QMIErrorInternal, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &qmiLPAChannel{reader: &fakeQMILPAReader{openErr: tt.err}}
+			_, err := channel.OpenLogicalChannelContext(t.Context(), tt.aid)
+			if !errors.Is(err, tt.err) || errors.Is(err, ErrAIDNotSupported) != tt.rejected {
+				t.Fatalf("OpenLogicalChannelContext() error = %v, want cause %v, AID rejection %t", err, tt.err, tt.rejected)
+			}
+		})
+	}
 }
 
 func TestQMILPAChannelUsesContext(t *testing.T) {

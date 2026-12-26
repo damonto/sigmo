@@ -19,6 +19,9 @@ type ChannelConfig struct {
 	AID      []byte
 	Settings *settings.Settings
 	Logger   *slog.Logger
+
+	// Drivers with typed SELECT failures can stop probing on unrelated errors.
+	requireAIDRejection bool
 }
 
 // ChannelFactory creates a fresh smart-card channel for one LPA initialization

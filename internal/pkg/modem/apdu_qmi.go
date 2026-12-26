@@ -70,7 +70,8 @@ func (c *qmiLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byt
 	defer cancel()
 	channel, err := c.reader.OpenLogicalChannel(ctx, aid)
 	if err != nil {
-		if errors.Is(err, qcom.QMIErrorNotSupported) {
+		// Qualcomm maps MMGSDI_SELECT_AID_FAILED to SIM_FILE_NOT_FOUND.
+		if len(aid) != 0 && errors.Is(err, qcom.QMIErrorSIMFileNotFound) {
 			return 0, errors.Join(ErrAIDNotSupported, err)
 		}
 		return 0, err

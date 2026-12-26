@@ -9,6 +9,8 @@ import (
 
 	sgp22 "github.com/damonto/euicc-go/v2"
 	"github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
+	"github.com/damonto/wwan-go/qcom"
 )
 
 // cardReadCache is accessed under the pool entry's lease.
@@ -43,20 +45,21 @@ type ProfileInventory struct {
 
 // ProfileInventories returns the installed profiles for the active SIM's secure elements.
 func (p *Pool) ProfileInventories(ctx context.Context, m *modem.Modem) ([]ProfileInventory, error) {
-	return readCards(ctx, p, m, func(se SE, client *clientView, cache *cardReadCache) (ProfileInventory, error) {
-		eid, err := cache.readEID(client)
+	return readCards(ctx, p, m, func(se SE, cache *cardReadCache) (ProfileInventory, bool) {
+		if cache.eid == nil || cache.profiles == nil {
+			return ProfileInventory{}, false
+		}
+		return ProfileInventory{SE: se, EID: *cache.eid, Profiles: cloneProfiles(cache.profiles)}, true
+	}, func(client *clientView, cache *cardReadCache) error {
+		if _, err := cache.readEID(client); err != nil {
+			return err
+		}
+		profiles, err := client.ListProfile(nil, nil)
 		if err != nil {
-			return ProfileInventory{}, err
+			return fmt.Errorf("read profiles: %w", err)
 		}
-		// ListProfile returns a non-nil slice even when the card has no profiles.
-		if cache.profiles == nil {
-			profiles, err := client.ListProfile(nil, nil)
-			if err != nil {
-				return ProfileInventory{}, fmt.Errorf("read profiles: %w", err)
-			}
-			cache.profiles = profiles
-		}
-		return ProfileInventory{SE: se, EID: eid, Profiles: cloneProfiles(cache.profiles)}, nil
+		cache.profiles = profiles
+		return nil
 	})
 }
 
@@ -68,21 +71,24 @@ type SecureElementInfo struct {
 
 // EUICCInfo returns the card information for the active SIM's secure elements.
 func (p *Pool) EUICCInfo(ctx context.Context, m *modem.Modem) ([]SecureElementInfo, error) {
-	return readCards(ctx, p, m, func(se SE, client *clientView, cache *cardReadCache) (SecureElementInfo, error) {
+	return readCards(ctx, p, m, func(se SE, cache *cardReadCache) (SecureElementInfo, bool) {
 		if cache.info == nil {
-			eid, err := cache.readEID(client)
-			if err != nil {
-				return SecureElementInfo{}, err
-			}
-			info, err := client.readInfo(eid)
-			if err != nil {
-				return SecureElementInfo{}, err
-			}
-			cache.info = info
+			return SecureElementInfo{}, false
 		}
 		info := *cache.info
 		info.Certificates = slices.Clone(info.Certificates)
-		return SecureElementInfo{SE: se, Info: info}, nil
+		return SecureElementInfo{SE: se, Info: info}, true
+	}, func(client *clientView, cache *cardReadCache) error {
+		eid, err := cache.readEID(client)
+		if err != nil {
+			return err
+		}
+		info, err := client.readInfo(eid)
+		if err != nil {
+			return err
+		}
+		cache.info = info
+		return nil
 	})
 }
 
@@ -99,7 +105,7 @@ func (c *cardReadCache) readEID(client *clientView) (string, error) {
 	return eid, nil
 }
 
-func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, read func(SE, *clientView, *cardReadCache) (T, error)) ([]T, error) {
+func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(SE, *cardReadCache) (T, bool), load func(*clientView, *cardReadCache) error) ([]T, error) {
 	if p == nil {
 		return nil, errPoolRequired
 	}
@@ -123,7 +129,7 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, read func(SE
 		if entry == nil {
 			return nil, fmt.Errorf("read secure element %s: %w", target.se.ID, ErrSENotFound)
 		}
-		item, err := readCard(ctx, entry, identity, target.se, read)
+		item, err := readCard(ctx, entry, identity, target.se, cached, load)
 		if err != nil {
 			return nil, fmt.Errorf("read secure element %s: %w", target.se.ID, err)
 		}
@@ -138,13 +144,32 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, read func(SE
 	return results, nil
 }
 
-func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMIdentity, se SE, read func(SE, *clientView, *cardReadCache) (T, error)) (result T, err error) {
+func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMIdentity, se SE, cached func(SE, *cardReadCache) (T, bool), load func(*clientView, *cardReadCache) error) (result T, err error) {
+	// The entry gate protects both cached data and profile mutations. A verified
+	// cache hit needs no modem I/O and can proceed during unrelated SIM work.
+	select {
+	case <-ctx.Done():
+		return result, ctx.Err()
+	case <-entry.done:
+		return result, entry.err
+	case <-entry.gate:
+	}
+	if entry.cache.identity == identity && entry.modem.MatchesSIMActivation(identity) {
+		item, ok := cached(se, &entry.cache)
+		entry.gate <- struct{}{}
+		if ok {
+			return item, entry.checkCardIdentity(ctx, identity)
+		}
+	} else {
+		entry.gate <- struct{}{}
+	}
 	client, err := lease(ctx, entry)
 	if err != nil {
 		return result, fmt.Errorf("acquire LPA client: %w", err)
 	}
+	release := client.Close
 	defer func() {
-		if closeErr := client.Close(); closeErr != nil {
+		if closeErr := release(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("release LPA client: %w", closeErr))
 		}
 	}()
@@ -156,7 +181,19 @@ func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMId
 	if cache.identity != identity {
 		cache = cardReadCache{identity: identity}
 	}
-	item, err := read(se, client.clientView, &cache)
+	item, ok := cached(se, &cache)
+	if !ok {
+		err = load(client.clientView, &cache)
+		if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+			errors.Is(err, qcom.ErrClientIDRevoked) || errors.Is(err, qcom.QMIErrorInvalidClientID) || wwan.IsTerminalError(err)) {
+			// An interrupted APDU may have left a pending response on this channel.
+			release = client.Invalidate
+			return result, err
+		}
+		if err == nil {
+			item, _ = cached(se, &cache)
+		}
+	}
 	if checkErr := entry.checkCardIdentity(ctx, identity); checkErr != nil {
 		return result, errors.Join(err, checkErr)
 	}

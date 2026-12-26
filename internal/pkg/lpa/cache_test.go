@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
 	euicchttp "github.com/damonto/euicc-go/http"
@@ -18,6 +20,7 @@ import (
 	sgp22 "github.com/damonto/euicc-go/v2"
 
 	"github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/wwan-go/qcom"
 )
 
 func TestPoolCachesCardReads(t *testing.T) {
@@ -63,6 +66,30 @@ func TestPoolCachesCardReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCardReads(t, card, cardReads{eid: 1, profiles: 2, info: 1})
+}
+
+func TestCachedInventoryDuringSlotReservation(t *testing.T) {
+	device := &modem.Modem{PrimarySIMSlot: 1, SIM: &modem.SIM{Identifier: "profile-a"}}
+	pool := newInventoryPool()
+	card := &inventoryCard{eid: 0x89, nickname: "original"}
+	pool.addInventoryCard(device, 1, SEIDDefault, card)
+	readInventory(t, pool, device)
+	release, err := device.ReserveSIMSlot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if got, err := pool.ProfileInventories(ctx, device); err != nil || len(got) != 1 || got[0].EID != strings.Repeat("89", 16) {
+		t.Fatalf("cached inventory with slot reserved = %v, %v", got, err)
+	}
+	device.InvalidateSIMActivation()
+	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if got, err := pool.ProfileInventories(ctx, device); got != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("inventory after activation change = %v, %v", got, err)
+	}
 }
 
 func TestProfileWritesInvalidateCardCache(t *testing.T) {
@@ -152,6 +179,33 @@ func TestRemoveNotificationInvalidatesOnlyEUICCInfo(t *testing.T) {
 		t.Fatalf("free space after notification removal = %d, want 11", info.FreeSpace)
 	}
 	assertCardReads(t, card, cardReads{eid: 1, profiles: 1, info: 2})
+}
+
+func TestCardReadRetiresInterruptedChannel(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, io.EOF, qcom.ErrClientIDRevoked, qcom.QMIErrorInvalidClientID} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			device := &modem.Modem{PrimarySIMSlot: 1}
+			pool := newInventoryPool()
+			pool.addInventoryCard(device, 1, SEIDDefault, &inventoryCard{readErr: cause})
+			key := poolKey{modem: device, slot: 1, seID: SEIDDefault}
+			entry := pool.entry(key)
+			closed := 0
+			entry.client.shutdown = func() error { closed++; return nil }
+			if _, err := pool.ProfileInventories(t.Context(), device); !errors.Is(err, cause) {
+				t.Fatalf("ProfileInventories() error = %v, want %v", err, cause)
+			}
+			if pool.entry(key) != nil || closed != 1 {
+				t.Fatalf("interrupted channel retained = %t, closed = %d", pool.entry(key) != nil, closed)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			release, err := device.ReserveSIMSlot(ctx)
+			if err != nil {
+				t.Fatalf("reserve slot after read: %v", err)
+			}
+			release()
+		})
+	}
 }
 
 func TestCardCacheRetriesFailedAndInterruptedReads(t *testing.T) {

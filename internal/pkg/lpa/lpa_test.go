@@ -142,6 +142,52 @@ func TestContextSmartCardChannelStopsNewOperationsAfterCancellation(t *testing.T
 	}
 }
 
+func TestAIDProbeStopsOnChannelTimeout(t *testing.T) {
+	attempts := 0
+	_, err := NewWithChannelFactory(t.Context(), ChannelConfig{}, func(context.Context) (driver.SmartCardChannel, error) {
+		attempts++
+		return &fakeSmartCardChannel{openLogicalChannelErr: context.DeadlineExceeded}, nil
+	})
+	if attempts != 1 || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoSupportedAID) {
+		t.Fatalf("timed-out channel open: attempts = %d, error = %v", attempts, err)
+	}
+}
+
+func TestQMIProbeOnlyRetriesAIDRejection(t *testing.T) {
+	hardwareErr := errors.New("channel unavailable")
+	for _, tt := range []struct {
+		name       string
+		openErrors []error
+		closeErr   error
+		wantErr    error
+	}{
+		{"first transport failure", []error{hardwareErr}, nil, hardwareErr},
+		{"rejection then failure", []error{errAIDNotSupported, hardwareErr}, nil, hardwareErr},
+		{"cleanup failure", []error{errAIDNotSupported}, errFakeDisconnect, errFakeDisconnect},
+		{"fallback succeeds", []error{errAIDNotSupported, nil}, nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			attempts := 0
+			client, err := NewWithChannelFactory(t.Context(), ChannelConfig{requireAIDRejection: true}, func(context.Context) (driver.SmartCardChannel, error) {
+				if attempts == len(tt.openErrors) {
+					t.Fatal("unexpected further AID probe")
+				}
+				openErr := tt.openErrors[attempts]
+				attempts++
+				return &fakeSmartCardChannel{logicalChannel: 1, openLogicalChannelErr: openErr, disconnectErr: tt.closeErr}, nil
+			})
+			if !errors.Is(err, tt.wantErr) || errors.Is(err, ErrNoSupportedAID) || attempts != len(tt.openErrors) {
+				t.Fatalf("attempts = %d, error = %v", attempts, err)
+			}
+			if client != nil {
+				if err := client.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestNoSupportedAIDCacheability(t *testing.T) {
 	tests := []struct {
 		name          string
