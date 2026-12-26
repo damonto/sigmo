@@ -12,6 +12,7 @@ func (r *Registry) discoverPresent(ctx context.Context) ([]wwanmodem.Device, map
 	if err != nil {
 		return nil, nil, fmt.Errorf("discover modems: %w", err)
 	}
+	r.proxy.RemoveAbsent(devices)
 	present := make(map[string]wwanmodem.Device, len(devices))
 	for _, device := range devices {
 		key := physicalDeviceKey(device)

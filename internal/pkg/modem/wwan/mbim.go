@@ -327,5 +327,5 @@ func mbimIMSContextAvailable(ctx context.Context, client mbimNetwork) (bool, err
 }
 
 func openMBIMClient(ctx context.Context, device string, slot uint8) (*uiccmbim.Client, error) {
-	return uiccmbim.Open(ctx, uiccmbim.WithAutoDetect(device), uiccmbim.WithSlot(int(slot)))
+	return uiccmbim.Open(ctx, uiccmbim.WithProxy(device), uiccmbim.WithSlot(int(slot)))
 }

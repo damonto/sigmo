@@ -16,6 +16,9 @@ var ErrProfileIDMissing = errors.New("profile id is missing")
 
 // Modem is Sigmo's API adapter around one process-owned wwan-go modem.
 type Modem struct {
+	// Only the registry device loop retries these ports after startup.
+	pendingProxyPorts []wwanmodem.Port
+
 	core           *wwanmodem.Modem
 	deviceInfo     wwanmodem.Device
 	deviceKey      string

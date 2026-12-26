@@ -17,13 +17,13 @@ type QMIClientConfig struct {
 	Slot   uint8
 }
 
-// OpenQMIClient opens an auto-detected QMI transport lease.
+// OpenQMIClient opens a QMI transport lease through the proxy.
 func OpenQMIClient(ctx context.Context, cfg QMIClientConfig) (*qcom.Client, error) {
 	cfg.Device = strings.TrimSpace(cfg.Device)
 	if cfg.Device == "" {
 		return nil, errors.New("QMI device is required")
 	}
-	transport, err := qmi.Open(ctx, qmi.WithAutoDetect(cfg.Device))
+	transport, err := qmi.Open(ctx, qmi.WithProxy(cfg.Device))
 	if err != nil {
 		return nil, fmt.Errorf("open QMI transport: %w", err)
 	}

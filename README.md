@@ -51,7 +51,7 @@ VoLTE, VoWiFi, and eSIM Quick Transfer require active Sigmo Pro authorization, s
 - **Device access**: Access to the modem QMI, MBIM, AT, and network device nodes. Direct control requires read and write permission on the QMI or MBIM node.
 - **Permissions**: Root access or proper `udev` rules to access modem device nodes.
 
-Sigmo automatically tries `qmi-proxy` or `mbim-proxy` before opening a control node directly. This allows Sigmo to coexist with `ModemManager` when the matching proxy socket is available. If no proxy is reachable, Sigmo falls back to direct access; do not let Sigmo and another process open the same QMI or MBIM control node directly.
+Sigmo shares discovered QMI and MBIM control ports automatically. For each protocol it uses the existing system proxy, or serves the standard Linux abstract Unix socket itself and opens the modem on behalf of clients. Use `qmicli -p` or `mbimcli -p` with the corresponding device path. The built-in proxy accepts root and clients running as Sigmo's effective user. Clients of the built-in proxy must reconnect after Sigmo restarts.
 
 ---
 
@@ -117,7 +117,7 @@ The compose setup uses `network_mode: host` because Sigmo's internet connection 
 
 The container runs with `privileged: true` so Sigmo can access modem devices and configure network interfaces. On hosts with strict Docker or udev policies, keep `/dev`, `/run/udev`, and `/sys` mounted as shown in `compose.yaml`.
 
-The container shares the host's modem device nodes. A host `ModemManager` can coexist with Sigmo when it uses the matching proxy; if the proxy socket is unavailable, Sigmo's direct fallback can conflict with it.
+With host networking, clients on the host can also use the proxy provided by Sigmo in the container. Configure other modem managers to use the shared control channel.
 
 Sigmo stores Internet Always On settings, modem network Mode/Bands preferences,
 and manual network registration preferences in SQLite so they can be restored

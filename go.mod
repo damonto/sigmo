@@ -7,7 +7,7 @@ require (
 	github.com/damonto/euicc-go v1.2.1-0.20261219053740-499d3eecff75
 	github.com/damonto/ims-go v0.1.7
 	github.com/damonto/ts43-go v0.1.6
-	github.com/damonto/wwan-go v0.1.1-0.20261219085538-9540e922fc78
+	github.com/damonto/wwan-go v0.1.1-0.20261226141943-688b85423822
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-playground/locales v0.14.2
 	github.com/go-playground/universal-translator v0.18.2

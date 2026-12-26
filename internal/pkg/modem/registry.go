@@ -10,6 +10,7 @@ import (
 	"time"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
+	"github.com/damonto/wwan-go/modem/controlproxy"
 )
 
 var (
@@ -30,6 +31,7 @@ var (
 )
 
 type Registry struct {
+	proxy          controlproxy.Manager
 	mu             sync.RWMutex
 	startMu        sync.Mutex
 	modems         map[string]*Modem
@@ -42,12 +44,13 @@ type Registry struct {
 	done           chan struct{}
 	wg             sync.WaitGroup
 
-	discover     func(context.Context) ([]wwanmodem.Device, error)
-	watchDevices func(context.Context) (<-chan wwanmodem.Result[wwanmodem.DeviceEvent], error)
-	open         func(context.Context, wwanmodem.Device, uint64) (*Modem, error)
-	openDevice   deviceControlOpener
-	failures     chan modemFailure
-	reloads      chan modemReloadRequest
+	discover         func(context.Context) ([]wwanmodem.Device, error)
+	watchDevices     func(context.Context) (<-chan wwanmodem.Result[wwanmodem.DeviceEvent], error)
+	open             func(context.Context, wwanmodem.Device, uint64) (*Modem, error)
+	prepareProxyPort func(context.Context, wwanmodem.Port) error
+	openDevice       deviceControlOpener
+	failures         chan modemFailure
+	reloads          chan modemReloadRequest
 	// A physical reconnect resets the bounded CID-exhaustion recovery state.
 	cidRecoveryStates map[string]cidRecoveryState
 	pendingOpens      map[string]struct{}
@@ -126,17 +129,19 @@ type subscription struct {
 }
 
 func NewRegistry() (*Registry, error) {
-	return &Registry{
+	r := &Registry{
 		modems:            make(map[string]*Modem),
 		discover:          wwanmodem.Discover,
 		watchDevices:      wwanmodem.WatchDevices,
-		open:              openDiscoveredModem,
 		failures:          make(chan modemFailure, 32),
 		reloads:           make(chan modemReloadRequest, 8),
 		done:              make(chan struct{}),
 		cidRecoveryStates: make(map[string]cidRecoveryState),
 		simIdentities:     make(map[*Modem]SIMIdentity),
-	}, nil
+	}
+	r.open = r.openDiscoveredModem
+	r.prepareProxyPort = r.proxy.Prepare
+	return r, nil
 }
 
 // Start performs initial discovery using ctx and then owns the device watcher
@@ -282,7 +287,7 @@ func (r *Registry) Close() error {
 			result = errors.Join(result, fmt.Errorf("close modem (imei=%s, generation=%d): %w", modem.EquipmentIdentifier, modem.Generation(), err))
 		}
 	}
-	return result
+	return errors.Join(result, r.proxy.Close())
 }
 
 func (r *Registry) WaitForReloadedModem(ctx context.Context, current *Modem) (*Modem, error) {

@@ -118,6 +118,50 @@ func TestRegistryRetriesOpenWithHealthyWatcher(t *testing.T) {
 	}
 }
 
+func TestRegistryRetriesSecondaryPortWithoutReopeningModem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, err := NewRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		device := qmiRegistryDevice("/dev/primary", "/sys/fake-modem")
+		secondary := wwanmodem.Port{Type: wwanmodem.PortMBIM, Path: "/dev/secondary"}
+		device.Ports = append(device.Ports, secondary)
+		discoveries, opens, prepares := 0, 0, 0
+		r.discover = func(context.Context) ([]wwanmodem.Device, error) {
+			discoveries++
+			return []wwanmodem.Device{device}, nil
+		}
+		r.watchDevices = func(context.Context) (<-chan wwanmodem.Result[wwanmodem.DeviceEvent], error) {
+			return make(chan wwanmodem.Result[wwanmodem.DeviceEvent]), nil
+		}
+		r.open = func(_ context.Context, d wwanmodem.Device, generation uint64) (*Modem, error) {
+			opens++
+			return &Modem{deviceInfo: d, generation: generation, pendingProxyPorts: []wwanmodem.Port{secondary}}, nil
+		}
+		r.prepareProxyPort = func(_ context.Context, port wwanmodem.Port) error {
+			prepares++
+			if port != secondary {
+				t.Errorf("unexpected retry for %v", port)
+			}
+			if prepares == 1 {
+				return errors.New("control node unavailable")
+			}
+			return nil
+		}
+		if err := r.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(5 * registryWatchRetryDelay)
+		synctest.Wait()
+		if prepares != 2 || opens != 1 || discoveries != 1 {
+			t.Fatalf("prepare attempts = %d, modem opens = %d, discoveries = %d; want 2, 1, 1", prepares, opens, discoveries)
+		}
+	})
+}
+
 func TestRegistryCloseCancelsRetryOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, err := NewRegistry()

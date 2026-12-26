@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
@@ -20,6 +21,9 @@ func (r *Registry) applyDeviceEvent(ctx context.Context, event wwanmodem.DeviceE
 		r.mu.RLock()
 		existingKey, existing := r.findByDeviceLocked(event.Device)
 		r.mu.RUnlock()
+		for _, port := range event.Device.Ports {
+			r.proxy.Remove(port)
+		}
 		r.removeModemWithCause(existingKey, existing, ErrNotFound)
 		r.abortRemovedSIMChanges(event.Device)
 		return
@@ -34,6 +38,17 @@ func (r *Registry) applyDeviceEvent(ctx context.Context, event wwanmodem.DeviceE
 	if event.Type == wwanmodem.DevicePresent && existing != nil && sameDeviceDescription(existing.deviceInfo, event.Device) {
 		r.clearOpenRetry(key)
 		return
+	}
+	if existing != nil {
+		// The open below registers the ports in the new description.
+		existing.pendingProxyPorts = nil
+		for _, previous := range existing.deviceInfo.Ports {
+			if !slices.ContainsFunc(event.Device.Ports, func(port wwanmodem.Port) bool {
+				return port.Path == previous.Path && port.Type == previous.Type
+			}) {
+				r.proxy.Remove(previous)
+			}
+		}
 	}
 	if existing == nil && r.cidRecoveryState(key) == cidRecoverySuspended {
 		r.clearOpenRetry(key)

@@ -62,7 +62,7 @@ func sharesQMIControlPort(a, b wwanmodem.Device) bool {
 	return false
 }
 
-func openDiscoveredModem(ctx context.Context, device wwanmodem.Device, generation uint64) (*Modem, error) {
+func (r *Registry) openDiscoveredModem(ctx context.Context, device wwanmodem.Device, generation uint64) (*Modem, error) {
 	ports, resolveErr := controlPortsForOpen(ctx, device)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve modem control ports: %w", err)
@@ -76,11 +76,24 @@ func openDiscoveredModem(ctx context.Context, device wwanmodem.Device, generatio
 		return nil, errors.New("open discovered modem: no QMI or MBIM control port")
 	}
 	var openErrs []error
+	// Register secondary control ports too. IMS may open a different port
+	// from the one selected for the primary modem session.
+	ready := make([]wwanmodem.Port, 0, len(ports))
+	var pending []wwanmodem.Port
 	for _, port := range ports {
+		if err := r.prepareProxyPort(ctx, port); err != nil {
+			pending = append(pending, port)
+			openErrs = append(openErrs, fmt.Errorf("prepare control proxy for %s: %w", port.Path, err))
+			slog.Warn("prepare modem control proxy", "device", port.Path, "error", err)
+			continue
+		}
+		ready = append(ready, port)
+	}
+	for _, port := range ready {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("open discovered modem: %w", err)
 		}
-		core, err := wwanmodem.Open(ctx, port, wwanmodem.AccessAuto)
+		core, err := wwanmodem.Open(ctx, port, wwanmodem.AccessProxy)
 		if err != nil {
 			openErrs = append(openErrs, fmt.Errorf("open control port %s: %w", port.Path, err))
 			continue
@@ -90,13 +103,15 @@ func openDiscoveredModem(ctx context.Context, device wwanmodem.Device, generatio
 			openErrs = append(openErrs, fmt.Errorf("read modem info from %s: %w", port.Path, errors.Join(err, core.Close())))
 			continue
 		}
-		return newDiscoveredModem(ctx, discoveredModemConfig{
+		m := newDiscoveredModem(ctx, discoveredModemConfig{
 			core:       core,
 			device:     device,
 			port:       port,
 			info:       info,
 			generation: generation,
-		}), nil
+		})
+		m.pendingProxyPorts = pending
+		return m, nil
 	}
 	return nil, fmt.Errorf("open discovered modem: %w", errors.Join(openErrs...))
 }

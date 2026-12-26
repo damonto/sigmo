@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -52,6 +53,10 @@ func (r *Registry) consumeDeviceStream(ctx context.Context, stream <-chan wwanmo
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-retry.C:
+			r.retryProxyPorts(ctx)
+			if err := r.proxy.Refresh(); err != nil {
+				slog.Warn("restore modem control proxy", "error", err)
+			}
 			if r.hasPendingOpens() {
 				if err := r.reconcile(ctx); err != nil && ctx.Err() == nil {
 					slog.Warn("retry opening discovered modems", "error", err)
@@ -71,6 +76,15 @@ func (r *Registry) consumeDeviceStream(ctx context.Context, stream <-chan wwanmo
 			modem, err := r.reloadModem(ctx, request.modem)
 			request.result <- modemReloadResult{modem: modem, err: err}
 		}
+	}
+}
+
+// Only the device loop replaces or removes modem generations while it runs.
+func (r *Registry) retryProxyPorts(ctx context.Context) {
+	for _, modem := range r.modems {
+		modem.pendingProxyPorts = slices.DeleteFunc(modem.pendingProxyPorts, func(port wwanmodem.Port) bool {
+			return r.prepareProxyPort(ctx, port) == nil
+		})
 	}
 }
 

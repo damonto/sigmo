@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/damonto/wwan-go/modem/controlproxy"
 	"github.com/damonto/wwan-go/qcom"
 )
 
-func (r *Registry) ensureStarted(ctx context.Context) error {
+func (r *Registry) ensureStarted(ctx context.Context) (startErr error) {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -24,6 +25,14 @@ func (r *Registry) ensureStarted(ctx context.Context) error {
 	if started {
 		return nil
 	}
+	defer func() {
+		if startErr != nil {
+			// No watcher owns these listeners until startup succeeds. Release
+			// them before allowing the next Start attempt.
+			startErr = errors.Join(startErr, r.proxy.Close())
+			r.proxy = controlproxy.Manager{}
+		}
+	}()
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	opened, err := r.openInitialModems(ctx)
 	if err != nil {
