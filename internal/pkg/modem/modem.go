@@ -43,8 +43,7 @@ type Modem struct {
 	runtimeMu      sync.RWMutex
 	simRefreshMu   sync.Mutex
 	simRefresh     simRefreshState
-	simSlotOnce    sync.Once
-	simSlotToken   chan struct{}
+	simSlot        simSlot
 	ussdMu         sync.RWMutex
 	ussd           wwanmodem.USSDMessage
 	smsMu          sync.RWMutex
@@ -217,29 +216,6 @@ func (m *Modem) markNetworkStateChanged() {
 	if m != nil {
 		m.networkState.Add(1)
 	}
-}
-
-// ReserveSIMSlot prevents the active SIM slot from changing until the
-// returned release function is called.
-func (m *Modem) ReserveSIMSlot(ctx context.Context) (func(), error) {
-	if m == nil {
-		return nil, errModemRequired
-	}
-	m.simSlotOnce.Do(func() {
-		m.simSlotToken = make(chan struct{}, 1)
-		m.simSlotToken <- struct{}{}
-	})
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-m.simSlotToken:
-	}
-
-	var once sync.Once
-	return func() {
-		once.Do(func() { m.simSlotToken <- struct{}{} })
-	}, nil
 }
 
 func (m *Modem) withReservedSIMSlot(ctx context.Context, run func() error) error {

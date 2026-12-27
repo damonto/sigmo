@@ -36,6 +36,7 @@ type deviceControl interface {
 type Device interface {
 	deviceControl
 	USIM(ctx context.Context) (usimcard.Reader, error)
+	ActiveUSIM(ctx context.Context) (usimcard.Reader, error)
 	USIMWithCAT(ctx context.Context, profile wwan.CATProfile) (usimcard.Reader, error)
 	WatchSIMRefresh(ctx context.Context) (<-chan wwan.SIMRefreshEvent, error)
 	VoLTEStatus(ctx context.Context) (wwan.VoLTEStatus, error)

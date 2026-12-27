@@ -395,3 +395,30 @@ func TestSIMActivationCancelsAndDiscardsOldLookup(t *testing.T) {
 		stopService(t, cancel, done)
 	})
 }
+
+func TestLookupDefersCardReadWhenSlotBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := readyModem()
+		release, err := m.ReserveSIMSlot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		_, err = openCard(t.Context(), m, m.SIMIdentity(), func() error {
+			t.Fatal("started card access while the slot was busy")
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("busy slot: %v", err)
+		}
+		var retry retryState
+		retry.record(err)
+		if retry.ready() || retry.stopped || retry.attempts != 0 {
+			t.Fatalf("deferral counted as an entitlement failure: %+v", retry)
+		}
+		time.Sleep(reconcileInterval)
+		if !retry.ready() {
+			t.Fatal("deferred lookup did not become eligible")
+		}
+	})
+}

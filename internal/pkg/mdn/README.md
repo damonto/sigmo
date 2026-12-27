@@ -14,9 +14,14 @@ SIM activation. Authorization and identity are rechecked before HTTPS requests,
 SIM authentication and result publication. Cancellation and joining prevent
 retired work from updating a replacement SIM or a renewed authorization. Each
 lookup owns its cancellation and completion signal; retired results cannot
-update numbers or retry state. SIM slot reservations cover card reads and AKA,
-never network waits. The modem's shared QMI/MBIM session remains
-owned by the modem; the lookup closes its independent SIM reader.
+update numbers or retry state.
+
+Card initialization uses the active SIM without switching slots. If the slot
+is busy or another operation requests it, initialization yields and retries on
+a later reconciliation. The slot stays reserved until the read returns. AKA
+uses an ordinary exclusive reservation. Neither operation reserves the slot
+while waiting for the carrier network. The modem owns the shared QMI/MBIM
+session. The lookup closes its independent SIM reader.
 
 The effective number priority is modem/SIM or user-written number, IMS number,
 then MDN/history. An MDN result fills an empty number atomically. The existing

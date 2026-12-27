@@ -67,6 +67,7 @@ type backend interface {
 
 type usimBackend interface {
 	USIM(ctx context.Context) (usimcard.Reader, error)
+	ActiveUSIM(ctx context.Context) (usimcard.Reader, error)
 	USIMWithCAT(ctx context.Context, profile CATProfile) (usimcard.Reader, error)
 }
 
@@ -237,6 +238,16 @@ func (d *deviceOperations) USIM(ctx context.Context) (usimcard.Reader, error) {
 		return nil, ErrUnsupported
 	}
 	return backend.USIM(ctx)
+}
+
+// ActiveUSIM opens a reader without changing slot mappings. Callers must
+// verify the ICCID before using the reader for a particular SIM activation.
+func (d *deviceOperations) ActiveUSIM(ctx context.Context) (usimcard.Reader, error) {
+	backend, ok := d.backend.(usimBackend)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return backend.ActiveUSIM(ctx)
 }
 
 func (d *deviceOperations) USIMWithCAT(ctx context.Context, profile CATProfile) (usimcard.Reader, error) {

@@ -10,6 +10,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/mdn"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	usim "github.com/damonto/wwan-go/sim"
+	usimcard "github.com/damonto/wwan-go/sim/card"
 )
 
 type checkedTransport struct {
@@ -68,30 +69,37 @@ func queryNumber(ctx context.Context, m *modem.Modem, target modem.SIMIdentity, 
 }
 
 func openCard(ctx context.Context, m *modem.Modem, target modem.SIMIdentity, check func() error) (*usim.Card, error) {
-	release, err := m.ReserveSIMSlot(ctx)
+	var reader usimcard.Reader
+	var card *usim.Card
+	err := m.ReadSIMInBackground(ctx, func(ctx context.Context) error {
+		if err := check(); err != nil {
+			return err
+		}
+		device, err := modem.OpenDevice(m)
+		if err != nil {
+			return err
+		}
+		reader, err = device.ActiveUSIM(ctx)
+		if err != nil {
+			return err
+		}
+		// The library's card-load debug log includes subscriber identities.
+		card, err = usim.New(ctx, reader, slog.New(slog.DiscardHandler))
+		if err != nil {
+			return err
+		}
+		if card.ICCID() != target.ICCID {
+			return context.Canceled
+		}
+		return check()
+	})
 	if err != nil {
+		// Closing the independent reader may wait for QMI CID release.
+		// No further card operation needs the slot during that cleanup.
+		if reader != nil {
+			err = errors.Join(err, reader.Close())
+		}
 		return nil, err
-	}
-	defer release()
-	if err := check(); err != nil {
-		return nil, err
-	}
-	device, err := modem.OpenDevice(m)
-	if err != nil {
-		return nil, err
-	}
-	reader, err := device.USIM(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// The library's card-load debug log includes subscriber identities. Surface
-	// errors through the service without logging those fields during a lookup.
-	card, err := usim.New(ctx, reader, slog.New(slog.DiscardHandler))
-	if err != nil {
-		return nil, errors.Join(err, reader.Close())
-	}
-	if card.ICCID() != target.ICCID || check() != nil {
-		return nil, errors.Join(context.Canceled, card.Close())
 	}
 	return card, nil
 }

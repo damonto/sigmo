@@ -183,6 +183,10 @@ func (s *mbimSession) USIM(ctx context.Context) (usimcard.Reader, error) {
 	return &persistentMBIMReader{Reader: reader}, nil
 }
 
+func (s *mbimSession) ActiveUSIM(ctx context.Context) (usimcard.Reader, error) {
+	return s.USIM(ctx)
+}
+
 func (s *mbimSession) USIMWithCAT(ctx context.Context, _ CATProfile) (usimcard.Reader, error) {
 	return s.USIM(ctx)
 }

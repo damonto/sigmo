@@ -1361,3 +1361,37 @@ func qmiChangeProvisioningRequestEqual(a, b uim.ChangeProvisioningSessionRequest
 func fmtCall(action string, slot uint8) string {
 	return action + ":" + strconv.Itoa(int(slot))
 }
+
+type inactiveSlotTransport struct {
+	requests int
+	closed   bool
+}
+
+func (tr *inactiveSlotTransport) Do(context.Context, qcom.Request) (qcom.Response, error) {
+	tr.requests++
+	return qcom.Response{}, errors.New("unexpected slot activation request")
+}
+
+func (tr *inactiveSlotTransport) Close() error {
+	tr.closed = true
+	return nil
+}
+
+func TestActiveUSIMOpensWithoutSlotActivation(t *testing.T) {
+	tr := new(inactiveSlotTransport)
+	session := newQMISessionWithQCOMOpener(Config{Slot: 2}, func(ctx context.Context, slot uint8) (*qcom.Client, error) {
+		return qcom.NewClient(tr, qcom.WithSlot(slot))
+	})
+	defer session.Close()
+	device := deviceOperations{backend: session}
+	reader, err := device.ActiveUSIM(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if tr.requests != 0 || !tr.closed {
+		t.Fatalf("active reader sent %d requests during open/close, closed=%v", tr.requests, tr.closed)
+	}
+}

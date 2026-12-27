@@ -34,7 +34,10 @@ func (u *qmiSession) USIM(ctx context.Context) (usimcard.Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open QMI UIM client: %w", err)
 	}
-	return openQMIUSIMReader(ctx, client)
+	if err := client.ActivateSlot(ctx); err != nil {
+		return nil, errors.Join(err, client.Close())
+	}
+	return newQMIUSIMReader(client)
 }
 
 func (u *qmiSession) USIMWithCAT(ctx context.Context, profile CATProfile) (usimcard.Reader, error) {
@@ -93,10 +96,17 @@ func (u *qmiSession) acquireUSIMClient(ctx context.Context) (*qcom.Client, error
 	return u.openUSIMClient(ctx, u.slot)
 }
 
-func openQMIUSIMReader(ctx context.Context, client *qcom.Client) (usimcard.Reader, error) {
-	if err := client.ActivateSlot(ctx); err != nil {
-		return nil, errors.Join(err, client.Close())
+func (u *qmiSession) ActiveUSIM(ctx context.Context) (usimcard.Reader, error) {
+	client, err := u.acquireUSIMClient(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open QMI UIM client: %w", err)
 	}
+	// USIM files use the primary GW provisioning session. ActivateSlot can
+	// switch the modem back to a stale physical slot during a profile change.
+	return newQMIUSIMReader(client)
+}
+
+func newQMIUSIMReader(client *qcom.Client) (usimcard.Reader, error) {
 	adapter, err := usim.NewQCOM(client)
 	if err != nil {
 		return nil, errors.Join(err, client.Close())
