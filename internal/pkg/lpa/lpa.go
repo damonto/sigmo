@@ -24,7 +24,7 @@ var operationLocks = keymutex.New()
 type Client struct {
 	*clientView
 	release   func()
-	channel   driver.SmartCardChannel
+	channel   *contextSmartCardChannel
 	logger    *slog.Logger
 	operation *operationContext
 	shutdown  func() error

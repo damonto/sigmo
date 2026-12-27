@@ -53,6 +53,14 @@ type contextSmartCardChannel struct {
 	disconnectErr  error
 }
 
+func (c *contextSmartCardChannel) reusable() bool {
+	if c == nil {
+		return true
+	}
+	channel, ok := c.SmartCardChannel.(interface{ Reusable() bool })
+	return !ok || channel.Reusable()
+}
+
 // Keep the concrete driver visible to the optional context-aware methods.
 func (c *contextSmartCardChannel) Disconnect() error {
 	c.disconnectOnce.Do(func() {

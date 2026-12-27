@@ -86,7 +86,7 @@ func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition lease
 	}()
 
 	entry.client.operation.reset()
-	if disposition == leaseReusable {
+	if disposition == leaseReusable && entry.client.channel.reusable() {
 		return nil
 	}
 	if entry.pool != nil {
@@ -94,10 +94,17 @@ func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition lease
 		if entry.pool.entries[entry.key] == entry {
 			delete(entry.pool.entries, entry.key)
 			closePoolEntryLocked(entry, errPoolEntryRetired)
+		} else if disposition == leaseReusable {
+			// A concurrent SIM change or shutdown owns cleanup after the gate opens.
+			entry.pool.mu.Unlock()
+			return nil
 		}
 		entry.pool.mu.Unlock()
 	}
-	return entry.client.discard()
+	if disposition == leaseInvalidated {
+		return entry.client.discard()
+	}
+	return entry.client.Close()
 }
 
 func releaseReservation(release func()) {

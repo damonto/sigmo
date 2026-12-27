@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/damonto/euicc-go/driver"
 	euicclpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -136,6 +137,48 @@ func TestLeaseBindsCallerContextForPersistentClient(t *testing.T) {
 	}
 	if operation.context() != base {
 		t.Fatal("operation context was not reset to the pool lifetime context")
+	}
+}
+
+type pooledTestChannel struct {
+	fakeSmartCardChannel
+	failed bool
+}
+
+func (c *pooledTestChannel) Reusable() bool { return !c.failed }
+
+func TestLeaseCloseRetiresFailedSession(t *testing.T) {
+	channel := &pooledTestChannel{}
+	client, err := NewWithChannelFactory(t.Context(), ChannelConfig{AID: supportedAIDs[0]}, func(context.Context) (driver.SmartCardChannel, error) {
+		return channel, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := poolKey{}
+	pool := &Pool{entries: make(map[poolKey]*poolEntry)}
+	entry := newPoolEntry(pool, key, client, "")
+	pool.entries[key] = entry
+	first := newPoolLease(t.Context(), entry, nil)
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if pool.entry(key) != entry || channel.disconnects != 0 {
+		t.Fatal("retired healthy session")
+	}
+	second, err := lease(t.Context(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel.failed = true
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if pool.entry(key) != nil || channel.closeLogicalChannels != 1 || channel.disconnects != 1 {
+		t.Fatalf("entry retained = %t, logical closes = %d, disconnects = %d", pool.entry(key) != nil, channel.closeLogicalChannels, channel.disconnects)
+	}
+	if _, err := lease(t.Context(), entry); !errors.Is(err, errPoolEntryRetired) {
+		t.Fatalf("lease after failure: %v", err)
 	}
 }
 
