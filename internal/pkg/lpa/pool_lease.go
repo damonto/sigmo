@@ -5,12 +5,41 @@ import (
 	"fmt"
 
 	euicchttp "github.com/damonto/euicc-go/http"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 func lease(ctx context.Context, entry *poolEntry) (*Lease, error) {
 	if entry == nil {
 		return nil, errPoolRequired
 	}
+	if entry.pool == nil {
+		return reserveLease(ctx, entry)
+	}
+	p := entry.pool
+	p.mu.Lock()
+	select {
+	case <-entry.done:
+		p.mu.Unlock()
+		return nil, entry.err
+	default:
+	}
+	ctx, finish := p.beginOperationLocked(ctx, poolSEKey{modem: entry.key.modem, slot: entry.key.slot})
+	p.mu.Unlock()
+	client, err := reserveLease(ctx, entry)
+	return finishAcquisition(ctx, client, err, finish)
+}
+
+func finishAcquisition(ctx context.Context, client *Lease, err error, finish func()) (*Lease, error) {
+	if err != nil {
+		err = operationError(ctx, err)
+		finish()
+		return nil, err
+	}
+	client.finish = finish
+	return client, nil
+}
+
+func reserveLease(ctx context.Context, entry *poolEntry) (_ *Lease, err error) {
 	select {
 	case <-entry.done:
 		return nil, entry.err
@@ -18,42 +47,50 @@ func lease(ctx context.Context, entry *poolEntry) (*Lease, error) {
 	}
 	var releaseSIMSlot func()
 	if entry.modem != nil {
-		var err error
 		releaseSIMSlot, err = entry.modem.ReserveSIMSlot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("reserve pooled LPA SIM slot: %w", err)
 		}
+		defer func() {
+			if err != nil {
+				releaseSIMSlot()
+			}
+		}()
 	}
 	select {
 	case <-ctx.Done():
-		releaseReservation(releaseSIMSlot)
 		return nil, ctx.Err()
 	case <-entry.done:
-		releaseReservation(releaseSIMSlot)
 		return nil, entry.err
 	case <-entry.gate:
 	}
+	defer func() {
+		if err != nil {
+			entry.gate <- struct{}{}
+		}
+	}()
 	select {
 	case <-entry.done:
-		entry.gate <- struct{}{}
-		releaseReservation(releaseSIMSlot)
 		return nil, entry.err
 	default:
 	}
 	if entry.lockKey != "" {
 		if err := operationLocks.LockContext(ctx, entry.lockKey); err != nil {
-			entry.gate <- struct{}{}
-			releaseReservation(releaseSIMSlot)
 			return nil, err
 		}
+		defer func() {
+			if err != nil {
+				operationLocks.Unlock(entry.lockKey)
+			}
+		}()
 		select {
 		case <-entry.done:
-			operationLocks.Unlock(entry.lockKey)
-			entry.gate <- struct{}{}
-			releaseReservation(releaseSIMSlot)
 			return nil, entry.err
 		default:
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return newPoolLease(ctx, entry, releaseSIMSlot), nil
 }
@@ -72,12 +109,19 @@ func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) 
 		if previous != nil {
 			raw.HTTP = previous
 		}
+		// An interrupted channel may now belong to the next card. Disconnect
+		// the transport without issuing a logical close against that card.
+		if modem.SIMCleanupContext(ctx).Err() != nil {
+			disposition = leaseInvalidated
+		}
 		return releasePoolLease(entry, releaseSIMSlot, disposition)
 	})
 }
 
 func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition leaseDisposition) error {
 	defer func() {
+		// A SIM change must still interrupt cleanup of a failed session.
+		entry.client.operation.reset()
 		if entry.lockKey != "" {
 			operationLocks.Unlock(entry.lockKey)
 		}
@@ -85,7 +129,6 @@ func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition lease
 		releaseReservation(releaseSIMSlot)
 	}()
 
-	entry.client.operation.reset()
 	if disposition == leaseReusable && entry.client.channel.reusable() {
 		return nil
 	}

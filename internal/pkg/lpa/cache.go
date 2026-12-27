@@ -125,11 +125,7 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 	}
 	results := make([]T, 0, len(targets))
 	for _, target := range targets {
-		entry := p.entry(poolKey{modem: m, slot: target.slot, seID: target.sourceID})
-		if entry == nil {
-			return nil, fmt.Errorf("read secure element %s: %w", target.se.ID, ErrSENotFound)
-		}
-		item, err := readCard(ctx, entry, identity, target.se, cached, load)
+		item, err := readCard(ctx, target.entry, identity, target.se, cached, load)
 		if err != nil {
 			return nil, fmt.Errorf("read secure element %s: %w", target.se.ID, err)
 		}

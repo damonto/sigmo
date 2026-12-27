@@ -190,6 +190,42 @@ func TestVestaModes(t *testing.T) {
 	}
 }
 
+func TestVestaRetiredProbeDiscardsChannel(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	r := &vestaTestReader{}
+	r.send = func([]byte) ([]byte, error) {
+		cancel(ErrSIMActivationChanged)
+		return nil, ctx.Err()
+	}
+	c := &qmiLPAChannel{reader: r}
+	ch, err := c.OpenLogicalChannelContext(ctx, lpa.GSMAISDRApplicationAID)
+	if !errors.Is(err, ErrSIMActivationChanged) || ch != 0 || c.Reusable() {
+		t.Fatalf("channel %d, reusable %t, err %v", ch, c.Reusable(), err)
+	}
+	if err := c.Disconnect(); err != nil || r.closedChannel != 0 || r.closes != 1 {
+		t.Fatalf("logical close %d, reader closes %d, err %v", r.closedChannel, r.closes, err)
+	}
+}
+
+func TestVestaCanceledProbeThenSIMChange(t *testing.T) {
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx, retire := WithSIMOperation(request)
+	defer retire(nil)
+	r := &vestaTestReader{}
+	r.send = func([]byte) ([]byte, error) {
+		cancel()
+		retire(ErrSIMActivationChanged)
+		return nil, ctx.Err()
+	}
+	c := &qmiLPAChannel{reader: r}
+	_, err := c.OpenLogicalChannelContext(ctx, lpa.GSMAISDRApplicationAID)
+	if !errors.Is(err, ErrSIMActivationChanged) || r.closedChannel != 0 || r.closes != 1 {
+		t.Fatalf("logical close %d, reader closes %d, error %v", r.closedChannel, r.closes, err)
+	}
+}
+
 func TestVestaCanceledProbeClosesChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

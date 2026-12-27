@@ -81,6 +81,7 @@ type Lease struct {
 	*clientView
 	owner   *Client
 	release func(leaseDisposition) error
+	finish  func()
 
 	closeOnce sync.Once
 	closeErr  error
@@ -112,6 +113,9 @@ func (l *Lease) releaseWith(disposition leaseDisposition) error {
 		return nil
 	}
 	l.closeOnce.Do(func() {
+		if l.finish != nil {
+			defer l.finish()
+		}
 		if l.release != nil {
 			l.closeErr = l.release(disposition)
 		}
@@ -126,11 +130,41 @@ func (l *Lease) Logger() *slog.Logger {
 	return l.owner.Logger()
 }
 
+// Explicit contexts can carry narrower deadlines and operation-specific values
+// such as deletion approval. Keep those while honoring the lifetime of the
+// borrowed channel, even when euicc-go replaces the HTTP client's context.
+func (l *Lease) bindContext(ctx context.Context) (context.Context, func()) {
+	if l.owner.operation == nil {
+		return ctx, func() {}
+	}
+	lifetime := l.owner.operation.context()
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(lifetime, func() { cancel(context.Cause(lifetime)) })
+	if cause := context.Cause(lifetime); cause != nil {
+		cancel(cause)
+	}
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
+// DownloadProfile downloads on the leased channel until cancellation or retirement.
+func (l *Lease) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
+	return l.clientView.DownloadProfile(ctx, activationCode, opts)
+}
+
 func (l *Lease) Delete(ctx context.Context, id sgp22.ICCID) error {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
 	return l.owner.Delete(ctx, id)
 }
 
 func (l *Lease) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
 	return l.owner.DeleteSource(ctx, id)
 }
 
@@ -139,9 +173,13 @@ func (l *Lease) SendNotification(searchCriteria any, delete bool) error {
 }
 
 func (l *Lease) Download(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) error {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
 	return l.owner.Download(ctx, activationCode, opts)
 }
 
 func (l *Lease) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntry, error) {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
 	return l.owner.Discovery(ctx, imei)
 }

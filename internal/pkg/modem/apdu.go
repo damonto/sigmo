@@ -15,6 +15,34 @@ const channelOpenTimeout = 30 * time.Second
 // ErrAIDNotSupported indicates that the card rejected application selection.
 var ErrAIDNotSupported = errors.New("AID is not supported")
 
+type simCleanupKey struct{}
+
+// WithSIMOperation ties a request to a SIM activation. A request timeout
+// must allow channel cleanup, but a subsequent SIM change must still stop it.
+// The request context alone records only the first cancellation.
+func WithSIMOperation(parent context.Context) (context.Context, context.CancelCauseFunc) {
+	cleanup, invalidate := context.WithCancelCause(context.WithoutCancel(parent))
+	ctx, cancel := context.WithCancelCause(context.WithValue(parent, simCleanupKey{}, cleanup))
+	return ctx, func(cause error) {
+		if errors.Is(cause, ErrSIMActivationChanged) {
+			invalidate(cause)
+		}
+		cancel(cause)
+	}
+}
+
+// SIMCleanupContext ignores caller cancellation while retaining SIM removal.
+// The channel driver supplies the timeout for the cleanup request.
+func SIMCleanupContext(ctx context.Context) context.Context {
+	if errors.Is(context.Cause(ctx), ErrSIMActivationChanged) {
+		return ctx
+	}
+	if cleanup, ok := ctx.Value(simCleanupKey{}).(context.Context); ok {
+		return cleanup
+	}
+	return context.WithoutCancel(ctx)
+}
+
 // OpenAPDUChannel returns a caller-owned channel to the reserved physical SIM
 // slot. The caller must select and reserve the slot before opening a channel.
 func (m *Modem) OpenAPDUChannel(ctx context.Context, slot uint8) (driver.SmartCardChannel, error) {

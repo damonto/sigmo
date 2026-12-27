@@ -67,7 +67,14 @@ func (c *qmiLPAChannel) openVesta(ctx context.Context) (byte, error) {
 	}
 	s := &vestaSession{reader: c.reader, channel: channel}
 	if err := s.negotiate(ctx); err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelOpenTimeout)
+		// The new SIM may already use this channel number. Release only our
+		// reader if the previous activation ended during negotiation.
+		cleanup := SIMCleanupContext(ctx)
+		if cause := context.Cause(cleanup); cause != nil {
+			c.closed = true
+			return 0, errors.Join(fmt.Errorf("negotiate Vesta APDU: %w", err), cause, c.reader.Close())
+		}
+		cleanup, cancel := context.WithTimeout(cleanup, channelOpenTimeout)
 		defer cancel()
 		return 0, errors.Join(fmt.Errorf("negotiate Vesta APDU: %w", err), c.closeLogicalChannel(cleanup, channel))
 	}

@@ -506,8 +506,8 @@ func TestPoolRoutesDefaultSEOnlyToActiveSlot(t *testing.T) {
 
 func TestExposeTargetsDisambiguatesDuplicateSEIDs(t *testing.T) {
 	targets := exposeTargets([]poolTarget{
-		{se: defaultSE, slot: 1, sourceID: SEIDDefault},
-		{se: defaultSE, slot: 2, sourceID: SEIDDefault},
+		{se: defaultSE, slot: 1},
+		{se: defaultSE, slot: 2},
 	})
 
 	if got := targets[0].se.ID; got != SEIDDefault {
@@ -591,8 +591,18 @@ func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
 		retired: make(map[*modem.Modem]struct{}),
 	}
 
+	p.mu.Lock()
+	slot1, finish1 := p.beginOperationLocked(t.Context(), poolSEKey{modem: m, slot: 1})
+	slot2, finish2 := p.beginOperationLocked(t.Context(), poolSEKey{modem: m, slot: 2})
+	p.mu.Unlock()
+	defer finish1()
+	defer finish2()
+
 	if err := p.invalidateSIMSlots(t.Context(), m, 1); err != nil {
 		t.Fatalf("invalidateSIMSlots() error = %v", err)
+	}
+	if !errors.Is(context.Cause(slot1), errSIMSlotChanged) || slot2.Err() != nil {
+		t.Fatalf("slot 1 cause = %v, slot 2 cause = %v", context.Cause(slot1), context.Cause(slot2))
 	}
 	if got := slot1Closes.Load(); got != 1 {
 		t.Fatalf("slot 1 close calls = %d, want 1", got)
@@ -615,7 +625,21 @@ func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
 	if _, ok := p.failures[key2]; !ok {
 		t.Fatal("slot 2 failure cache was cleared")
 	}
-	if got := p.slotEpoch[poolSEKey{modem: m, slot: 1}]; got != 1 {
-		t.Fatalf("slot 1 epoch = %d, want 1", got)
+}
+
+func TestSIMChangeDiscardsIdleClientWhileReplacementUsesSlot(t *testing.T) {
+	m := &modem.Modem{PrimarySIMSlot: 1}
+	p := newInventoryPool()
+	p.addInventoryCard(m, 1, SEIDDefault, &inventoryCard{})
+	entry := p.entries[poolKey{modem: m, slot: 1, seID: SEIDDefault}]
+	entry.lockKey = t.Name()
+
+	// Another channel can own the same modem and slot after detachment.
+	operationLocks.Lock(entry.lockKey)
+	defer operationLocks.Unlock(entry.lockKey)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := p.invalidateSIMSlots(ctx, m, 1); err != nil {
+		t.Fatalf("discarding old client blocked on the replacement lock: %v", err)
 	}
 }

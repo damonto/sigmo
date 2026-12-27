@@ -107,13 +107,14 @@ func discoverSEsAtSlot(ctx context.Context, m *modem.Modem, slot uint8, openChan
 	if err != nil {
 		return nil, fmt.Errorf("create channel for eUICC SE detection: %w", err)
 	}
+	channel := &contextSmartCardChannel{operation: newOperationContext(ctx), SmartCardChannel: ch}
 	defer func() {
-		if err := ch.Disconnect(); err != nil {
+		if err := channel.Disconnect(); err != nil {
 			m.Logger().Debug("disconnect eUICC SE detection channel", "error", err)
 		}
 	}()
 
-	ses, ok, err := estkmeSEs(ch, m.Logger())
+	ses, ok, err := estkmeSEs(channel, m.Logger())
 	if err != nil {
 		return nil, fmt.Errorf("discover ESTKme secure elements: %w", err)
 	}

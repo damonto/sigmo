@@ -30,11 +30,7 @@ func (p *Pool) ActiveProfile(ctx context.Context, m *modem.Modem, identity modem
 		if m.Snapshot().SIMIdentity != identity {
 			return nil, nil
 		}
-		entry := p.entry(poolKey{modem: m, slot: target.slot, seID: target.sourceID})
-		if entry == nil {
-			return nil, fmt.Errorf("read active profile from %s: %w", target.se.ID, ErrSENotFound)
-		}
-		profiles, err := entry.profileInfo(ctx, identity)
+		profiles, err := target.entry.profileInfo(ctx, identity)
 		if err != nil {
 			return nil, fmt.Errorf("read active profile from %s: %w", target.se.ID, err)
 		}

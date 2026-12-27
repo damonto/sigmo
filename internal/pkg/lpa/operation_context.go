@@ -2,9 +2,11 @@ package lpa
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/damonto/euicc-go/driver"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 // operationContext bridges request cancellation into euicc-go APIs that do not
@@ -99,16 +101,32 @@ func (c *contextSmartCardChannel) OpenLogicalChannel(aid []byte) (byte, error) {
 func (c *contextSmartCardChannel) Transmit(command []byte) ([]byte, error) {
 	ctx := c.operation.context()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, operationError(ctx, err)
 	}
 	if channel, ok := c.SmartCardChannel.(smartCardChannelWithContext); ok {
-		return channel.TransmitContext(ctx, command)
+		reply, err := channel.TransmitContext(ctx, command)
+		return reply, operationError(ctx, err)
 	}
 	return c.SmartCardChannel.Transmit(command)
 }
 
+// A transport may return only context.Canceled. Keep the lifecycle cause so
+// callers can distinguish a retired modem from an abandoned HTTP request.
+func operationError(ctx context.Context, err error) error {
+	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
+		return errors.Join(err, cause)
+	}
+	return err
+}
+
 func (c *contextSmartCardChannel) CloseLogicalChannel(channel byte) error {
-	ctx := context.WithoutCancel(c.operation.context())
+	ctx := modem.SIMCleanupContext(c.operation.context())
+	if ctx.Err() != nil {
+		return c.Disconnect()
+	}
 	if closer, ok := c.SmartCardChannel.(smartCardChannelCloserWithContext); ok {
 		return closer.CloseLogicalChannelContext(ctx, channel)
 	}

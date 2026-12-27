@@ -14,9 +14,10 @@ type poolSEKey struct {
 }
 
 type poolTarget struct {
-	se       SE
-	slot     uint8
-	sourceID string
+	se   SE
+	slot uint8
+	// A replacement SIM may expose the same SE ID before the caller leases it.
+	entry *poolEntry
 }
 
 // SecureElements returns usable eUICC targets from the active SIM slot.
@@ -46,15 +47,23 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 		errs    error
 	)
 	for _, slot := range poolSlots(m) {
-		ses, err := p.secureElementsForSlot(ctx, m, slot)
+		// Keep the whole lookup on one activation. Waiters share another
+		// caller's discovery or creation, but must never retry its AID on
+		// the next SIM after that caller releases them.
+		p.mu.Lock()
+		slotCtx, finish := p.beginOperationLocked(ctx, poolSEKey{modem: m, slot: slot})
+		p.mu.Unlock()
+		defer finish()
+		ses, err := p.secureElementsForSlot(slotCtx, m, slot)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("discover eUICC in SIM slot %d: %w", slot, err))
+			errs = errors.Join(errs, fmt.Errorf("discover eUICC in SIM slot %d: %w", slot, operationError(slotCtx, err)))
 			continue
 		}
 		for _, se := range ses {
 			key := poolKey{modem: m, slot: slot, seID: se.ID}
-			if p.entry(key) == nil {
-				client, err := p.createAndLease(ctx, key, se.AID)
+			entry := p.entry(key)
+			if entry == nil {
+				client, err := p.createAndLease(slotCtx, key, se.AID)
 				if err != nil {
 					errs = errors.Join(errs, fmt.Errorf("create LPA client for SIM slot %d SE %s: %w", slot, se.ID, err))
 					continue
@@ -63,8 +72,16 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 					errs = errors.Join(errs, fmt.Errorf("release LPA client for SIM slot %d SE %s: %w", slot, se.ID, err))
 					continue
 				}
+				entry = p.entry(key)
+				if entry == nil {
+					errs = errors.Join(errs, fmt.Errorf("%w: %s", ErrSENotFound, se.ID))
+					continue
+				}
 			}
-			targets = append(targets, poolTarget{se: se, slot: slot, sourceID: se.ID})
+			targets = append(targets, poolTarget{se: se, slot: slot, entry: entry})
+		}
+		if cause := context.Cause(slotCtx); cause != nil {
+			return nil, errors.Join(cause, errs)
 		}
 	}
 	if len(targets) == 0 {
@@ -79,19 +96,20 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 func exposeTargets(targets []poolTarget) []poolTarget {
 	counts := make(map[string]int, len(targets))
 	for _, target := range targets {
-		counts[target.sourceID]++
+		counts[target.se.ID]++
 	}
 	seen := make(map[string]bool, len(counts))
 	for i := range targets {
 		target := &targets[i]
-		if counts[target.sourceID] == 1 {
+		id := target.se.ID
+		if counts[id] == 1 {
 			continue
 		}
 		target.se.Label = fmt.Sprintf("%s (SIM slot %d)", target.se.Label, target.slot)
-		if seen[target.sourceID] {
-			target.se.ID = fmt.Sprintf("%s-slot%d", target.sourceID, target.slot)
+		if seen[id] {
+			target.se.ID = fmt.Sprintf("%s-slot%d", id, target.slot)
 		}
-		seen[target.sourceID] = true
+		seen[id] = true
 	}
 	return targets
 }
@@ -128,7 +146,8 @@ func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot u
 	p.discovering[key] = ready
 	p.wg.Add(1)
 	defer p.wg.Done()
-	epoch := p.slotEpoch[key]
+	ctx, finish := p.beginOperationLocked(ctx, key)
+	defer finish()
 	p.mu.Unlock()
 	current, err := discoverSEsForSlot(ctx, m, slot)
 	p.mu.Lock()
@@ -136,21 +155,13 @@ func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot u
 		delete(p.discovering, key)
 		close(ready)
 	}
-	if p.slotEpoch[key] != epoch {
+	if cause := context.Cause(ctx); cause != nil {
 		p.mu.Unlock()
-		return nil, errSIMSlotChanged
+		return nil, cause
 	}
 	if err != nil {
 		p.mu.Unlock()
 		return nil, err
-	}
-	if p.closeDone != nil {
-		p.mu.Unlock()
-		return nil, errPoolClosed
-	}
-	if p.isRetiredLocked(m) {
-		p.mu.Unlock()
-		return nil, errPoolModemRetired
 	}
 	p.secureElems[key] = cloneSEs(current)
 	p.mu.Unlock()
