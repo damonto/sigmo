@@ -35,11 +35,6 @@ const (
 	ts43DeviceSoftwareVersion = "15/AP3A.240905.015"
 )
 
-const (
-	scardNoServiceName = "SCARD_E_NO_SERVICE"
-	scardNoServiceCode = "0x8010001D"
-)
-
 var (
 	errWebsheetUnavailable    = errors.New("carrier websheet service is unavailable")
 	errCarrierDismissed       = errors.New("carrier dismissed transfer")

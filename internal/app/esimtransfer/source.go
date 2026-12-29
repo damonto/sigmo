@@ -404,7 +404,7 @@ func listCCIDReaders(ctx context.Context) ([]string, error) {
 	readers, err := ccid.ListReaders(ctx)
 	if err != nil {
 		slog.Debug("list CCID readers", "error", err)
-		if ccidServiceUnavailable(err) {
+		if errors.Is(err, ccid.ErrServiceUnavailable) {
 			return nil, nil
 		}
 		return nil, err
@@ -436,11 +436,6 @@ func modemName(currentSettings *settings.Settings, modem *mmodem.Modem) string {
 		return alias
 	}
 	return modem.Model
-}
-
-func ccidServiceUnavailable(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, scardNoServiceName) || strings.Contains(msg, scardNoServiceCode)
 }
 
 func (s *transferRunner) newCCIDLPAClient(ctx context.Context, currentSettings *settings.Settings, start startRequest) (*ilpa.Client, error) {

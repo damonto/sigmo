@@ -208,40 +208,6 @@ func TestModemName(t *testing.T) {
 	}
 }
 
-func TestCCIDServiceUnavailable(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{
-			name: "pcsc no service code",
-			err:  errors.New("scardEstablishContext() returned 0x8010001D"),
-			want: true,
-		},
-		{
-			name: "pcsc no service name",
-			err:  errors.New("scard failure: SCARD_E_NO_SERVICE (Service not available.)"),
-			want: true,
-		},
-		{
-			name: "other ccid error",
-			err:  errors.New("scard failure: SCARD_E_NO_READERS_AVAILABLE"),
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ccidServiceUnavailable(tt.err); got != tt.want {
-				t.Fatalf("ccidServiceUnavailable() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestSourceConnectionCloseOnce(t *testing.T) {
 	t.Parallel()
 
