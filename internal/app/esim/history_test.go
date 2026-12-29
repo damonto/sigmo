@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"

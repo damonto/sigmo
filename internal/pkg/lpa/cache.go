@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"slices"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	"github.com/damonto/wwan-go/qcom"

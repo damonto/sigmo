@@ -2,8 +2,8 @@ github.com/ElMostafaIdrassi/goscard v1.0.0 h1:RDG5QrqrQBUoi5MkzM4zILdYf8qDn62daY
 github.com/ElMostafaIdrassi/goscard v1.0.0/go.mod h1:uGOakQe2fFlW2cVlr9cv6x07uelrf0j0aKPbR7jGgfg=
 github.com/coreos/go-oidc/v3 v3.22.0 h1:y8M77qLxyngarwgF2GyM8BNksxlcvofh5o/47cZNA+s=
 github.com/coreos/go-oidc/v3 v3.22.0/go.mod h1:hXahH/nlbP1Mi2E5FvVsIQVa6ZM2UlLSDizduhbtoDw=
-github.com/damonto/euicc-go v1.2.1-0.20261219053740-499d3eecff75 h1:ZZIIlK0WvWsabTNododjRL+4/Vg2SxUkNikEGQlfiXs=
-github.com/damonto/euicc-go v1.2.1-0.20261219053740-499d3eecff75/go.mod h1:o6ME+ulD9+P1RaS2If/oPcjgOhct+3qNi+pXpiV8xEc=
+github.com/damonto/euicc-go v1.2.1-0.20261229072848-ba570e7dd630 h1:WiRKMG1TfAgQcQbUiP3GJ/bFHORgL12nQhBI4ybd4ds=
+github.com/damonto/euicc-go v1.2.1-0.20261229072848-ba570e7dd630/go.mod h1:09YHRNqKnYE6UC4zuzjlnyiHs2eENmiY+No+mds81sg=
 github.com/damonto/ims-go v0.1.7 h1:MB0GdkYh06ujTVvT0XVhuMdUZHDV8UCFcla9cY7gD3w=
 github.com/damonto/ims-go v0.1.7/go.mod h1:CSUAx+RxnxXTdKt3KQT8+zq2Q5kH+qzGd8V5wQ/k7EU=
 github.com/damonto/ts43-go v0.1.6 h1:ZJWkbJ8HtY08XQhIwnmCh6q9bkkh/t4bDMX00x2nL4U=
@@ -100,6 +100,8 @@ github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfv
 github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+github.com/telesma-app/pcsc v0.10.2 h1:WXu73RvySEU1XF6SPey1BmCqy2ArioviSE5d/IUWBRk=
+github.com/telesma-app/pcsc v0.10.2/go.mod h1:Is7BfM1TWdOZL1W4teYxIGFJo36hZVqgJ6zCVv98SWk=
 github.com/things-go/go-socks5 v0.1.4 h1:DF0OvKL4O1pxmSh2J/suagjyGV7+hduBblpldPOuVSM=
 github.com/things-go/go-socks5 v0.1.4/go.mod h1:LZ99kKdQKnpwKv9P1Ilowna9cafg3cmYB/Dr1iagwDg=
 github.com/wlynxg/anet v0.0.5 h1:J3VJGi1gvo0JwZ/P1/Yc/8p63SoW98B5dHkYDmpgvvU=

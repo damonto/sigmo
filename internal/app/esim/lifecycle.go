@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/wwan-go/qcom"
 
 	"github.com/damonto/sigmo/internal/pkg/lpa"

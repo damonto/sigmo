@@ -1,7 +1,7 @@
 package esim
 
 import (
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	appesim "github.com/damonto/sigmo/internal/app/esim"
 )

@@ -17,7 +17,7 @@ import (
 	"github.com/damonto/euicc-go/bertlv"
 	euicchttp "github.com/damonto/euicc-go/http"
 	euicclpa "github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/wwan-go/qcom"
@@ -322,7 +322,7 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 		c.reads.eid++
 		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(62),
 			bertlv.NewValue(bertlv.Application.Primitive(26), bytes.Repeat([]byte{c.eid}, 16))))
-	case *sgp22.ProfileInfoListRequest:
+	case *sgp22.ProfileInfoListRequest[sgp22.ProfileInfo, *sgp22.ProfileInfo]:
 		c.reads.profiles++
 		if c.readErr != nil {
 			return c.readErr
@@ -340,6 +340,10 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 		}
 		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(45), list))
 	case *sgp22.GetEuiccInfoRequest:
+		// Abort download tests before any server request.
+		if request.Version == sgp22.EuiccInfoVersion1 {
+			return errInventoryCard
+		}
 		c.reads.info++
 		if c.readErr != nil {
 			return c.readErr
@@ -360,23 +364,28 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 			return c.operationErr
 		}
 		return resp.UnmarshalBERTLV(successfulProfileWrite(bertlv.ContextSpecific.Constructed(uint64(request.Operation))))
-	case *sgp22.ListNotificationRequest:
-		if request.Filter[sgp22.NotificationEventDelete] && c.operationErr != nil {
-			return c.operationErr
-		}
-		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(40),
-			bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0))))
 	case *sgp22.NotificationSentRequest:
 		c.freeSpace++
 		if c.operationErr != nil {
 			return c.operationErr
 		}
 		return resp.UnmarshalBERTLV(successfulProfileWrite(bertlv.ContextSpecific.Constructed(48)))
-	case *sgp22.GetEuiccChallengeRequest:
-		// End a download attempt before it contacts the SM-DP+ server.
-		return errInventoryCard
 	default:
-		return fmt.Errorf("unexpected card request %T", req)
+		wire, err := req.MarshalBERTLV()
+		if err != nil {
+			return err
+		}
+		if !wire.Tag.Equal(bertlv.ContextSpecific.Constructed(40)) {
+			return fmt.Errorf("unexpected card request %T", req)
+		}
+		if filter := wire.First(bertlv.ContextSpecific.Primitive(1)); filter != nil && c.operationErr != nil {
+			var event sgp22.NotificationEvent
+			if event.UnmarshalBinary(filter.Value) == nil && event == sgp22.NotificationEventDelete {
+				return c.operationErr
+			}
+		}
+		return resp.UnmarshalBERTLV(bertlv.NewChildren(wire.Tag,
+			bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0))))
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"strings"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
 	"github.com/gorilla/websocket"
 

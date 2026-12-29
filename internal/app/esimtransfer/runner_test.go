@@ -11,7 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/sigmo/internal/app/websheet"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"

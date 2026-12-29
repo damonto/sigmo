@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/damonto/euicc-go v1.2.1-0.20261219053740-499d3eecff75
+	github.com/damonto/euicc-go v1.2.1-0.20261229072848-ba570e7dd630
 	github.com/damonto/ims-go v0.1.7
 	github.com/damonto/ts43-go v0.1.6
 	github.com/damonto/wwan-go v0.1.1-0.20261226141943-688b85423822
@@ -58,6 +58,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
+	github.com/telesma-app/pcsc v0.10.2 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect

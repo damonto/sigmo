@@ -11,7 +11,7 @@ import (
 	"github.com/damonto/euicc-go/driver"
 	eccid "github.com/damonto/euicc-go/driver/ccid"
 	"github.com/damonto/euicc-go/driver/iso7816"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
 	"github.com/damonto/wwan-go/at"
 	"github.com/damonto/wwan-go/ccid"

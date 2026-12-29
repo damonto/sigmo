@@ -61,8 +61,9 @@ func newWithChannelFactoryLocked(ctx context.Context, cfg ChannelConfig, factory
 		operation:  operation,
 	}
 	opts := &lpa.Options{
-		Logger: logger,
-		MSS:    currentSettings.FindModem(cfg.ConfigID).MSS,
+		Version: lpa.V2,
+		Logger:  logger,
+		MSS:     currentSettings.FindModem(cfg.ConfigID).MSS,
 	}
 	if err := instance.tryCreateClient(ctx, opts, factory, cfg); err != nil {
 		return nil, err

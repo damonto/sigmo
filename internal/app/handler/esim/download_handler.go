@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	elpa "github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/gorilla/websocket"
 	"github.com/labstack/echo/v5"
 

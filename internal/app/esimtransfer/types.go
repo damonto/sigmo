@@ -5,7 +5,7 @@ import (
 	"errors"
 	"github.com/damonto/sigmo/internal/pkg/carrierconfig"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/app/websheet"
 	"github.com/damonto/sigmo/internal/pkg/lpa"

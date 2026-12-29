@@ -10,7 +10,7 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	euicclpa "github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 

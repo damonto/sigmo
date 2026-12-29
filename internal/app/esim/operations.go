@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	elpa "github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 )

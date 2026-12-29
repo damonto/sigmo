@@ -3,7 +3,7 @@ package esimtransfer
 import (
 	"testing"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func TestProfilePreviewFromIncludesOwner(t *testing.T) {

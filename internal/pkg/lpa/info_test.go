@@ -4,14 +4,14 @@ import (
 	"context"
 	"testing"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/pkg/euicc"
 )
 
 func TestCardInfo(t *testing.T) {
 	const eid = "89049032"
-	card := &sgp22.EUICCInfo2{SASAccreditationNumber: "2.4.0"}
+	card := &sgp22.EUICCInfo2{CardInfo2Fields: sgp22.CardInfo2Fields{SASAccreditationNumber: "2.4.0"}}
 	card.Resources.FreeNonVolatileBytes = 1 << 32
 	card.SigningKeyIDs = [][]byte{{1, 2, 3, 4}}
 	info := cardInfo(eid, card)
