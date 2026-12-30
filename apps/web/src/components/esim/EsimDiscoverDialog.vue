@@ -18,14 +18,13 @@ import type { EsimDiscoverItem } from '@/types/esim'
 const props = defineProps<{
   options: EsimDiscoverItem[]
   isLoading: boolean
-  hasOptions: boolean
   hasSelection: boolean
 }>()
 const emit = defineEmits<{
   (event: 'confirm'): void
 }>()
 const open = defineModel<boolean>('open', { required: true })
-const selectedAddress = defineModel<string>('selectedAddress', { required: true })
+const selectedIndex = defineModel<number>('selectedIndex')
 
 const { t } = useI18n()
 </script>
@@ -46,21 +45,24 @@ const { t } = useI18n()
           <span class="sr-only">{{ t('modemDetail.actions.loading') }}</span>
         </div>
 
-        <div v-else-if="props.hasOptions" class="space-y-2">
-          <RadioGroup v-model="selectedAddress" class="gap-2">
+        <div v-else-if="props.options.length" class="space-y-2">
+          <RadioGroup
+            v-model="selectedIndex"
+            class="gap-2"
+          >
             <label
-              v-for="option in props.options"
-              :key="option.eventId"
+              v-for="(option, index) in props.options"
+              :key="index"
               class="flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2 shadow-sm transition"
               :class="
-                selectedAddress === option.address
+                selectedIndex === index
                   ? 'border-primary/40 bg-primary/5'
                   : 'border-transparent bg-muted/30'
               "
             >
               <RadioGroupItem
-                :id="`discover-${option.eventId}`"
-                :value="option.address"
+                :id="`discover-${index}`"
+                :value="index"
                 class="mt-1"
               />
               <div class="min-w-0 space-y-1">

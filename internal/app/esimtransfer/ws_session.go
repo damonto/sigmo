@@ -25,6 +25,7 @@ const (
 )
 
 type wsSession struct {
+	recordNotSaved bool
 	onProgress     func(string)
 	readerWG       sync.WaitGroup
 	writeMu        sync.Mutex

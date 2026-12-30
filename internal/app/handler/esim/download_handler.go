@@ -78,7 +78,7 @@ func (h *DownloadHandler) Download(c *echo.Context) error {
 	session := newDownloadSession(downloadCtx, conn, cancel)
 	defer session.close()
 
-	opts := &elpa.DownloadOptions{
+	opts := elpa.DownloadOptions{
 		OnProgress: func(stage elpa.DownloadStage) {
 			session.sendIfConnected(downloadServerMessage{
 				Type:  wsTypeProgress,
@@ -110,12 +110,18 @@ func (h *DownloadHandler) Download(c *echo.Context) error {
 		},
 	}
 
-	if err := h.service.Download(downloadCtx, modem, start.SEID, activationCode, opts); err != nil {
+	result, err := h.service.Download(downloadCtx, modem, start.SEID, activationCode, appesim.DownloadOptions{
+		Interaction: opts, ConfirmationCode: strings.TrimSpace(start.ConfirmationCode),
+	})
+	if err != nil {
 		_ = session.send(downloadServerMessage{Type: wsTypeError, Message: err.Error()})
 		return nil
 	}
-
-	_ = session.send(downloadServerMessage{Type: wsTypeCompleted})
+	_ = session.send(downloadServerMessage{
+		Type:                wsTypeCompleted,
+		NotificationPending: result.NotificationError != nil,
+		RecordNotSaved:      result.RecordNotSaved,
+	})
 	return nil
 }
 

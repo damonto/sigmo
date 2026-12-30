@@ -3,6 +3,7 @@ import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import EsimProfileAvatar from '@/components/esim/EsimProfileAvatar.vue'
+import EsimDownloadRecordFields from '@/components/esim/EsimDownloadRecordFields.vue'
 import { profilePLMN } from '@/lib/carrierLogo'
 import {
   Dialog,
@@ -137,6 +138,15 @@ const focusDialogTitle = (event: Event) => {
               </dd>
             </div>
           </dl>
+        </section>
+        <section
+          v-if="open"
+          class="space-y-2"
+        >
+          <h2 class="text-base font-semibold text-foreground">
+            {{ t('esimRecords.details') }}
+          </h2>
+          <EsimDownloadRecordFields :iccid="props.profile.iccid" />
         </section>
       </div>
     </DialogContent>

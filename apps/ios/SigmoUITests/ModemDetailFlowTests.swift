@@ -764,6 +764,20 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["addESIM-se-a"].waitForExistence(timeout: 5))
     }
 
+    func testProfileDownloadInformationAndCopy() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["backToDevices"].waitForExistence(timeout: 5))
+        tapOverviewRow(app.buttons["profileActions-se-a:8986000000000000002"], in: app)
+        tap(app.buttons["profileManagementInfo"], in: app)
+        let code = app.staticTexts["000042"]
+        for _ in 0..<6 where !code.isHittable { app.swipeUp() }
+        XCTAssertTrue(code.isHittable)
+        XCTAssertFalse(app.buttons["Download Information"].exists)
+        code.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        app.buttons["Copy"].tap()
+    }
+
     func testAddESIMRowsAndCopy() {
         let app = launch("detail-discovery-loading")
         let install = app.buttons["addESIM-se-a"]

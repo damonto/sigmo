@@ -61,6 +61,10 @@ SIM branding belongs to `sim_profiles`: `icon` stores the last confirmed image a
 `display_known` distinguishes confirmed branding (including no icon) from a cache
 miss. Both fields use the existing profile identity and transaction lifecycle.
 
+`esim_download_records` keeps the latest successful installation per ICCID, even
+after profile deletion. Matching IDs and confirmation codes are stored in plain
+text in the local database and its backups. The database files use mode `0600`.
+
 Write schema changes in SQL. Register Go migrations in `migrations.go` only when
 data transformations require Go code. sqlc cannot infer schema changes made by
 Go migration functions.

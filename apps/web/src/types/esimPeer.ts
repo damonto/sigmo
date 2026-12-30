@@ -66,6 +66,7 @@ export const parseTransferRequests = (value: unknown): EsimTransferRequest[] =>
 /** Fixed schema shared by all events on a transfer connection. */
 const transferMessageSchema = z.object({
   type: z.string(),
+  recordNotSaved: z.boolean().optional(),
   version: z.number().optional(),
   sourceProfile: profileSchema.optional(),
   sourceName: z.string().optional(),

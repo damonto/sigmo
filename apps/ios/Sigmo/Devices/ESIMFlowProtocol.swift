@@ -22,6 +22,8 @@ struct ESIMServerMessage: Decodable, Sendable {
     var sourceProfile: TransferProfile? = nil
     var sourceName: String? = nil
     var code: String? = nil
+    var notificationPending: Bool? = nil
+    var recordNotSaved: Bool? = nil
 }
 
 struct ESIMClientMessage: Encodable, Sendable {

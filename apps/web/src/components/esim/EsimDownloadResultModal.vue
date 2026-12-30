@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { CheckCircle2, CircleX } from '@lucide/vue'
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import {
   AlertDialog,
@@ -18,12 +19,14 @@ const props = defineProps<{
   message: string
   confirmLabel: string
   tone: 'success' | 'error'
+  notificationPending?: boolean
+  recordNotSaved?: boolean
 }>()
-
 const emit = defineEmits<{
   (event: 'confirm'): void
 }>()
 
+const { t } = useI18n()
 const isError = computed(() => props.tone === 'error')
 const messageClass = computed(() => (isError.value ? 'text-destructive' : 'text-muted-foreground'))
 const iconClass = computed(() => (isError.value ? 'text-destructive' : 'text-emerald-600'))
@@ -47,6 +50,16 @@ const iconComponent = computed(() => (isError.value ? CircleX : CheckCircle2))
           :class="[messageClass, 'min-w-0 w-full whitespace-pre-wrap wrap-break-word text-center']"
         >
           {{ message }}
+          <span
+            v-if="notificationPending"
+            class="mt-2 block"
+            >{{ t('modemDetail.esim.downloadNotificationPending') }}</span
+          >
+          <span
+            v-if="recordNotSaved"
+            class="mt-2 block"
+            >{{ t('esimRecords.notSaved') }}</span
+          >
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>

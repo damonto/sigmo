@@ -11,6 +11,7 @@ func configureESIMTransfer(runtime *Runtime, websheets *websheet.Broker) {
 	runtime.AddFeatures(feature.ESIMTransfer)
 	cfg := transfer.Config{
 		Store:         runtime.Store,
+		Storage:       runtime.Storage,
 		CarrierConfig: runtime.License.CarrierConfig,
 		Registry:      runtime.Registry,
 		LPA:           runtime.LPAClients,

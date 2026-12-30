@@ -6,14 +6,12 @@ import (
 
 	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
 type provisioning struct {
 	clients *lpa.Pool
-}
-
-func newProvisioning(clients *lpa.Pool) *provisioning {
-	return &provisioning{clients: clients}
+	records *storage.Store
 }
 
 func (p *provisioning) Discovery(ctx context.Context, modem *mmodem.Modem, seID string) ([]Discovery, error) {

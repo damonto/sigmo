@@ -18,32 +18,23 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { validateOnInteraction } from '@/lib/formValidation'
+import type { EsimInstallPayload } from '@/types/esim'
 import type { SEItem } from '@/types/se'
 import { type BarcodeFormat, type DetectedBarcode, type EmittedError } from 'vue-qrcode-reader'
 
 const props = withDefaults(
   defineProps<{
-    isDiscovering?: boolean
     allowTransfer?: boolean
     ses?: SEItem[]
   }>(),
   {
-    isDiscovering: false,
     allowTransfer: false,
     ses: () => [],
   },
 )
 
 const emit = defineEmits<{
-  (
-    event: 'confirm',
-    payload: {
-      smdp: string
-      activationCode: string
-      confirmationCode: string
-      seId: string
-    },
-  ): void
+  (event: 'confirm', payload: EsimInstallPayload): void
   (event: 'discover', seId: string): void
   (event: 'transfer', seId: string): void
   (event: 'remote-transfer', seId: string): void
@@ -233,24 +224,6 @@ const openScanDialog = () => {
   scanPaused.value = false
 }
 
-const applyDiscoverAddress = (address: string, seId = implicitSEID.value) => {
-  const normalized = compactEsimValue(address)
-  if (!normalized || isSubmitting.value) return
-  const resolvedSEID = resolveSEID(seId)
-  if (!resolvedSEID) return
-
-  confirmationRequired.value = false
-  form.reset({
-    smdp: normalized,
-    activationCode: '',
-    confirmationCode: '',
-    seId: resolvedSEID,
-  })
-  void form.handleSubmit()
-}
-
-defineExpose({ applyDiscoverAddress })
-
 watch(
   open,
   (value) => {
@@ -312,7 +285,7 @@ watch(scanOpen, (value) => {
               class="shrink-0"
               :aria-label="t('modemDetail.esim.discover')"
               :title="t('modemDetail.esim.discover')"
-              :disabled="props.isDiscovering || !hasSelectedSE"
+              :disabled="!hasSelectedSE"
               @click="emit('discover', resolveSEID(selectedSEID))"
             >
               <CloudDownload class="size-4" />

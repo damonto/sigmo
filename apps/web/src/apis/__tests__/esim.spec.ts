@@ -28,6 +28,33 @@ describe('useEsimApi', () => {
     )
   })
 
+  it.each([
+    ['esim_download_record_not_found', true],
+    ['resource_not_found', false],
+  ] as const)(
+    'distinguishes missing download data from an unavailable endpoint (%s)',
+    async (code, missing) => {
+      const notify = vi.spyOn(notifications, 'notifyError').mockImplementation(() => {})
+      const problem = {
+        type: `https://sigmo.952007.xyz/problems/${code}`,
+        title: 'Not Found',
+        status: 404,
+      }
+      const response = new Response(JSON.stringify(problem), {
+        status: 404,
+        headers: { 'Content-Type': 'application/problem+json' },
+      })
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+      const request = useEsimApi().getDownloadRecord(
+        '8986000000000000001',
+        new AbortController().signal,
+      )
+      if (missing) await expect(request).resolves.toBeNull()
+      else await expect(request).rejects.toMatchObject({ status: 404, error_code: code })
+      expect(notify).not.toHaveBeenCalled()
+    },
+  )
+
   it('loads eSIM transfer source resources', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ sources: [] }), {

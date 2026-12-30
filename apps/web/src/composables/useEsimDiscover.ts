@@ -1,44 +1,47 @@
-import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 
 import { sessionRevision } from '@/lib/authSession'
 import { useEsimApi } from '@/apis/esim'
-import type { EsimDiscoverItem } from '@/types/esim'
+import type { EsimDiscoverItem, EsimInstallPayload } from '@/types/esim'
 
-type Options = {
-  modemId: ComputedRef<string> | Ref<string>
+interface Options {
+  modemId: Readonly<Ref<string>>
   installDialogOpen: Ref<boolean>
-  applyDiscoverAddress: (address: string, seId: string) => void
+  hasSecureElement: (seId: string) => boolean
+  startDownload: (payload: EsimInstallPayload) => void
 }
 
-export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddress }: Options) => {
+/** Starts a download from the event selected for the original secure element. */
+export function useEsimDiscover({ modemId, installDialogOpen, hasSecureElement, startDownload }: Options) {
   const esimApi = useEsimApi()
 
   const discoverDialogOpen = ref(false)
   const discoverOptions = ref<EsimDiscoverItem[]>([])
-  const selectedDiscoverAddress = ref('')
+  const selectedDiscoverIndex = ref<number>()
   const isDiscoverLoading = ref(false)
-  const restoreInstallDialog = ref(false)
   const discoverSEID = ref('')
 
-  const hasDiscoverOptions = computed(() => discoverOptions.value.length > 0)
-  const hasDiscoverSelection = computed(() => selectedDiscoverAddress.value.trim().length > 0)
+  const selectedDownload = computed<EsimInstallPayload | undefined>(() => {
+    const index = selectedDiscoverIndex.value
+    const seId = discoverSEID.value
+    if (index === undefined || !hasSecureElement(seId)) return
+    const entry = discoverOptions.value[index]
+    if (!entry?.address.trim()) return
+    return { seId, smdp: entry.address, activationCode: entry.eventId, confirmationCode: '' }
+  })
+  const hasDiscoverSelection = computed(() => selectedDownload.value !== undefined)
 
   let generation = 0
-  const resetDiscoverState = () => {
-    discoverOptions.value = []
-    selectedDiscoverAddress.value = ''
-  }
+  let restoreInstallDialog = false
 
   const openDiscoverDialog = async (seId: string) => {
     const targetId = modemId.value
     if (!targetId || targetId === 'unknown') return
-    if (!seId.trim()) return
-    if (isDiscoverLoading.value) return
+    if (!hasSecureElement(seId) || discoverDialogOpen.value) return
     const current = ++generation
-    restoreInstallDialog.value = true
+    restoreInstallDialog = true
     installDialogOpen.value = false
     discoverDialogOpen.value = true
-    resetDiscoverState()
     discoverSEID.value = seId
     isDiscoverLoading.value = true
     try {
@@ -53,33 +56,33 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
   }
 
   const confirmDiscoverSelection = () => {
-    const address = selectedDiscoverAddress.value.trim()
-    if (!address) return
-    restoreInstallDialog.value = false
-    applyDiscoverAddress(address, discoverSEID.value)
+    const payload = selectedDownload.value
+    if (!payload) return
+    restoreInstallDialog = false
     discoverDialogOpen.value = false
+    startDownload(payload)
   }
 
-  watch(discoverDialogOpen, (value) => {
-    if (!value) {
-      selectedDiscoverAddress.value = ''
-      if (restoreInstallDialog.value) {
-        installDialogOpen.value = true
-        restoreInstallDialog.value = false
-      }
+  watch(
+    discoverDialogOpen,
+    (open) => {
+      if (open) return
+      generation++
+      isDiscoverLoading.value = false
+      discoverOptions.value = []
+      selectedDiscoverIndex.value = undefined
       discoverSEID.value = ''
-    }
-  })
+      if (restoreInstallDialog) installDialogOpen.value = true
+      restoreInstallDialog = false
+    },
+    { flush: 'sync' },
+  )
 
   watch(
     [modemId, sessionRevision],
     () => {
-      generation++
-      isDiscoverLoading.value = false
+      restoreInstallDialog = false
       discoverDialogOpen.value = false
-      restoreInstallDialog.value = false
-      discoverSEID.value = ''
-      resetDiscoverState()
     },
     { flush: 'sync' },
   )
@@ -87,9 +90,8 @@ export const useEsimDiscover = ({ modemId, installDialogOpen, applyDiscoverAddre
   return {
     discoverDialogOpen,
     discoverOptions,
-    selectedDiscoverAddress,
+    selectedDiscoverIndex,
     isDiscoverLoading,
-    hasDiscoverOptions,
     hasDiscoverSelection,
     openDiscoverDialog,
     confirmDiscoverSelection,

@@ -110,9 +110,10 @@ describe('useEsimTransfer', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
     expect(socket?.sent).toHaveLength(1)
 
-    socket?.message({ type: 'completed' })
+    socket?.message({ type: 'completed', recordNotSaved: true })
     transfer.startTransfer('target-se')
     expect(transfer.state.value).toBe(TRANSFER_STATE.completed)
+    expect(transfer.recordNotSaved.value).toBe(true)
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 

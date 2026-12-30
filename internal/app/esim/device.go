@@ -15,7 +15,7 @@ func (s *Service) Discover(ctx context.Context, device *mmodem.Modem, seID strin
 }
 
 // Download provisions a profile with caller-owned interaction callbacks.
-func (s *Service) Download(ctx context.Context, device *mmodem.Modem, seID string, code *elpa.ActivationCode, opts *elpa.DownloadOptions) error {
+func (s *Service) Download(ctx context.Context, device *mmodem.Modem, seID string, code *elpa.ActivationCode, opts DownloadOptions) (DownloadResult, error) {
 	return s.provisioning.Download(ctx, device, seID, code, opts)
 }
 

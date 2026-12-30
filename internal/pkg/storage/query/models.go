@@ -19,6 +19,15 @@ type AuthSession struct {
 	RevokedAt int64
 }
 
+type EsimDownloadRecord struct {
+	Iccid            string
+	Name             string
+	Smdp             string
+	MatchingID       string
+	ConfirmationCode string
+	DownloadedAt     int64
+}
+
 type NativePushSubscription struct {
 	ID             string
 	InstallationID string

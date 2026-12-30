@@ -33,6 +33,12 @@ struct ESIMStatusPage<Controls: View>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if state.phase == .preview || state.phase == .completed || state.phase == .failed {
                 VStack(spacing: 12) {
+                    if state.notificationPending {
+                        Text("detail.installationNotificationPending").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if state.recordNotSaved {
+                        Text("esimRecords.notSaved").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if state.phase == .preview {
                         AsyncActionButton(id: "confirmESIMPreview", contentMaxWidth: .infinity, action: { await state.send(.init(type: "confirm", accept: true)) }) {
                             Text("detail.confirmDownload")

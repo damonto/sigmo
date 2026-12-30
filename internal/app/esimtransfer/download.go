@@ -9,9 +9,16 @@ import (
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
 
+	"github.com/damonto/sigmo/internal/app/esim"
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
+
+type targetProfileClient interface {
+	esim.ProfileDownloader
+	Discovery(context.Context, string) ([]*sgp22.EventEntry, error)
+	Close() error
+}
 
 func (s *transferRunner) downloadAndCompleteActivation(ctx context.Context, session *wsSession, active *transferState, result *ts43.Result, downloadConfig ts43.DownloadConfig) (*ts43.Result, error) {
 	iccid, err := s.downloadProfile(ctx, session, active.target, active.targetLPA, downloadConfig)
@@ -32,7 +39,7 @@ func (s *transferRunner) downloadAndCompleteActivation(ctx context.Context, sess
 	return next, err
 }
 
-func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession, target *mmodem.Modem, targetLPA *ilpa.Lease, downloadConfig ts43.DownloadConfig) (sgp22.ICCID, error) {
+func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession, target *mmodem.Modem, targetLPA esim.ProfileDownloader, downloadConfig ts43.DownloadConfig) (sgp22.ICCID, error) {
 	ac, err := activationCode(downloadConfig)
 	if err != nil {
 		return nil, err
@@ -45,7 +52,7 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 		}
 	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageDownloading})
-	result, err := targetLPA.DownloadProfile(ctx, ac, &elpa.DownloadOptions{
+	interaction := elpa.DownloadOptions{
 		Device: elpa.DeviceInfo{IMEI: imei},
 		OnProgress: func(stage elpa.DownloadStage) {
 			session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: string(stage)})
@@ -74,25 +81,21 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 			}
 			return nil
 		},
+	}
+	result, err := esim.InstallProfile(ctx, targetLPA, s.records, ac, esim.DownloadOptions{
+		Interaction: interaction, TargetICCID: downloadConfig.ProfileICCID,
 	})
+	session.recordNotSaved = result.RecordNotSaved
 	if err != nil {
 		return nil, fmt.Errorf("download transferred profile: %w", err)
 	}
-	var iccid sgp22.ICCID
-	if result != nil && result.Notification != nil {
-		iccid = result.Notification.ICCID
+	if result.NotificationError != nil {
+		return nil, fmt.Errorf("send transferred profile installation notification: %w", result.NotificationError)
 	}
-	if len(iccid) == 0 && downloadConfig.ProfileICCID != "" {
-		parsed, err := sgp22.NewICCID(downloadConfig.ProfileICCID)
-		if err != nil {
-			return nil, fmt.Errorf("parse transferred ICCID: %w", err)
-		}
-		iccid = parsed
-	}
-	if len(iccid) == 0 {
+	if len(result.ICCID) == 0 {
 		return nil, errors.New("transferred profile ICCID is missing")
 	}
-	return iccid, nil
+	return result.ICCID, nil
 }
 
 func (s *transferRunner) enableTargetProfile(ctx context.Context, target *mmodem.Modem, seID string, iccid sgp22.ICCID) error {

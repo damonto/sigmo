@@ -69,13 +69,19 @@ type downloadESIMInput struct {
 
 func downloadESIMModemIDs(input downloadESIMInput) []string { return []string{input.ModemID} }
 
-func (t *coreTools) downloadESIMProfile(ctx context.Context, req *mcp.CallToolRequest, _ mcpauth.Grant, input downloadESIMInput) (successOutput, error) {
+type downloadESIMOutput struct {
+	Success             bool `json:"success" jsonschema:"whether the profile was installed"`
+	NotificationPending bool `json:"notificationPending,omitempty" jsonschema:"the carrier still needs to receive the installation notification"`
+	RecordNotSaved      bool `json:"recordNotSaved,omitempty" jsonschema:"the eSIM was installed but its download information could not be saved"`
+}
+
+func (t *coreTools) downloadESIMProfile(ctx context.Context, req *mcp.CallToolRequest, _ mcpauth.Grant, input downloadESIMInput) (downloadESIMOutput, error) {
 	activationCode, err := t.esim.ActivationCode(ctx, input.ModemID, input.SMDP, input.MatchingID)
 	if err != nil {
-		return successOutput{}, OperationError("prepare eSIM download", err)
+		return downloadESIMOutput{}, OperationError("prepare eSIM download", err)
 	}
 	var interactionErr error
-	opts := &elpa.DownloadOptions{
+	opts := elpa.DownloadOptions{
 		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
 			if strong {
 				interactionErr = NewToolError("interaction_required", "this profile requires strong user confirmation", nil)
@@ -123,14 +129,18 @@ func (t *coreTools) downloadESIMProfile(ctx context.Context, req *mcp.CallToolRe
 			return code, interactionErr
 		},
 	}
-	downloadErr := t.esim.DownloadProfile(ctx, input.ModemID, input.SEID, activationCode, opts)
+	result, downloadErr := t.esim.DownloadProfile(ctx, input.ModemID, input.SEID, activationCode, appesim.DownloadOptions{Interaction: opts})
 	if interactionErr != nil {
-		return successOutput{}, interactionErr
+		return downloadESIMOutput{}, interactionErr
 	}
 	if downloadErr != nil {
-		return successOutput{}, OperationError("download eSIM profile", downloadErr)
+		return downloadESIMOutput{}, OperationError("download eSIM profile", downloadErr)
 	}
-	return successOutput{Success: true}, nil
+	return downloadESIMOutput{
+		Success:             true,
+		NotificationPending: result.NotificationError != nil,
+		RecordNotSaved:      result.RecordNotSaved,
+	}, nil
 }
 
 func booleanSchema(name string, description string) map[string]any {

@@ -11,6 +11,7 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
 type SourceType string
@@ -38,6 +39,7 @@ var (
 type Config struct {
 	CarrierConfig func(context.Context) (*carrierconfig.Config, error)
 	Store         *settings.Store
+	Storage       *storage.Store
 	Registry      *mmodem.Registry
 	LPA           *lpa.Pool
 	EnableProfile func(context.Context, *mmodem.Modem, string, sgp22.ICCID) error

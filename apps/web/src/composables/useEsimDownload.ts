@@ -2,21 +2,16 @@ import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
 import { sessionRevision } from '@/lib/authSession'
 import { resolveAPIWebSocketURL } from '@/lib/apiUrl'
-import type { EsimDownloadPreview } from '@/types/esim'
+import type { EsimDownloadPreview, EsimInstallPayload } from '@/types/esim'
 
 export type EsimDownloadState =
   'idle' | 'connecting' | 'progress' | 'preview' | 'confirmation' | 'completed' | 'error'
 
 export type EsimDownloadStage = 'initializing' | 'connecting' | 'installing' | ''
 
-type InstallPayload = {
-  seId: string
-  smdp: string
-  activationCode: string
-  confirmationCode: string
-}
-
 type DownloadServerMessage = {
+  notificationPending?: boolean
+  recordNotSaved?: boolean
   type: string
   stage?: string
   profile?: EsimDownloadPreview
@@ -46,7 +41,7 @@ const installingTickMs = 400
 const installingStep = 2
 const compactEsimValue = (value: string) => value.replace(/\s+/g, '')
 
-const normalizeInstallPayload = (payload: InstallPayload): InstallPayload => ({
+const normalizeInstallPayload = (payload: EsimInstallPayload): EsimInstallPayload => ({
   seId: payload.seId.trim(),
   smdp: compactEsimValue(payload.smdp),
   activationCode: compactEsimValue(payload.activationCode),
@@ -59,6 +54,8 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
   const progress = ref(0)
   const errorType = ref<DownloadErrorType>('none')
   const errorMessage = ref('')
+  const notificationPending = ref(false)
+  const recordNotSaved = ref(false)
   const previewProfile = ref<EsimDownloadPreview | null>(null)
 
   let ws: WebSocket | null = null
@@ -75,6 +72,8 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     progress.value = 0
     errorType.value = 'none'
     errorMessage.value = ''
+    notificationPending.value = false
+    recordNotSaved.value = false
     previewProfile.value = null
   }
 
@@ -149,6 +148,8 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
         stopInstallingTimer()
         return
       case 'completed':
+        notificationPending.value = message.notificationPending === true
+        recordNotSaved.value = message.recordNotSaved === true
         downloadState.value = 'completed'
         setProgress(100)
         stopInstallingTimer()
@@ -156,6 +157,7 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
         options?.onCompleted?.()
         return
       case 'error':
+        recordNotSaved.value = message.recordNotSaved === true
         downloadState.value = 'error'
         errorType.value = 'failed'
         errorMessage.value = message.message?.trim() ?? ''
@@ -171,7 +173,7 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     ['connecting', 'progress', 'confirmation', 'preview'].includes(downloadState.value),
   )
 
-  const startDownload = (payload: InstallPayload) => {
+  const startDownload = (payload: EsimInstallPayload) => {
     if (!modemId.value || modemId.value === 'unknown') return
     closeWebSocket()
     resetState()
@@ -265,6 +267,8 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     progress,
     errorType,
     errorMessage,
+    notificationPending,
+    recordNotSaved,
     previewProfile,
     downloadedName,
     startDownload,

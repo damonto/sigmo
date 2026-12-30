@@ -4,6 +4,8 @@ import { useEsimDownload } from './useEsimDownload'
 import { useNavigationGuard } from './useNavigationGuard'
 
 interface DownloadResult {
+  notificationPending?: boolean
+  recordNotSaved: boolean
   tone: 'success' | 'error'
   title: string
   message: string
@@ -23,6 +25,8 @@ export function useEsimDownloadDialogs(
     progress,
     errorType,
     errorMessage,
+    notificationPending,
+    recordNotSaved,
     previewProfile,
     downloadedName,
     startDownload,
@@ -64,6 +68,7 @@ export function useEsimDownloadDialogs(
           : t('modemDetail.esim.downloadErrorFallback')
       return {
         tone: 'error',
+        recordNotSaved: recordNotSaved.value,
         title: t('modemDetail.esim.downloadErrorTitle'),
         message: errorMessage.value || fallback,
       }
@@ -72,6 +77,8 @@ export function useEsimDownloadDialogs(
       const name = downloadedName.value || t('modemDetail.esim.downloadCompletedFallbackName')
       return {
         tone: 'success',
+        notificationPending: notificationPending.value,
+        recordNotSaved: recordNotSaved.value,
         title: t('modemDetail.esim.downloadCompletedTitle'),
         message: t('modemDetail.esim.downloadCompletedMessage', { name }),
       }

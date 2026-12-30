@@ -30,10 +30,10 @@ func (s *Service) DiscoverProfiles(ctx context.Context, modemID string, seID str
 }
 
 // DownloadProfile provisions a profile using caller-owned interaction callbacks.
-func (s *Service) DownloadProfile(ctx context.Context, modemID string, seID string, activationCode *elpa.ActivationCode, opts *elpa.DownloadOptions) error {
+func (s *Service) DownloadProfile(ctx context.Context, modemID string, seID string, activationCode *elpa.ActivationCode, opts DownloadOptions) (DownloadResult, error) {
 	device, err := s.registry.Find(ctx, modemID)
 	if err != nil {
-		return err
+		return DownloadResult{}, err
 	}
 	return s.provisioning.Download(ctx, device, seID, activationCode, opts)
 }

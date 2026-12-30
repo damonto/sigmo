@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { CarrierWebsheetInfo } from '@/types/websheet'
 import type { Reminder } from '@/types/reminder'
 
@@ -40,6 +42,26 @@ export type EsimDiscoverItem = {
 }
 
 export type EsimDiscoverResponse = EsimDiscoverItem[]
+
+/** Activation parameters for one download on the selected secure element. */
+export interface EsimInstallPayload {
+  seId: string
+  smdp: string
+  activationCode: string
+  confirmationCode: string
+}
+
+/** The latest successful installation of the requested ICCID on this server. */
+export const esimDownloadRecordSchema = z.object({
+  iccid: z.string(),
+  name: z.string(),
+  smdp: z.string(),
+  matchingId: z.string(),
+  confirmationCode: z.string(),
+  downloadedAt: z.string(),
+})
+
+export type EsimDownloadRecord = z.infer<typeof esimDownloadRecordSchema>
 
 export type EsimDownloadPreview = {
   iccid: string

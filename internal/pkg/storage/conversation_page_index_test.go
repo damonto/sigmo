@@ -133,6 +133,7 @@ func TestConversationHistoryIndexUpgradeRollsBackAndPreservesData(t *testing.T) 
 	for _, statement := range []string{
 		`DROP TABLE sim_automations`,
 		`DROP TABLE internet_speed_tests`,
+		`DROP TABLE esim_download_records`,
 		`DROP INDEX idx_messages_conversation_time`,
 		`DELETE FROM goose_db_version WHERE version_id >= 11`,
 		`CREATE TRIGGER reject_history_index BEFORE INSERT ON goose_db_version

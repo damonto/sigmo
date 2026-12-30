@@ -31,8 +31,8 @@ type Handlers = {
   onUserInput: (input: TransferUserInput | null) => void
   onSourceDeletion: (iccid: string) => void
   onWebsheet: (websheet: CarrierWebsheetInfo | null) => void
-  onCompleted: () => void
-  onError: (message: string) => void
+  onCompleted: (recordNotSaved: boolean) => void
+  onError: (message: string, recordNotSaved?: boolean) => void
 }
 
 export const useEsimTransferSession = (handlers: Handlers) => {
@@ -117,11 +117,11 @@ export const useEsimTransferSession = (handlers: Handlers) => {
           handlers.onWebsheet(message.websheet ?? null)
           return
         case TRANSFER_MESSAGE.completed:
-          handlers.onCompleted()
+          handlers.onCompleted(message.recordNotSaved === true)
           close()
           return
         case TRANSFER_MESSAGE.error:
-          handlers.onError(message.code || message.message || '')
+          handlers.onError(message.code || message.message || '', message.recordNotSaved)
           close()
           return
         default:

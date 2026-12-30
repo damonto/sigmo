@@ -17,19 +17,20 @@ type wsClientMessage struct {
 }
 
 type wsServerMessage struct {
-	Version       int                `json:"version,omitempty"`
-	Card          *cardRequest       `json:"card,omitempty"`
-	Profiles      []ProfileResponse  `json:"profiles,omitempty"`
-	Type          string             `json:"type"`
-	Stage         string             `json:"stage,omitempty"`
-	Message       string             `json:"message,omitempty"`
-	ICCID         string             `json:"iccid,omitempty"`
-	Input         *wsUserInputPrompt `json:"input,omitempty"`
-	Profile       *downloadPreview   `json:"profile,omitempty"`
-	Websheet      *websheet.Info     `json:"websheet,omitempty"`
-	SourceProfile *ProfileResponse   `json:"sourceProfile,omitempty"`
-	SourceName    string             `json:"sourceName,omitempty"`
-	Code          string             `json:"code,omitempty"`
+	RecordNotSaved bool               `json:"recordNotSaved,omitempty"`
+	Version        int                `json:"version,omitempty"`
+	Card           *cardRequest       `json:"card,omitempty"`
+	Profiles       []ProfileResponse  `json:"profiles,omitempty"`
+	Type           string             `json:"type"`
+	Stage          string             `json:"stage,omitempty"`
+	Message        string             `json:"message,omitempty"`
+	ICCID          string             `json:"iccid,omitempty"`
+	Input          *wsUserInputPrompt `json:"input,omitempty"`
+	Profile        *downloadPreview   `json:"profile,omitempty"`
+	Websheet       *websheet.Info     `json:"websheet,omitempty"`
+	SourceProfile  *ProfileResponse   `json:"sourceProfile,omitempty"`
+	SourceName     string             `json:"sourceName,omitempty"`
+	Code           string             `json:"code,omitempty"`
 }
 
 type wsUserInputPrompt struct {

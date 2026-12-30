@@ -4,25 +4,45 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"time"
 
 	elpa "github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
-func (p *provisioning) Download(ctx context.Context, modem *mmodem.Modem, seID string, activationCode *elpa.ActivationCode, opts *elpa.DownloadOptions) error {
-	if opts == nil {
-		return errors.New("download options required")
-	}
-	options := *opts
+// DownloadOptions contains the interaction and fallback information for this installation.
+type DownloadOptions struct {
+	Interaction      elpa.DownloadOptions
+	ConfirmationCode string
+	TargetICCID      string
+}
+
+// DownloadResult describes a confirmed installation and any outstanding follow-up.
+type DownloadResult struct {
+	ICCID             sgp22.ICCID
+	NotificationError error
+	RecordNotSaved    bool
+}
+
+// ProfileDownloader returns the card's installation receipt on the current channel.
+type ProfileDownloader interface {
+	DownloadProfile(context.Context, *elpa.ActivationCode, *elpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error)
+}
+
+func (p *provisioning) Download(ctx context.Context, modem *mmodem.Modem, seID string, activationCode *elpa.ActivationCode, opts DownloadOptions) (DownloadResult, error) {
 	imei, err := modem.ThreeGPP().IMEI(ctx)
 	if err != nil {
-		return fmt.Errorf("read modem IMEI: %w", err)
+		return DownloadResult{}, fmt.Errorf("read modem IMEI: %w", err)
 	}
-	options.Device.IMEI = imei
+	opts.Interaction.Device.IMEI = imei
 	client, err := p.clients.Acquire(ctx, modem, seID)
 	if err != nil {
-		return fmt.Errorf("create LPA client: %w", err)
+		return DownloadResult{}, fmt.Errorf("create LPA client: %w", err)
 	}
 	defer func() {
 		if cerr := client.Close(); cerr != nil {
@@ -30,8 +50,98 @@ func (p *provisioning) Download(ctx context.Context, modem *mmodem.Modem, seID s
 		}
 	}()
 
-	if err := client.Download(ctx, activationCode, &options); err != nil {
-		return fmt.Errorf("download profile: %w", err)
+	result, err := InstallProfile(ctx, client, p.records, activationCode, opts)
+	if err != nil {
+		return result, fmt.Errorf("download profile: %w", err)
+	}
+	return result, nil
+}
+
+// InstallProfile uses the caller's leased channel and archives only a successful card receipt.
+func InstallProfile(ctx context.Context, client ProfileDownloader, records *storage.Store, code *elpa.ActivationCode, opts DownloadOptions) (DownloadResult, error) {
+	record := storage.ESIMDownloadRecord{ConfirmationCode: opts.ConfirmationCode}
+	if code != nil {
+		record.MatchingID = code.MatchingID
+		if code.SMDP != nil {
+			record.SMDP = code.SMDP.Host
+		}
+	}
+	interaction := opts.Interaction
+	var previewICCID sgp22.ICCID
+	if confirm := interaction.Confirm; confirm != nil {
+		interaction.Confirm = func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
+			if err := confirm(ctx, info, strong); err != nil {
+				return err
+			}
+			previewICCID = info.ICCID
+			record.Name = profileDisplayName(info)
+			if record.Name == "" {
+				record.Name = info.ServiceProviderName
+			}
+			return nil
+		}
+	}
+	if getCode := interaction.GetConfirmationCode; getCode != nil {
+		interaction.GetConfirmationCode = func(ctx context.Context) (string, error) {
+			value, err := getCode(ctx)
+			if err == nil {
+				record.ConfirmationCode = value
+			}
+			return value, err
+		}
+	}
+	receipt, downloadErr := client.DownloadProfile(ctx, code, &interaction)
+	if downloadErr != nil && !errors.Is(downloadErr, elpa.ErrNotificationPending) {
+		return DownloadResult{}, downloadErr
+	}
+	if receipt == nil {
+		if downloadErr == nil {
+			downloadErr = errors.New("missing eSIM installation receipt")
+		}
+		return DownloadResult{}, downloadErr
+	}
+	if err := receipt.Valid(); err != nil {
+		if downloadErr != nil {
+			return DownloadResult{}, downloadErr
+		}
+		return DownloadResult{}, err
+	}
+	result := DownloadResult{
+		ICCID:             installedICCID(receipt, previewICCID, opts.TargetICCID),
+		NotificationError: downloadErr,
+	}
+	if len(result.ICCID) == 0 {
+		slog.Warn("installed eSIM has no identifiable ICCID")
+		result.RecordNotSaved = true
+		return result, nil
+	}
+	record.ICCID = result.ICCID.String()
+	record.DownloadedAt = time.Now().UTC()
+	if record.SMDP == "" && receipt.Notification != nil {
+		record.SMDP = receipt.Notification.Address
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := records.SaveESIMDownloadRecord(saveCtx, record); err != nil {
+		slog.Warn("archive installed eSIM download", "error", err)
+		result.RecordNotSaved = true
+	}
+	return result, nil
+}
+
+func installedICCID(receipt *sgp22.LoadBoundProfilePackageResponse, preview sgp22.ICCID, target string) sgp22.ICCID {
+	if receipt.Notification != nil && validICCID(receipt.Notification.ICCID) {
+		return receipt.Notification.ICCID
+	}
+	if validICCID(preview) {
+		return preview
+	}
+	if iccid, err := sgp22.NewICCID(target); err == nil && validICCID(iccid) {
+		return iccid
 	}
 	return nil
+}
+
+func validICCID(iccid sgp22.ICCID) bool {
+	return len(iccid) == 10 && strings.Trim(iccid.String(), "0123456789") == ""
 }

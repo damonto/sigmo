@@ -17,6 +17,7 @@ import (
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
 const (
@@ -49,6 +50,7 @@ type transferRunner struct {
 	peer          *peerClient
 	allowed       func() bool
 	store         *settings.Store
+	records       *storage.Store
 	registry      *mmodem.Registry
 	lpaClients    *ilpa.Pool
 	enableProfile func(context.Context, *mmodem.Modem, string, sgp22.ICCID) error
@@ -59,6 +61,7 @@ type transferRunner struct {
 func newTransferRunner(opts Config) *transferRunner {
 	return &transferRunner{
 		store:         opts.Store,
+		records:       opts.Storage,
 		carrierConfig: opts.CarrierConfig,
 		registry:      opts.Registry,
 		lpaClients:    opts.LPA,
@@ -97,7 +100,7 @@ type transferState struct {
 	source          *sourceConnection
 	target          *mmodem.Modem
 	targetSEID      string
-	targetLPA       *ilpa.Lease
+	targetLPA       targetProfileClient
 	targetChannel   *activationChannel
 	ts43Client      *ts43.Client
 	logger          *slog.Logger
@@ -235,16 +238,16 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 			code = "transfer_result_uncertain"
 			_ = s.peer.finish(sessionCtx, "failed")
 		}
-		_ = session.send(wsServerMessage{Type: wsTypeError, Code: code, Message: err.Error()})
+		_ = session.send(wsServerMessage{Type: wsTypeError, Code: code, Message: err.Error(), RecordNotSaved: session.recordNotSaved})
 		return nil
 	}
 	if s.peer != nil {
 		if err := s.peer.finish(sessionCtx, "completed"); err != nil {
-			session.sendIfConnected(wsServerMessage{Type: wsTypeError, Code: "transfer_result_uncertain", Message: "check both devices before retrying"})
+			session.sendIfConnected(wsServerMessage{Type: wsTypeError, Code: "transfer_result_uncertain", Message: "check both devices before retrying", RecordNotSaved: session.recordNotSaved})
 			return nil
 		}
 	}
-	_ = session.send(wsServerMessage{Type: wsTypeCompleted})
+	_ = session.send(wsServerMessage{Type: wsTypeCompleted, RecordNotSaved: session.recordNotSaved})
 	return nil
 }
 

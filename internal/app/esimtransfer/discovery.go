@@ -7,11 +7,9 @@ import (
 
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
-
-	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 )
 
-func smdsDownloadConfig(ctx context.Context, targetLPA *ilpa.Lease, event ts43.SMDSDiscoveryEvent) (ts43.DownloadConfig, error) {
+func smdsDownloadConfig(ctx context.Context, targetLPA targetProfileClient, event ts43.SMDSDiscoveryEvent) (ts43.DownloadConfig, error) {
 	if err := ctx.Err(); err != nil {
 		return ts43.DownloadConfig{}, err
 	}

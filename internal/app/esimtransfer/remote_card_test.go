@@ -16,6 +16,13 @@ import (
 
 func remoteCardPeer(t *testing.T, action func(context.Context, *remoteCard) error) (*websocket.Conn, <-chan error) {
 	t.Helper()
+	return transferSessionPeer(t, func(ctx context.Context, session *wsSession) error {
+		return action(ctx, newRemoteCard(session, "reader"))
+	})
+}
+
+func transferSessionPeer(t *testing.T, action func(context.Context, *wsSession) error) (*websocket.Conn, <-chan error) {
+	t.Helper()
 	done := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		conn, err := testWSUpgrader.Upgrade(w, req, nil)
@@ -27,7 +34,7 @@ func remoteCardPeer(t *testing.T, action func(context.Context, *remoteCard) erro
 		defer cancel()
 		session := newWSSession(ctx, conn, cancel)
 		defer session.close()
-		done <- action(ctx, newRemoteCard(session, "reader"))
+		done <- action(ctx, session)
 	}))
 	t.Cleanup(server.Close)
 	conn := dialTestWebSocket(t, server.URL)

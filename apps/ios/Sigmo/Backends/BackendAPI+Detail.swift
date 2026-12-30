@@ -1,6 +1,25 @@
 import Foundation
 
+struct ESIMDownloadRecord: Decodable, Sendable {
+    let iccid: String
+    let name: String
+    let smdp: String
+    let matchingId: String
+    let confirmationCode: String
+    @BackendTimestamp var downloadedAt: String
+}
+
 extension BackendAPI {
+    func esimDownloadRecord(_ iccid: String, token: String?) async throws -> ESIMDownloadRecord? {
+        do {
+            let record: ESIMDownloadRecord = try await decode(["esim-download-records", iccid], token: token)
+            guard record.iccid == iccid else { throw BackendFailure.local("api.invalidResponse") }
+            return record
+        } catch let error as BackendFailure where error.status == 404 && error.code == "esim_download_record_not_found" {
+            return nil
+        }
+    }
+
     func secureElements(_ modem: String, token: String?) async throws -> SecureElements {
         try await decode(["modems", modem, "secure-elements"], token: token, timeout: .hardware)
     }

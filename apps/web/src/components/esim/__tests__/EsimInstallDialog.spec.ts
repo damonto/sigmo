@@ -176,19 +176,6 @@ describe('EsimInstallDialog', () => {
     })
   })
 
-  it('submits a discovered address through form validation', async () => {
-    const wrapper = mountDialog(false, [{ id: 'default', label: 'eUICC' }])
-    await flushPromises()
-
-    wrapper.vm.applyDiscoverAddress(' sm dp.example.com ')
-
-    await vi.waitFor(() => {
-      expect(wrapper.emitted('confirm')).toEqual([
-        [{ smdp: 'smdp.example.com', activationCode: '', confirmationCode: '', seId: 'default' }],
-      ])
-    })
-  })
-
   it('requires a confirmation code from LPA data and clears that requirement on reopen', async () => {
     const wrapper = mountDialog(false, [{ id: 'default', label: 'eUICC' }])
     await flushPromises()

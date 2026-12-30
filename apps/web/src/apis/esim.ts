@@ -1,5 +1,7 @@
 import { fetchJson } from '@/lib/fetch'
+import { isApiError } from '@/lib/apiProblem'
 import { invalidateCommunicationDirectory } from '@/apis/communication'
+import { esimDownloadRecordSchema } from '@/types/esim'
 
 import type {
   EsimDiscoverResponse,
@@ -9,6 +11,28 @@ import type {
 } from '@/types/esim'
 
 export const useEsimApi = () => {
+  const getDownloadRecord = async (iccid: string, signal: AbortSignal) => {
+    try {
+      const value = await fetchJson<unknown>(
+        `esim-download-records/${encodeURIComponent(iccid)}`,
+        { signal, cache: 'no-store' },
+        true,
+      )
+      const record = esimDownloadRecordSchema.parse(value)
+      if (record.iccid !== iccid) throw new Error('Unexpected download record ICCID')
+      return record
+    } catch (error) {
+      if (
+        isApiError(error) &&
+        error.status === 404 &&
+        error.error_code === 'esim_download_record_not_found'
+      ) {
+        return null
+      }
+      throw error
+    }
+  }
+
   const getEsims = async (id: string) => {
     const result = await fetchJson<EsimProfilesResponse>(`modems/${id}/esim-profiles`)
     invalidateCommunicationDirectory()
@@ -81,6 +105,7 @@ export const useEsimApi = () => {
   }
 
   return {
+    getDownloadRecord,
     getEsims,
     discoverEsims,
     updateEsimNickname,

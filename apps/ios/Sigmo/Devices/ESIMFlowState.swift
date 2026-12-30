@@ -37,6 +37,8 @@ final class ESIMFlowState: Identifiable {
         }
     }
     private(set) var busy = false
+    private(set) var notificationPending = false
+    private(set) var recordNotSaved = false
     var stepID: UUID { transition.stepID }
     var sending: Bool { transition.sending }
     private(set) var cancelling = false
@@ -224,6 +226,8 @@ final class ESIMFlowState: Identifiable {
     }
 
     private func prepare() {
+        notificationPending = false
+        recordNotSaved = false
         revision += 1
         busy = false
         cancelling = false
@@ -295,6 +299,10 @@ final class ESIMFlowState: Identifiable {
         }
         if case .failed(let error) = validated { failure = error }
         transition.apply(validated, transfer: transfer)
+        if phase == .completed || phase == .failed {
+            notificationPending = event.notificationPending == true
+            recordNotSaved = event.recordNotSaved == true
+        }
     }
 
     func send(_ message: ESIMClientMessage) async {

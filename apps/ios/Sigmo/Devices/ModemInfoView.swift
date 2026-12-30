@@ -120,7 +120,8 @@ struct ESIMProfileInfoView: View {
     let profileID: String
     var body: some View {
         if state.session.canAccessDevices, let profile = state.groups.flatMap(\.profiles).first(where: { $0.id == profileID }) {
-            ESIMProfileInfoContent(profile: profile)
+            ESIMProfileInfoContent(session: state.session, profile: profile)
+                .id(profile.id).id(state.session.incarnationID).id(state.session.accessRevision)
         } else {
             ContentUnavailableView("devices.unavailable", systemImage: "simcard")
         }
@@ -128,7 +129,14 @@ struct ESIMProfileInfoView: View {
 }
 
 private struct ESIMProfileInfoContent: View {
+    let session: BackendSession
     let profile: ESIMProfile
+    private enum DownloadState {
+        case loading, missing, loaded(ESIMDownloadRecord), failed(BackendFailure)
+    }
+    @State private var downloadState = DownloadState.loading
+    @State private var attempt = 0
+
     var body: some View {
         Form {
             Section {
@@ -148,6 +156,56 @@ private struct ESIMProfileInfoContent: View {
                 DetailValue(title: "GID1", value: profile.profileOwner.gid1)
                 DetailValue(title: "GID2", value: profile.profileOwner.gid2)
             }
-        }.navigationTitle("detail.profileDetails").navigationBarTitleDisplayMode(.inline)
+            Section("esimRecords.details") {
+                downloadFields
+            }
+        }
+        .navigationTitle("detail.profileDetails")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: attempt) { await loadDownloadRecord() }
+        .onDisappear { downloadState = .loading }
+    }
+
+    @ViewBuilder private var downloadFields: some View {
+        switch downloadState {
+        case .loading:
+            ProgressView()
+        case .missing:
+            Text("esimRecords.missing").foregroundStyle(.secondary)
+        case .failed(let failure):
+            Text(failure.message)
+            Button("common.retry") { attempt += 1 }
+        case .loaded(let record):
+            downloadField("configuration.name", record.name)
+            downloadField("modem.iccid", record.iccid)
+            downloadField("detail.smdp", record.smdp)
+            downloadField("esimRecords.matchingId", record.matchingId)
+            downloadField("detail.confirmationCode", record.confirmationCode)
+            DetailValue(title: "esimRecords.downloadedAt", value: record.downloadedAt, copyable: true,
+                        displayValue: record.$downloadedAt?.formatted())
+        }
+    }
+
+    private func downloadField(_ title: String, _ value: String) -> some View {
+        DetailValue(title: title, value: value, copyable: true,
+                    displayValue: value.isEmpty ? detailText("esimRecords.notProvided") : nil)
+    }
+
+    private func loadDownloadRecord() async {
+        let iccid = profile.iccid
+        guard !iccid.isEmpty else {
+            downloadState = .missing
+            return
+        }
+        downloadState = .loading
+        do {
+            let record = try await session.protectedRequest { api, token in
+                try await api.esimDownloadRecord(iccid, token: token)
+            }
+            try Task.checkCancellation()
+            downloadState = record.map(DownloadState.loaded) ?? .missing
+        } catch {
+            if !Task.isCancelled { downloadState = .failed(.wrapping(error)) }
+        }
     }
 }

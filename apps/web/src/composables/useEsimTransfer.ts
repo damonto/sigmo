@@ -130,6 +130,7 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
   const userInputResponse = ref('')
   const sourceDeletionICCID = ref('')
   const previewProfile = ref<EsimDownloadPreview | null>(null)
+  const recordNotSaved = ref(false)
   const carrierWebsheet = ref<EsimTransferWebsheet | null>(null)
   // Navigation and newer reads invalidate earlier discovery responses.
   let readRevision = 0
@@ -168,6 +169,7 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     userInputResponse.value = ''
     sourceDeletionICCID.value = ''
     previewProfile.value = null
+    recordNotSaved.value = false
     carrierWebsheet.value = null
   }
 
@@ -226,11 +228,13 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
       carrierWebsheet.value = websheet
       applyTransferEvent({ type: 'websheet' })
     },
-    onCompleted: () => {
+    onCompleted: (unsaved) => {
+      recordNotSaved.value = unsaved
       applyTransferEvent({ type: 'completed' })
       options?.onCompleted?.()
     },
-    onError: (message) => {
+    onError: (message, unsaved) => {
+      recordNotSaved.value = unsaved === true
       applyTransferEvent({ type: 'error', message })
     },
   })
@@ -353,6 +357,7 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     userInputResponse,
     sourceDeletionICCID,
     previewProfile,
+    recordNotSaved,
     carrierWebsheet,
     hasSources,
     downloadedName,

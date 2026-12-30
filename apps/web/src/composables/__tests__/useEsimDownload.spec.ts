@@ -1,7 +1,10 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useEsimDownload } from '@/composables/useEsimDownload'
+import { useEsimDownloadDialogs } from '@/composables/useEsimDownloadDialogs'
+
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -77,4 +80,29 @@ it('stops installation timers and ignores stale callbacks after switching', () =
   id.value = 'B'
   expect(state.downloadState.value).toBe('idle')
   expect(Socket.all[1]?.readyState).toBe(3)
+})
+
+it('refreshes inventory once and shows both warnings after a confirmed installation', () => {
+  vi.stubGlobal('WebSocket', Socket)
+  const refreshProfiles = vi.fn().mockResolvedValue(undefined)
+  const state = start(() => useEsimDownloadDialogs(computed(() => 'test'), refreshProfiles))
+  state.startDownload({
+    seId: 'se1',
+    smdp: 'smdp.example',
+    activationCode: '',
+    confirmationCode: '',
+  })
+  const socket = Socket.all[0]
+  if (!socket) throw new Error('missing download socket')
+  const completion = {
+    data: JSON.stringify({ type: 'completed', notificationPending: true, recordNotSaved: true }),
+  }
+  socket.onmessage?.(completion)
+  socket.onmessage?.(completion)
+  expect(refreshProfiles).toHaveBeenCalledExactlyOnceWith('test')
+  expect(state.downloadResult.value).toMatchObject({
+    tone: 'success',
+    notificationPending: true,
+    recordNotSaved: true,
+  })
 })

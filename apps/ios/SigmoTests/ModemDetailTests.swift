@@ -3,6 +3,31 @@ import XCTest
 
 @MainActor
 final class ModemDetailTests: XCTestCase {
+    func testProfileDownloadRecordIsScopedToCurrentSession() async throws {
+        let server = DetailFixtureServer()
+        let session = try await make(server).session
+        let missing = try await session.protectedRequest { api, token in
+            try await api.esimDownloadRecord("8986000000000000001", token: token)
+        }
+        XCTAssertNil(missing)
+        let iccid = "8986000000000000002"
+        let record = try await session.protectedRequest { api, token in try await api.esimDownloadRecord(iccid, token: token) }
+        XCTAssertEqual(record?.matchingId, "000042")
+        XCTAssertEqual(record?.confirmationCode, "")
+
+        await server.holdNext("/esim-download-records/" + iccid)
+        let pending = Task {
+            try await session.protectedRequest { api, token in try await api.esimDownloadRecord(iccid, token: token) }
+        }
+        await server.waitForHeldRequest()
+        session.stop()
+        await server.release()
+        do {
+            _ = try await pending.value
+            XCTFail("A retired session returned download credentials")
+        } catch is CancellationError {}
+    }
+
     func testTransferTransportClaimsEachStartOnce() throws {
         let transport = ESIMFlowSession()
         transport.prepare()
@@ -1245,9 +1270,11 @@ final class ModemDetailTests: XCTestCase {
         flow.input = LPAInput(smdp: "smdp.example"); flow.startDownload()
         XCTAssertThrowsError(try flow.consume(event(#"{"type":"unexpected"}"#)))
         XCTAssertThrowsError(try flow.consume(event(#"{"type":"preview"}"#)))
-        try flow.consume(event(#"{"type":"completed"}"#))
+        try flow.consume(event(#"{"type":"completed","notificationPending":true,"recordNotSaved":true}"#))
         try flow.consume(event(#"{"type":"error","message":"late"}"#))
         XCTAssertEqual(flow.phase, .completed)
+        XCTAssertTrue(flow.notificationPending)
+        XCTAssertTrue(flow.recordNotSaved)
     }
 
     func testSIMApplicationMessagesAndResponseTypes() async throws {

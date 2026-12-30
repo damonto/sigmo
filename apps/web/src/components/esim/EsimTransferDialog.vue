@@ -391,6 +391,7 @@ watch(
     :open="transferResultOpen"
     :title="transferResultTitle"
     :message="transferResultMessage"
+    :record-not-saved="transfer.recordNotSaved.value"
     :confirm-label="t('modemDetail.actions.confirm')"
     :tone="transferResultTone"
     @confirm="closeDialog"

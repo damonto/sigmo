@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import {
   Bell,
   CalendarClock,
@@ -115,20 +115,10 @@ const {
   back: backSimApplication,
 } = useSimApplicationSession(modemId)
 
-const installDialogRef = useTemplateRef<{
-  applyDiscoverAddress: (address: string, seId?: string) => void
-}>('installDialogRef')
-
 const installDialogOpen = ref(false)
 const transferDialogOpen = ref(false)
-// Discovery writes the selected address back through the hidden install dialog.
-const installDialogMounted = ref(false)
-watch(installDialogOpen, (open) => {
-  if (open) installDialogMounted.value = true
-})
 watch(modemId, () => {
   installDialogOpen.value = false
-  installDialogMounted.value = false
   transferDialogOpen.value = false
 })
 const transferSEID = ref('')
@@ -316,18 +306,16 @@ const { currentSimSlot, simSlots, handleSimSwitch } = useSimSlotSwitch({
 const {
   discoverDialogOpen,
   discoverOptions,
-  selectedDiscoverAddress,
+  selectedDiscoverIndex,
   isDiscoverLoading,
-  hasDiscoverOptions,
   hasDiscoverSelection,
   openDiscoverDialog,
   confirmDiscoverSelection,
 } = useEsimDiscover({
   modemId,
   installDialogOpen,
-  applyDiscoverAddress: (address: string, seId: string) => {
-    installDialogRef.value?.applyDiscoverAddress(address, seId)
-  },
+  hasSecureElement: (id) => seInfo.value?.ses.some((se) => se.id === id) ?? false,
+  startDownload,
 })
 
 watch(
@@ -729,14 +717,12 @@ void fetchCapabilities()
   </DraggableFab>
 
   <EsimInstallDialog
-    v-if="installDialogMounted"
-    ref="installDialogRef"
+    v-if="installDialogOpen"
     v-model:open="installDialogOpen"
-    :is-discovering="isDiscoverLoading"
     :allow-transfer="canTransferEsim"
     :ses="seInfo?.ses ?? []"
     @confirm="startDownload"
-    @discover="(seId) => openDiscoverDialog(seId)"
+    @discover="openDiscoverDialog"
     @transfer="
       (seId) => {
         remoteTransfer = false
@@ -762,10 +748,9 @@ void fetchCapabilities()
 
   <EsimDiscoverDialog
     v-model:open="discoverDialogOpen"
-    v-model:selected-address="selectedDiscoverAddress"
+    v-model:selected-index="selectedDiscoverIndex"
     :options="discoverOptions"
     :is-loading="isDiscoverLoading"
-    :has-options="hasDiscoverOptions"
     :has-selection="hasDiscoverSelection"
     @confirm="confirmDiscoverSelection"
   />

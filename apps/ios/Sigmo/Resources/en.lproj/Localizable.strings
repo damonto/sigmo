@@ -552,6 +552,12 @@
 "detail.profileActions" = "Profile actions";
 "detail.profileClass" = "Profile class";
 "detail.profileDetails" = "Profile Information";
+"esimRecords.details" = "Download Information";
+"esimRecords.matchingId" = "Matching ID";
+"esimRecords.downloadedAt" = "Downloaded";
+"esimRecords.notProvided" = "Not provided";
+"esimRecords.missing" = "This server has no download record for this eSIM.";
+"esimRecords.notSaved" = "The eSIM was installed, but its download information could not be saved.";
 "detail.profileName" = "Profile name";
 "detail.profiles" = "eSIMs";
 "detail.provider" = "Service provider";
@@ -621,6 +627,7 @@
 "detail.confirmDownload" = "Confirm Download";
 "detail.downloadPreviewDescription" = "Review the profile and destination before downloading.";
 "detail.downloadCompletedDescription" = "The profile has been added to the selected eSIM.";
+"detail.installationNotificationPending" = "The installation notification to the carrier is still pending.";
 "detail.downloadTo" = "Download to";
 "detail.addedTo" = "Added to";
 "detail.eidSuffix" = "EID ending in";

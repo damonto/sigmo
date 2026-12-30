@@ -17,10 +17,12 @@ type downloadClientMessage struct {
 }
 
 type downloadServerMessage struct {
-	Type    string                  `json:"type"`
-	Stage   string                  `json:"stage,omitempty"`
-	Profile *downloadProfilePreview `json:"profile,omitempty"`
-	Message string                  `json:"message,omitempty"`
+	Type                string                  `json:"type"`
+	Stage               string                  `json:"stage,omitempty"`
+	Profile             *downloadProfilePreview `json:"profile,omitempty"`
+	Message             string                  `json:"message,omitempty"`
+	NotificationPending bool                    `json:"notificationPending,omitempty"`
+	RecordNotSaved      bool                    `json:"recordNotSaved,omitempty"`
 }
 
 type downloadProfilePreview struct {

@@ -64,6 +64,7 @@ func (deps *RegisterConfig) registerSecureElements(protected *echo.Group) {
 }
 
 func (deps *RegisterConfig) registerESIM(protected *echo.Group) {
+	protected.GET("/esim-download-records/:iccid", esim.DownloadRecord(deps.Storage))
 	h := esim.New(deps.Registry, deps.ESIM)
 	downloads := esim.NewDownloadHandler(deps.Registry, deps.ESIM)
 	protected.GET("/modems/:id/esim-profiles", h.List)

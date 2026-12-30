@@ -52,7 +52,7 @@ func New(cfg Config) (*Service, error) {
 	return &Service{
 		registry:     cfg.Registry,
 		profile:      profiles,
-		provisioning: newProvisioning(cfg.LPA),
+		provisioning: &provisioning{clients: cfg.LPA, records: cfg.Storage},
 		lifecycle:    newLifecycle(cfg.Store, cfg.Registry, cfg.LPA),
 		internet:     cfg.Internet,
 		reminders:    cfg.Reminders,

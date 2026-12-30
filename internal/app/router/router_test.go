@@ -2,11 +2,13 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
@@ -134,6 +136,49 @@ func TestRouteAccessBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestESIMDownloadRecordWithoutModems(t *testing.T) {
+	deps := newTestConfig(t)
+	record := storage.ESIMDownloadRecord{
+		ICCID: "8986000000000000001", Name: "Travel", SMDP: "smdp.example", DownloadedAt: time.Now().UTC(),
+		MatchingID: "00123", ConfirmationCode: "00456",
+	}
+	if err := deps.Storage.SaveESIMDownloadRecord(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	server := echo.New()
+	server.Use(httpapi.ResponseHeaders)
+	if err := Register(server, deps); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/esim-download-records"
+	get := func(path string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != status || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s status = %d, headers = %v", path, rec.Code, rec.Header())
+		}
+		return rec
+	}
+	get(path, http.StatusNotFound)
+	var detail storage.ESIMDownloadRecord
+	if err := json.Unmarshal(get(path+"/"+record.ICCID, http.StatusOK).Body.Bytes(), &detail); err != nil || detail != record {
+		t.Fatalf("unexpected record, error = %v", err)
+	}
+	var problem httpapi.ErrorResponse
+	if err := json.Unmarshal(get(path+"/absent", http.StatusNotFound).Body.Bytes(), &problem); err != nil || problem.ErrorCode != "esim_download_record_not_found" {
+		t.Fatalf("missing record problem = %+v, error = %v", problem, err)
+	}
+	current := settings.Default()
+	current.Auth.Mode = "otp"
+	deps.Store = settings.NewMemoryStore(current)
+	server = echo.New()
+	if err := Register(server, deps); err != nil {
+		t.Fatal(err)
+	}
+	get(path+"/"+record.ICCID, http.StatusUnauthorized)
 }
 
 func newTestConfig(t *testing.T) RegisterConfig {

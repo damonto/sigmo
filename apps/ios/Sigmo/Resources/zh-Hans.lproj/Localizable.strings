@@ -552,6 +552,13 @@
 "detail.profileActions" = "配置操作";
 "detail.profileClass" = "配置类别";
 "detail.profileDetails" = "配置信息";
+"esimRecords.details" = "下载信息";
+"esimRecords.matchingId" = "Matching ID";
+"esimRecords.downloadedAt" = "下载时间";
+"esimRecords.notProvided" = "未提供";
+"esimRecords.missing" = "此服务器没有这张卡的下载记录";
+"esimRecords.notSaved" = "eSIM 已安装，下载信息未保存";
+"detail.installationNotificationPending" = "发给运营商的安装通知仍待发送。";
 "detail.profileName" = "配置名称";
 "detail.profiles" = "eSIMs";
 "detail.provider" = "服务提供商";

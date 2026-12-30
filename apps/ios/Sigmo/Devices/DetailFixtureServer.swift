@@ -336,6 +336,13 @@ actor DetailFixtureServer {
         if path.hasSuffix("/auth/sessions/current") { return raw("", status: 204) }
         if path.hasSuffix("/auth/methods") { return raw(AuthenticationFixture.methods(required: false)) }
         let parts = path.components(separatedBy: "/")
+        if method == "GET", parts.dropLast().last == "esim-download-records", let iccid = parts.last, !iccid.isEmpty {
+            guard iccid == "8986000000000000002" else {
+                return HTTPProblem.response(status: 404, code: "esim_download_record_not_found", detail: "No download record")
+            }
+            return try reply(["iccid": iccid, "name": "Travel", "smdp": "smdp.example",
+                              "matchingId": "000042", "confirmationCode": "", "downloadedAt": "2026-05-03T12:00:00Z"])
+        }
         if path.contains("/websheets/"), path.hasSuffix("/callback"), method == "POST" {
             let callback = try JSONDecoder().decode(CarrierCallback.self, from: request.httpBody ?? Data())
             let sheetID = parts.dropLast().last ?? ""

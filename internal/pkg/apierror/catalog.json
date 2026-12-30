@@ -59,6 +59,7 @@
   "duplicate_band": "Duplicate Band",
   "enable_esim_failed": "Enable eSIM Failed",
   "enable_modem_after_unlock_failed": "Enable Modem After Unlock Failed",
+  "esim_download_record_not_found": "eSIM Download Record Not Found",
   "esim_enable_busy": "eSIM Enable Busy",
   "esim_enable_timeout": "eSIM Enable Timeout",
   "esim_profile_not_found": "eSIM Profile Not Found",
