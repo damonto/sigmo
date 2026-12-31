@@ -44,6 +44,68 @@ func TestSpeedTestRequestSize(t *testing.T) {
 	}
 }
 
+func TestUpdatePreferencesRejectsDialSettings(t *testing.T) {
+	e := echo.New()
+	var err error
+	e.Validator, err = validator.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HTTPErrorHandler = httpapi.HTTPErrorHandler
+	e.PUT("/preferences", (&Handler{}).UpdatePreferences)
+	for _, body := range []string{`{"dualDialEnabled":false}`, `{"secondaryAPN":""}`, `{"secondaryProfile":{}}`, `{"secondaryProfile":null}`} {
+		req := httptest.NewRequest(http.MethodPut, "/preferences", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "internet_operation_in_progress") {
+			t.Errorf("PUT %s returned %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestConnectRequiresManualSecondaryAPN(t *testing.T) {
+	e := echo.New()
+	var err error
+	e.Validator, err = validator.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HTTPErrorHandler = httpapi.HTTPErrorHandler
+	e.POST("/connect", (&Handler{}).Connect)
+	for _, body := range []string{
+		`{"dualDialEnabled":true,"apn":"web"}`,
+		`{"dualDialEnabled":true,"apn":"web","secondaryAPN":"  "}`,
+		`{"dualDialEnabled":true,"apn":"web","secondaryAPN":"bad..name"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/connect", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "connect_internet_invalid_request") {
+			t.Errorf("POST %s returned %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRunSpeedTestRejectsUnknownMode(t *testing.T) {
+	e := echo.New()
+	var err error
+	e.Validator, err = validator.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HTTPErrorHandler = httpapi.HTTPErrorHandler
+	e.POST("/speed", (&Handler{}).RunSpeedTest)
+	req := httptest.NewRequest(http.MethodPost, "/speed", strings.NewReader(`{"iccid":"sim-1","mode":"both"}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatal(rec.Code)
+	}
+}
+
 func TestRunSpeedTestRejectsInvalidSizeBeforeModemLookup(t *testing.T) {
 	t.Parallel()
 	e := echo.New()
@@ -353,5 +415,63 @@ func TestResponseFromConnection(t *testing.T) {
 				t.Fatalf("CustomDNS = %#v, want %#v", got.CustomDNS, tt.want.CustomDNS)
 			}
 		})
+	}
+}
+
+func TestDualDialResponse(t *testing.T) {
+	status := &internetcore.DualDialStatus{
+		Primary:   internetcore.DialPath{IPv4Addresses: []string{"192.0.2.1/32"}, Connected: true},
+		Secondary: internetcore.DialPath{APN: "secondary", RXBytes: 123},
+		IPv4:      internetcore.DialUnavailable,
+		IPv6:      internetcore.DialDefaultConflict,
+	}
+	response := ResponseFromConnection(&internetcore.Connection{DualDial: status})
+	status.Primary.IPv4Addresses[0] = "changed"
+	data, err := json.Marshal(response.DualDial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"ipv4Addresses":["192.0.2.1/32"]`, `"ipv4Addresses":[]`, `"ipv6Addresses":[]`, `"apn":"secondary"`, `"rxBytes":123`, `"ipv4":"unavailable"`, `"ipv6":"defaultConflict"`} {
+		if !strings.Contains(string(data), field) {
+			t.Errorf("missing %s in %s", field, data)
+		}
+	}
+	for _, field := range []string{`"rxBytesPerSecond"`, `"txBytesPerSecond"`} {
+		if strings.Contains(string(data), field) {
+			t.Errorf("unexpected per-path rate %s in %s", field, data)
+		}
+	}
+}
+
+func TestSecondaryProfileWireFormat(t *testing.T) {
+	const body = `{"secondaryAPN":"other","secondaryProfile":{"ipType":"ipv6","apnAuth":"pap","apnUsername":"other-user","apnPassword":""}}`
+	var req ConnectRequest
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	want := internetcore.SecondaryAPNProfile{IPType: "ipv6", APNAuth: "pap", APNUsername: "other-user"}
+	if req.SecondaryAPN != "other" || req.SecondaryProfile == nil || *req.SecondaryProfile != want {
+		t.Fatal("did not decode independent secondary settings")
+	}
+	response := ResponseFromConnection(&internetcore.Connection{
+		SecondaryProfile: req.SecondaryProfile, DualDial: &internetcore.DualDialStatus{},
+	})
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Profile map[string]string `json:"secondaryProfile"`
+		Status  json.RawMessage   `json:"dualDial"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if password, ok := fields.Profile["apnPassword"]; !ok || password != "" || fields.Profile["apnUsername"] != "other-user" ||
+		fields.Profile["ipType"] != "ipv6" || fields.Profile["apnAuth"] != "pap" {
+		t.Fatal("connection response did not preserve the explicit secondary profile")
+	}
+	if strings.Contains(string(fields.Status), "apnUsername") || strings.Contains(string(fields.Status), "apnPassword") {
+		t.Fatal("runtime status contains APN credentials")
 	}
 }

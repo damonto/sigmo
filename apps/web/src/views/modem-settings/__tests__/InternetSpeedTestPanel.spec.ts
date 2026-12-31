@@ -39,7 +39,15 @@ describe('InternetSpeedTestPanel', () => {
     expect(panel.emitted('test')).toBeUndefined()
 
     await panel.get('button[data-slot="button"]').trigger('click')
-    expect(panel.emitted('test')).toEqual([[50]])
+    expect(panel.emitted('test')).toEqual([[50, 'single']])
+    await panel.get('#internet-speed-test-mode').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    document
+      .querySelectorAll('[role="option"]')[1]
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    await panel.get('button[data-slot="button"]').trigger('click')
+    expect(panel.emitted('test')?.[1]).toEqual([50, 'multi'])
     await panel.setProps({ running: true, canRun: false })
     expect(trigger.element.disabled).toBe(true)
 

@@ -28,9 +28,79 @@ Use one lifecycle operation in `internal/pkg/internet` for normal bearer, QMAP, 
 
 Use one Sigmo-owned `~.` scope at a time. The most recently promoted eligible connection supplies it. When two modems carry different IP families, both can retain their eligible routes while the last successful promotion supplies the DNS scope. When that modem is demoted or drops, restore the previous eligible Sigmo scope if its link and route are still present. Otherwise, removing Sigmo's scope lets the host's existing DNS policy take effect again.
 
+## Dual dial
+
+Enable **Dual dial** while disconnected. The next connection uses QMAP mux 1
+and mux 3 for Internet access. Mux 2 remains reserved for IMS. Each Internet
+mux can carry both IPv4 and IPv6. When dual dial is first enabled in Web or
+iOS, the secondary profile starts with a copy of the current primary APN name,
+IP type, authentication mode, username and password. The profiles can then be
+edited independently. The carrier may accept or reject a second session on
+the same APN. A blank secondary APN must be filled before dual dial.
+The settings are saved per SIM after connection.
+
+The connection request accepts `dualDialEnabled`, `secondaryAPN`, and an
+optional `secondaryProfile` containing `ipType`, `apnAuth`, `apnUsername`,
+and `apnPassword`. An explicit profile dials the selected families and
+credentials, including empty credentials.
+Omitting the profile inherits the primary credentials and requests only families
+negotiated by the primary PDN. The two PDNs may use disjoint families. ECMP
+requires both to negotiate distinct addresses in the same family.
+
+Connection and traffic responses include `dualDial.primary` and `dualDial.secondary` with the APN, interface,
+addresses, modem status and cumulative byte counters. The session totals include both muxes
+and retain bytes from earlier secondary calls within the session. Clients calculate the
+combined upload and download rates from consecutive samples of the same session.
+A temporary counter read error leaves the session duration and last known byte
+totals available in the connection details. The traffic endpoint sends a null
+sample until it can read all live muxes. When the secondary mux disappears or
+its name is reused, its last totals stay in the session and primary sampling continues.
+Read `dualDial.ipv4` and `dualDial.ipv6` independently.
+
+When updating clients and the server separately, update the clients first.
+Earlier dual-dial clients require the per-path `rxBytesPerSecond` and
+`txBytesPerSecond` fields that the new server omits.
+
+| Status | Meaning |
+| --- | --- |
+| `active` | Local connections can use both paths. |
+| `unavailable` | The two sessions lack distinct, connected addresses for this family. |
+| `defaultConflict` | The primary cellular route is missing or another default has equal or higher priority. |
+| `routeConflict` | A policy conflicts, the route changed or Sigmo could not install or verify its routes. |
+| `hashConflict` | The multipath hash policy is unavailable, customized or changed by another administrator. |
+
+Sigmo keeps the primary default in the main table. Local rules at priorities
+32762–32765 consult more specific main routes first, pin each PDN source to
+its own device, then use an equal-weight ECMP route for new flows. Forwarded
+traffic retains its existing routing. Tables 22000–22002 and protocol 201
+identify the temporary policy. The first eligible path pair for each family
+can use it. A conflict leaves that family on its existing routes.
+
+Layer 4 hashing affects **all ECMP routes in the same network namespace**.
+For each eligible family, Sigmo temporarily changes
+`net.ipv4.fib_multipath_hash_policy` or `net.ipv6.fib_multipath_hash_policy`
+from 0 to 1. A pre-existing 1 is preserved. Sigmo restores 0 only when it
+changed the setting and still finds 1. The `internet.ecmp.*` and
+`internet.dual.*` records support cleanup after an interrupted session.
+
+WDS indications and status reads drive session monitoring. An active session
+can still have unusable DNS or Internet access. The existing public IP lookup
+on the connection page remains separate. If the secondary call fails, the
+primary can stay connected. Always On retries a lost secondary call.
+
+To compare throughput, use **Multiple connections** with the same payload
+size twice, first on one PDN and then with an active dual dial family. Check
+that counters increase on both muxes. Each test uses 80% of the selected
+payload for download and 20% for upload, plus protocol overhead. The
+`mode` request field accepts `single` (default, one connection per direction
+on the primary) and `multi` (12 connections per direction). Without an active
+ECMP family, multi-connection tests use the primary interface. Throughput
+depends on radio conditions and the carrier's shared limits. A single flow
+uses one path.
+
 ## Cleanup and restart
 
-The [SQLite key-value store](connection_state.go) keeps three records. `internet.route_promotion` records an in-progress route change and its previous routes. `internet.route` records competing routes that Sigmo reprioritized. `internet.system_dns` records Sigmo's DNS scopes and any incomplete DNS write. The DNS record is opened after route promotion completes.
+The [SQLite key-value store](connection_state.go) keeps three records for main routes and DNS. `internet.route_promotion` records an in-progress route change and its previous routes. `internet.route` records competing routes that Sigmo reprioritized. `internet.system_dns` records Sigmo's DNS scopes and any incomplete DNS write. The DNS record is opened after route promotion completes.
 
 - **Disable, disconnect, or invalidate.** Release the DNS registration during live demotion, bearer cleanup, QMAP mux removal, and modem generation or SIM changes. Compare the current DNS servers and domains against the values Sigmo wrote before removing them. A DNS server with a custom port or TLS server name belongs to the host's configuration. Revalidate the boot and interface identity before applying stored cleanup so a reused interface name or index does not receive old settings. Retain the cleanup record on a D-Bus error and retry it. Once routes have been restored, DNS retries leave them in place. A verified link removal releases its per-link resolver state. [resolved D-Bus API](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.resolve1.html)
 - **Recover after startup or resolver restart.** Reuse [startup recovery](../../app/server/server.go) and run recurring reconciliation separately from Always On reconnects. Include already-connected QMAP sessions and default routes that are not Always On. Reapply missing DNS while the owner remains preferred for at least one IP family. Retry a saved DNS change when a registered link still has its previous addresses. If another connection claims `~.`, release Sigmo's DNS registration and keep the cellular routes. If all preferred routes are lost, demote the tracked default connection. The reconciliation also runs when no modem is present and stops with the server.

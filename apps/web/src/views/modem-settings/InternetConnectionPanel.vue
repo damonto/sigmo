@@ -3,20 +3,17 @@ import { computed } from 'vue'
 import { CheckCircle2, CircleX, Globe2 } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
+import InternetAPNFields from './InternetAPNFields.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { formatByteSize } from '@/lib/formatByteSize'
 import { splitCustomDNS } from '@/types/internet'
 import type {
+  InternetAPNProfile,
   InternetConnectionPreferencesPayload,
   InternetConnectionResponse,
 } from '@/types/internet'
@@ -34,10 +31,10 @@ const emit = defineEmits<{
   (event: 'update-preferences', preferences: InternetConnectionPreferencesPayload): void
 }>()
 const apn = defineModel<string>('apn', { required: true })
-const ipType = defineModel<string>('ipType', { required: true })
-const apnUsername = defineModel<string>('apnUsername', { required: true })
-const apnPassword = defineModel<string>('apnPassword', { required: true })
-const apnAuth = defineModel<string>('apnAuth', { required: true })
+const primaryProfile = defineModel<InternetAPNProfile>('primaryProfile', { required: true })
+const secondaryProfile = defineModel<InternetAPNProfile>('secondaryProfile')
+const secondaryApn = defineModel<string>('secondaryApn', { required: true })
+const dualDial = defineModel<boolean>('dualDial', { required: true })
 const customDns = defineModel<string>('customDns', { required: true })
 const defaultRoute = defineModel<boolean>('defaultRoute', { required: true })
 const proxyEnabled = defineModel<boolean>('proxyEnabled', { required: true })
@@ -45,8 +42,13 @@ const alwaysOn = defineModel<boolean>('alwaysOn', { required: true })
 
 const { t } = useI18n()
 
+const initialAPNTab = computed(() => {
+  if (props.isConnected) return 'primary'
+  return !props.connection?.dualDialEnabled || !secondaryApn.value.trim() ? 'secondary' : 'primary'
+})
+
 const isConnectionInputDisabled = computed(
-  () => props.isLoading || props.isConnecting || props.isConnected,
+  () => props.isConnected || isPreferenceInputDisabled.value,
 )
 const isPreferenceInputDisabled = computed(
   () =>
@@ -56,37 +58,48 @@ const statusLabel = computed(() => {
   if (props.isConnected) return t('modemDetail.settings.internetConnected')
   return t('modemDetail.settings.internetDisconnected')
 })
-const interfaceLabel = computed(
-  () => props.connection?.interfaceName || t('modemDetail.settings.internetNone'),
+const dualStatus = computed(() => (props.isConnected ? props.connection?.dualDial : undefined))
+const onlinePaths = computed(() => {
+  const dual = dualStatus.value
+  return dual && [dual.primary, dual.secondary].filter((path) => path.connected)
+})
+const interfaceLabel = computed(() => {
+  const names = onlinePaths.value?.map((path) => path.interfaceName).filter(Boolean)
+  if (names) return formatList(names)
+  return props.connection?.interfaceName || t('modemDetail.settings.internetNone')
+})
+const addressRows = computed(() =>
+  (['ipv4', 'ipv6'] as const).map((family) => {
+    const key = family === 'ipv4' ? 'ipv4Addresses' : 'ipv6Addresses'
+    const policy = dualStatus.value?.[family]
+    const conflict =
+      policy === 'defaultConflict' || policy === 'routeConflict' || policy === 'hashConflict'
+    return {
+      label: t(
+        family === 'ipv4'
+          ? 'modemDetail.settings.internetIPv4'
+          : 'modemDetail.settings.internetIPv6',
+      ),
+      addresses: formatList(
+        onlinePaths.value?.flatMap((path) => path[key]) ?? props.connection?.[key],
+      ),
+      hint: conflict ? t(`modemDetail.settings.dualDial.${policy}`) : '',
+    }
+  }),
 )
-const ipv4Label = computed(() => formatList(props.connection?.ipv4Addresses))
-const ipv6Label = computed(() => formatList(props.connection?.ipv6Addresses))
 const dnsLabel = computed(() => formatList(props.connection?.dns))
 const customDNSServers = computed(() => splitCustomDNS(customDns.value))
 const customDNSChanged = computed(
   () => customDNSServers.value.join(',') !== props.connection?.customDNS?.join(','),
 )
 const durationLabel = computed(() => formatDuration(props.connection?.durationSeconds ?? 0))
-const txLabel = computed(() => formatBytes(props.connection?.txBytes ?? 0))
-const rxLabel = computed(() => formatBytes(props.connection?.rxBytes ?? 0))
+const txLabel = computed(() => formatByteSize(props.connection?.txBytes ?? 0))
+const rxLabel = computed(() => formatByteSize(props.connection?.rxBytes ?? 0))
 const bandwidthLabel = computed(() => {
   const tx = props.connection?.txBytes ?? 0
   const rx = props.connection?.rxBytes ?? 0
-  return formatBytes(tx + rx)
+  return formatByteSize(tx + rx)
 })
-const ipTypeOptions = computed(() => [
-  { value: 'ipv4v6', label: 'IPv4v6' },
-  { value: 'ipv4', label: 'IPv4' },
-  { value: 'ipv6', label: 'IPv6' },
-])
-const authOptions = computed(() => [
-  { value: 'default', label: t('modemDetail.settings.internetAuthDefault') },
-  { value: 'none', label: t('modemDetail.settings.internetAuthNone') },
-  { value: 'pap', label: 'PAP' },
-  { value: 'chap', label: 'CHAP' },
-  { value: 'pap|chap', label: 'PAP / CHAP' },
-  { value: 'mschapv2', label: 'MS-CHAP v2' },
-])
 const routeMetricLabel = computed(() => {
   const metric = props.connection?.routeMetric ?? 0
   if (metric === 0) return t('modemDetail.settings.internetNone')
@@ -136,19 +149,6 @@ const formatDuration = (seconds: number) => {
   }
   return `${remainingSeconds}s`
 }
-
-const formatBytes = (bytes: number) => {
-  const normalized = Math.max(0, bytes)
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let value = normalized
-  let unitIndex = 0
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024
-    unitIndex += 1
-  }
-  if (unitIndex === 0) return `${value} ${units[unitIndex]}`
-  return `${value.toFixed(1)} ${units[unitIndex]}`
-}
 </script>
 
 <template>
@@ -180,8 +180,14 @@ const formatBytes = (bytes: number) => {
                   : 'bg-primary text-primary-foreground'
               "
             >
-              <CheckCircle2 v-if="props.isConnected" class="size-3" />
-              <CircleX v-else class="size-3" />
+              <CheckCircle2
+                v-if="props.isConnected"
+                class="size-3"
+              />
+              <CircleX
+                v-else
+                class="size-3"
+              />
             </span>
           </div>
           <div class="min-w-0 flex-1">
@@ -199,7 +205,7 @@ const formatBytes = (bytes: number) => {
             <p class="truncate text-xs font-medium text-muted-foreground">
               {{ t('modemDetail.settings.internetInterface') }}
             </p>
-            <p class="mt-1 truncate font-semibold text-foreground">
+            <p class="mt-1 font-semibold break-all text-foreground">
               {{ interfaceLabel }}
             </p>
           </div>
@@ -215,99 +221,12 @@ const formatBytes = (bytes: number) => {
             <p class="truncate text-xs font-medium text-muted-foreground">
               {{ t('modemDetail.settings.internetBandwidth') }}
             </p>
-            <p class="mt-1 truncate font-semibold text-foreground" :title="bandwidthLabel">
+            <p
+              class="mt-1 truncate font-semibold text-foreground"
+              :title="bandwidthLabel"
+            >
               {{ bandwidthLabel }}
             </p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-
-    <Card class="gap-4 border-0 py-4 shadow-sm">
-      <CardHeader class="px-4">
-        <CardTitle class="text-base">
-          {{ t('modemDetail.settings.internetAPNLabel') }}
-        </CardTitle>
-      </CardHeader>
-      <CardContent class="space-y-4 px-4">
-        <div class="space-y-2">
-          <Label for="modem-internet-apn">{{ t('modemDetail.settings.internetAPNLabel') }}</Label>
-          <Input
-            id="modem-internet-apn"
-            v-model="apn"
-            :disabled="isConnectionInputDisabled"
-            :placeholder="t('modemDetail.settings.internetAPNPlaceholder')"
-          />
-        </div>
-
-        <div class="grid gap-3 sm:grid-cols-2">
-          <div class="space-y-2">
-            <Label for="modem-internet-ip-type">
-              {{ t('modemDetail.settings.internetIPTypeLabel') }}
-            </Label>
-            <Select v-model="ipType" :disabled="isConnectionInputDisabled">
-              <SelectTrigger id="modem-internet-ip-type" class="w-full">
-                <SelectValue
-                  :placeholder="t('modemDetail.settings.internetIPTypePlaceholder')"
-                />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="option in ipTypeOptions"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label for="modem-internet-apn-auth">
-              {{ t('modemDetail.settings.internetAPNAuthLabel') }}
-            </Label>
-            <Select v-model="apnAuth" :disabled="isConnectionInputDisabled">
-              <SelectTrigger id="modem-internet-apn-auth" class="w-full">
-                <SelectValue
-                  :placeholder="t('modemDetail.settings.internetAPNAuthPlaceholder')"
-                />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="option in authOptions"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label for="modem-internet-apn-username">
-              {{ t('modemDetail.settings.internetAPNUsernameLabel') }}
-            </Label>
-            <Input
-              id="modem-internet-apn-username"
-              v-model="apnUsername"
-              :disabled="isConnectionInputDisabled"
-              :placeholder="t('modemDetail.settings.internetAPNUsernamePlaceholder')"
-            />
-          </div>
-
-          <div class="space-y-2">
-            <Label for="modem-internet-apn-password">
-              {{ t('modemDetail.settings.internetAPNPasswordLabel') }}
-            </Label>
-            <Input
-              id="modem-internet-apn-password"
-              v-model="apnPassword"
-              type="password"
-              :disabled="isConnectionInputDisabled"
-              :placeholder="t('modemDetail.settings.internetAPNPasswordPlaceholder')"
-            />
           </div>
         </div>
       </CardContent>
@@ -376,6 +295,26 @@ const formatBytes = (bytes: number) => {
             />
           </div>
         </div>
+        <div
+          v-if="connection?.dualDialSupported || dualDial || connection?.dualDial"
+          class="flex items-center justify-between gap-3"
+        >
+          <div class="min-w-0 flex-1 space-y-1">
+            <Label for="dual-dial">{{ t('modemDetail.settings.dualDial.title') }}</Label>
+            <p
+              id="dual-dial-hint"
+              class="text-xs leading-5 text-muted-foreground"
+            >
+              {{ t('modemDetail.settings.dualDial.hint') }}
+            </p>
+          </div>
+          <Switch
+            id="dual-dial"
+            v-model="dualDial"
+            :disabled="isConnectionInputDisabled"
+            aria-describedby="dual-dial-hint"
+          />
+        </div>
         <div class="space-y-2">
           <Label for="modem-internet-custom-dns">
             {{ t('modemDetail.settings.internetCustomDNSLabel') }}
@@ -414,6 +353,55 @@ const formatBytes = (bytes: number) => {
 
     <Card class="gap-4 border-0 py-4 shadow-sm">
       <CardHeader class="px-4">
+        <CardTitle class="text-base">{{ t('modemDetail.settings.internetAPNLabel') }}</CardTitle>
+      </CardHeader>
+      <CardContent class="px-4">
+        <Tabs
+          v-if="dualDial && secondaryProfile"
+          :default-value="initialAPNTab"
+          class="gap-4"
+        >
+          <TabsList :aria-label="t('modemDetail.settings.internetAPNLabel')">
+            <TabsTrigger value="primary">
+              {{ t('modemDetail.settings.dualDial.primary') }}
+            </TabsTrigger>
+            <TabsTrigger value="secondary">
+              {{ t('modemDetail.settings.dualDial.secondary') }}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="primary">
+            <InternetAPNFields
+              v-model:apn="apn"
+              v-model:profile="primaryProfile"
+              id-prefix="modem-internet"
+              :placeholder="t('modemDetail.settings.internetAPNPlaceholder')"
+              :disabled="isConnectionInputDisabled"
+            />
+          </TabsContent>
+          <TabsContent value="secondary">
+            <InternetAPNFields
+              v-model:apn="secondaryApn"
+              v-model:profile="secondaryProfile"
+              id-prefix="modem-internet-secondary"
+              :placeholder="t('modemDetail.settings.dualDial.required')"
+              :disabled="isConnectionInputDisabled"
+              required
+            />
+          </TabsContent>
+        </Tabs>
+        <InternetAPNFields
+          v-else
+          v-model:apn="apn"
+          v-model:profile="primaryProfile"
+          id-prefix="modem-internet"
+          :placeholder="t('modemDetail.settings.internetAPNPlaceholder')"
+          :disabled="isConnectionInputDisabled"
+        />
+      </CardContent>
+    </Card>
+
+    <Card class="gap-4 border-0 py-4 shadow-sm">
+      <CardHeader class="px-4">
         <CardTitle class="text-base">
           {{ t('modemDetail.settings.internetIPInfoTitle') }}
         </CardTitle>
@@ -428,13 +416,22 @@ const formatBytes = (bytes: number) => {
               {{ interfaceLabel }}
             </span>
           </div>
-          <div class="flex items-center justify-between gap-4">
-            <span class="text-muted-foreground">{{ t('modemDetail.settings.internetIPv4') }}</span>
-            <span class="break-all text-right font-medium text-foreground">{{ ipv4Label }}</span>
-          </div>
-          <div class="flex items-center justify-between gap-4">
-            <span class="text-muted-foreground">{{ t('modemDetail.settings.internetIPv6') }}</span>
-            <span class="break-all text-right font-medium text-foreground">{{ ipv6Label }}</span>
+          <div
+            v-for="row in addressRows"
+            :key="row.label"
+          >
+            <div class="flex items-start justify-between gap-4">
+              <span class="text-muted-foreground">{{ row.label }}</span>
+              <span class="text-right font-medium break-all text-foreground">{{
+                row.addresses
+              }}</span>
+            </div>
+            <p
+              v-if="row.hint"
+              class="mt-1 text-right text-xs text-muted-foreground"
+            >
+              {{ row.hint }}
+            </p>
           </div>
           <div class="flex items-center justify-between gap-4">
             <span class="text-muted-foreground">{{ t('modemDetail.settings.internetDNS') }}</span>

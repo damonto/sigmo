@@ -1,7 +1,11 @@
 package ims
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/damonto/ims-go/lte"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
@@ -88,4 +92,30 @@ func TestLTEAccessNetworkInfo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServingCellChangesAndBecomesUnknown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		get, stop := watchLTEAccessNetwork(t.Context(), func(ctx context.Context) (mmodem.LTECell, error) {
+			reads++
+			if reads == 3 {
+				return mmodem.LTECell{}, errors.New("unavailable")
+			}
+			return mmodem.LTECell{OperatorCode: "00101", EARFCN: 1800, CellID: uint32(reads), TrackingAreaCode: 1}, nil
+		})
+		defer stop()
+		synctest.Wait()
+		first := get()
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		if first == "" || get() == "" || get() == first {
+			t.Fatalf("cells %q then %q", first, get())
+		}
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		if get() != "" {
+			t.Fatalf("stale cell %q", get())
+		}
+	})
 }

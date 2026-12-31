@@ -27,10 +27,10 @@ func (c *coordinator) ExecuteUSSD(ctx context.Context, modem *mmodem.Modem, acti
 		if err != nil {
 			return "", c.handleClientDisconnected(modem.EquipmentIdentifier, client, err)
 		}
-		c.setUSSDSession(modem.EquipmentIdentifier, session, result.Closed)
+		c.setUSSDSession(modem.EquipmentIdentifier, client, session, result.Closed)
 		return result.Message.Text, nil
 	case actionUSSDReply:
-		client, session, err := c.ussdSession(modem.EquipmentIdentifier)
+		session, err := c.ussdSession(modem.EquipmentIdentifier, client)
 		if err != nil {
 			return "", err
 		}
@@ -38,32 +38,34 @@ func (c *coordinator) ExecuteUSSD(ctx context.Context, modem *mmodem.Modem, acti
 		if err != nil {
 			return "", c.handleClientDisconnected(modem.EquipmentIdentifier, client, err)
 		}
-		c.setUSSDSession(modem.EquipmentIdentifier, session, result.Closed)
+		c.setUSSDSession(modem.EquipmentIdentifier, client, session, result.Closed)
 		return result.Message.Text, nil
 	default:
 		return "", errors.New("action must be initialize or reply")
 	}
 }
 
-func (c *coordinator) ussdSession(modemID string) (*imsgo.Client, *imsgo.USSDSession, error) {
+func (c *coordinator) ussdSession(modemID string, client *imsgo.Client) (*imsgo.USSDSession, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session := c.sessions[modemID]
-	if session == nil || session.ussd == nil {
-		return nil, nil, imsgo.ErrUSSDNotStarted
+	if session == nil || session.client != client || session.ussd == nil {
+		return nil, imsgo.ErrUSSDNotStarted
 	}
-	return session.client, session.ussd, nil
+	return session.ussd, nil
 }
 
-func (c *coordinator) setUSSDSession(modemID string, ussd *imsgo.USSDSession, closed bool) {
+func (c *coordinator) setUSSDSession(modemID string, client *imsgo.Client, ussd *imsgo.USSDSession, closed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session := c.sessions[modemID]
-	if session == nil {
+	if session == nil || session.client != client {
 		return
 	}
 	if closed {
-		session.ussd = nil
+		if session.ussd == ussd {
+			session.ussd = nil
+		}
 		return
 	}
 	session.ussd = ussd

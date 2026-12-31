@@ -75,6 +75,35 @@ func TestMigrationsAdoptLegacyDatabase(t *testing.T) {
 	}
 }
 
+func TestSpeedTestModeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "speed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	provider, err := newMigrationProvider(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO internet_speed_tests(iccid,download_bps,upload_bps,tested_at) VALUES('sim',123,456,789)`); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{db: db}
+	for range 2 {
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		result, err := s.LatestInternetSpeedTest(ctx, "sim")
+		if err != nil || result == nil || result.Mode != "single" || result.DownloadBPS != 123 || result.UploadBPS != 456 || result.TestedAt.UnixMilli() != 789 {
+			t.Fatal(result, err)
+		}
+	}
+}
+
 func TestMigrationsRunOnce(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()
@@ -97,8 +126,8 @@ func TestMigrationsRunOnce(t *testing.T) {
 		t.Fatalf("state after migration = %+v, want %+v, error = %v", after, before, err)
 	}
 	var versions int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE is_applied AND version_id > 0`).Scan(&versions); err != nil || versions != 15 {
-		t.Fatalf("applied migrations = %d, want 15, error = %v", versions, err)
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE is_applied AND version_id > 0`).Scan(&versions); err != nil || versions != 16 {
+		t.Fatalf("applied migrations = %d, want 16, error = %v", versions, err)
 	}
 }
 

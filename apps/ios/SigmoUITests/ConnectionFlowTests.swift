@@ -32,7 +32,7 @@ final class ConnectionFlowTests: XCTestCase {
             if element.waitForExistence(timeout: 1), element.isHittable { break }
             app.swipeUp()
         }
-        XCTAssertTrue(element.isHittable, app.debugDescription)
+        XCTAssertTrue(element.isHittable, "Cannot reach \(element.debugDescription)")
     }
 
     private func scrollToTop(_ app: XCUIApplication) {
@@ -63,9 +63,16 @@ final class ConnectionFlowTests: XCTestCase {
 
     private func toggle(_ id: String, in app: XCUIApplication) {
         let row = app.switches[id]
-        reveal(row, in: app)
+        // The Internet switch can be above the viewport after editing a
+        // lower section. Reveal it from the top before scrolling forward.
+        if id.hasPrefix("internet") {
+            if !row.exists { scrollToTop(app) }
+            revealFullText(row, in: app)
+        } else {
+            reveal(row, in: app)
+        }
         let control = row.switches.firstMatch.exists ? row.switches.firstMatch : row
-        tap(control, in: app)
+        control.tap()
     }
 
     private func expectToggle(_ id: String, value: String, in app: XCUIApplication) {
@@ -193,6 +200,68 @@ final class ConnectionFlowTests: XCTestCase {
         capture(app, name: "Internet proxy details")
     }
 
+    func testSecondaryAPNHasIndependentDetails() {
+        let app = launch()
+        tap(app.buttons["profileInternet"], in: app)
+        toggle("internetConnected", in: app)
+        expectToggle("internetConnected", value: "0", in: app)
+        let primary = app.buttons["internetAPN"]
+        let secondary = app.buttons["internetSecondaryAPN"]
+        XCTAssertFalse(secondary.exists)
+        toggle("internetDualDial", in: app)
+        XCTAssertEqual(primary.label, "Primary APN")
+        tap(secondary, in: app)
+        XCTAssertTrue(app.navigationBars["Secondary APN"].exists)
+        XCTAssertEqual(app.textFields["internetAPNField"].value as? String, "example.apn")
+        let username = app.textFields["internetUsername"]
+        XCTAssertEqual(username.value as? String, "user")
+        replace(username, with: "second-user", in: app)
+        replace(app.textFields["internetAPNField"], with: "second.apn", in: app)
+        back(app)
+        tap(primary, in: app)
+        XCTAssertTrue(app.navigationBars["Primary APN"].waitForExistence(timeout: 5))
+        XCTAssertEqual(username.value as? String, "user")
+        back(app)
+        toggle("internetDualDial", in: app)
+        XCTAssertFalse(secondary.exists)
+        XCTAssertEqual(primary.label, "Access Point Name")
+        tap(primary, in: app)
+        XCTAssertTrue(app.navigationBars["APN"].waitForExistence(timeout: 5))
+        back(app)
+        toggle("internetDualDial", in: app)
+        tap(secondary, in: app)
+        XCTAssertEqual(username.value as? String, "second-user")
+        XCTAssertEqual(app.textFields["internetAPNField"].value as? String, "second.apn")
+        back(app)
+        toggle("internetConnected", in: app)
+        expectToggle("internetConnected", value: "1", in: app)
+        tap(secondary, in: app)
+        XCTAssertFalse(app.textFields["internetAPNField"].isEnabled)
+    }
+
+    func testDualDialIPInformationListsBothInterfacesAndAddresses() {
+        let app = launch()
+        tap(app.buttons["profileInternet"], in: app)
+        toggle("internetConnected", in: app)
+        expectToggle("internetConnected", value: "0", in: app)
+        toggle("internetDualDial", in: app)
+        toggle("internetConnected", in: app)
+        expectToggle("internetConnected", value: "1", in: app)
+
+        let rows = app.descendants(matching: .any)
+        for id in ["internetInterface", "internetIPInterface"] {
+            let interfaces = rows[id].firstMatch
+            reveal(interfaces, in: app)
+            XCTAssertEqual(interfaces.value as? String, "qmimux0, qmimux1")
+        }
+        for (family, addresses) in [("IPv4", "10.0.0.2/32, 10.0.1.2/32"),
+                                    ("IPv6", "2001:db8:0::2/64, 2001:db8:1::2/64")] {
+            let row = rows.matching(NSPredicate(format: "label == %@ AND value == %@", family, addresses)).firstMatch
+            reveal(row, in: app)
+        }
+        XCTAssertTrue(app.staticTexts["Cellular is not the preferred default route"].firstMatch.exists)
+    }
+
     func testInternetSpeedTestRestoresResultWhileDisconnected() {
         let app = launch()
         tap(app.buttons["profileInternet"], in: app)
@@ -205,7 +274,12 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertEqual(button.label, "Start Test")
         XCTAssertTrue(defaultUsage.exists)
         XCTAssertTrue(size.waitForExistence(timeout: 5), app.debugDescription)
-        size.tap()
+        tap(app.descendants(matching: .any)["internetSpeedTestMode"].firstMatch, in: app)
+        tap(app.buttons["Multiple connections"], in: app)
+        let modeMenuClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                       object: app.buttons["Single connection"])
+        XCTAssertEqual(XCTWaiter.wait(for: [modeMenuClosed], timeout: 5), .completed)
+        tap(size, in: app)
         let largerSize = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "50 MB")).firstMatch
         XCTAssertTrue(largerSize.waitForExistence(timeout: 5), app.debugDescription)
         largerSize.tap()
@@ -213,6 +287,7 @@ final class ConnectionFlowTests: XCTestCase {
         tap(button, in: app)
         XCTAssertTrue(app.staticTexts["92.4 Mbps"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["15.2 Mbps"].exists)
+        XCTAssertTrue(app.staticTexts["Multiple connections"].exists)
         XCTAssertEqual(button.label, "Test Again")
         toggle("internetConnected", in: app)
         expectToggle("internetConnected", value: "0", in: app)

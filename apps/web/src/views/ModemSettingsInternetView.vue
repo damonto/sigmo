@@ -18,17 +18,18 @@ const { t } = useI18n()
 
 const modemId = computed(() => route.params.id as string)
 const { getModemById } = useModems()
+const simId = computed(() => getModemById(modemId.value)?.sim?.identifier)
 const { showFeedback, showError } = useFeedbackBanner()
 
 const {
   isDirty,
   internetConnection,
   internetPublicInfo,
+  internetDualDial,
+  internetSecondaryAPN,
   internetAPN,
-  internetIPType,
-  internetAPNUsername,
-  internetAPNPassword,
-  internetAPNAuth,
+  internetPrimaryProfile,
+  internetSecondaryProfile,
   internetCustomDNS,
   internetDefaultRoute,
   internetProxyEnabled,
@@ -44,13 +45,14 @@ const {
   handleInternetPreferencesUpdate,
 } = useModemInternet({
   modemId,
-  simId: computed(() => getModemById(modemId.value)?.sim?.identifier),
+  simId,
   onSuccess: showFeedback,
   onError: showError,
 })
 const { result, running, failure, readFailed, canRun, run } = useModemSpeedTest(
   modemId,
   isInternetConnected,
+  simId,
 )
 useNavigationGuard(
   () =>
@@ -70,11 +72,11 @@ useNavigationGuard(
     />
 
     <InternetSettingsContent
+      v-model:dual-dial="internetDualDial"
+      v-model:secondary-apn="internetSecondaryAPN"
       v-model:apn="internetAPN"
-      v-model:ip-type="internetIPType"
-      v-model:apn-username="internetAPNUsername"
-      v-model:apn-password="internetAPNPassword"
-      v-model:apn-auth="internetAPNAuth"
+      v-model:primary-profile="internetPrimaryProfile"
+      v-model:secondary-profile="internetSecondaryProfile"
       v-model:custom-dns="internetCustomDNS"
       v-model:default-route="internetDefaultRoute"
       v-model:proxy-enabled="internetProxyEnabled"
@@ -93,7 +95,7 @@ useNavigationGuard(
     >
       <template #speed-test>
         <InternetSpeedTestPanel
-          :key="modemId"
+          :key="`${modemId}:${simId ?? ''}`"
           :result="result"
           :running="running"
           :failure="failure"

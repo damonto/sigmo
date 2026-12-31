@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	appconnectivity "github.com/damonto/sigmo/internal/app/connectivity"
 	"github.com/damonto/sigmo/internal/app/mcpauth"
 	internetcore "github.com/damonto/sigmo/internal/pkg/internet"
 )
@@ -29,6 +30,12 @@ func (t *coreTools) registerInternet(c *Catalog) error {
 }
 
 type connectionOutput struct {
+	DualDialEnabled   bool                              `json:"dualDialEnabled,omitempty" jsonschema:"whether two Internet PDNs are requested on this SIM"`
+	SecondaryAPN      string                            `json:"secondaryAPN,omitempty" jsonschema:"user-supplied secondary APN, required for dual dial"`
+	SecondaryProfile  *internetcore.SecondaryAPNProfile `json:"secondaryProfile,omitempty" jsonschema:"explicit secondary PDN settings with the password redacted"`
+	DualDial          *appconnectivity.DualDialResponse `json:"dualDial,omitempty" jsonschema:"runtime status of both data paths and local multipath routing"`
+	DualDialSupported bool                              `json:"dualDialSupported" jsonschema:"whether this modem supports USB QMAP dual dial"`
+
 	Status          string      `json:"status" jsonschema:"connection state: connected or disconnected"`
 	SessionID       string      `json:"sessionId" jsonschema:"identifier of the tracked Internet connection session; empty while disconnected"`
 	APN             string      `json:"apn" jsonschema:"access point name used by the mobile data connection"`
@@ -73,16 +80,27 @@ func safeConnection(value *internetcore.Connection) *connectionOutput {
 	if value == nil {
 		value = &internetcore.Connection{}
 	}
+	var secondary *internetcore.SecondaryAPNProfile
+	if profile := value.SecondaryProfile; profile != nil {
+		secondary = &internetcore.SecondaryAPNProfile{
+			IPType: profile.IPType, APNAuth: profile.APNAuth, APNUsername: profile.APNUsername,
+		}
+	}
 	return &connectionOutput{
-		Status:       value.Status,
-		SessionID:    value.SessionID,
-		APN:          value.APN,
-		IPType:       value.IPType,
-		APNUsername:  value.APNUsername,
-		APNAuth:      value.APNAuth,
-		DefaultRoute: value.DefaultRoute,
-		ProxyEnabled: value.ProxyEnabled,
-		AlwaysOn:     value.AlwaysOn,
+		DualDialEnabled:   value.DualDialEnabled,
+		SecondaryAPN:      value.SecondaryAPN,
+		SecondaryProfile:  secondary,
+		DualDial:          appconnectivity.DualDialFromStatus(value.DualDial),
+		DualDialSupported: value.DualDialSupported,
+		Status:            value.Status,
+		SessionID:         value.SessionID,
+		APN:               value.APN,
+		IPType:            value.IPType,
+		APNUsername:       value.APNUsername,
+		APNAuth:           value.APNAuth,
+		DefaultRoute:      value.DefaultRoute,
+		ProxyEnabled:      value.ProxyEnabled,
+		AlwaysOn:          value.AlwaysOn,
 		Proxy: proxyOutput{
 			Enabled:       value.Proxy.Enabled,
 			Username:      value.Proxy.Username,
@@ -127,6 +145,10 @@ func (t *coreTools) getPublicIP(ctx context.Context, _ *mcp.CallToolRequest, _ m
 }
 
 type connectInternetInput struct {
+	DualDialEnabled  bool                              `json:"dualDialEnabled,omitempty" jsonschema:"whether two Internet PDNs are requested on this SIM"`
+	SecondaryAPN     string                            `json:"secondaryAPN,omitempty" jsonschema:"user-supplied secondary APN, required for dual dial"`
+	SecondaryProfile *internetcore.SecondaryAPNProfile `json:"secondaryProfile,omitempty" jsonschema:"independent secondary PDN settings; omit to inherit primary settings"`
+
 	ModemID      string   `json:"modemId"`
 	APN          string   `json:"apn,omitempty"`
 	IPType       string   `json:"ipType,omitempty"`
@@ -143,7 +165,9 @@ func connectInternetModemIDs(input connectInternetInput) []string { return []str
 
 func connectPreferences(input connectInternetInput) internetcore.Preferences {
 	return internetcore.Preferences{
-		APN: input.APN, IPType: input.IPType, APNUsername: input.APNUsername, APNPassword: input.APNPassword,
+		DualDialEnabled: input.DualDialEnabled, SecondaryAPN: input.SecondaryAPN,
+		SecondaryProfile: input.SecondaryProfile,
+		APN:              input.APN, IPType: input.IPType, APNUsername: input.APNUsername, APNPassword: input.APNPassword,
 		APNAuth: input.APNAuth, DefaultRoute: input.DefaultRoute, ProxyEnabled: input.ProxyEnabled, AlwaysOn: input.AlwaysOn,
 		CustomDNS: input.CustomDNS,
 	}
@@ -153,7 +177,7 @@ func (t *coreTools) connectInternetPolicy() GuardedToolPolicy[connectInternetInp
 	return GuardedToolPolicy[connectInternetInput]{
 		Validate: func(ctx context.Context, input connectInternetInput) error {
 			if err := internetcore.ValidatePreferences(connectPreferences(input)); err != nil {
-				if errors.Is(err, internetcore.ErrInvalidCustomDNS) {
+				if errors.Is(err, internetcore.ErrInvalidCustomDNS) || errors.Is(err, internetcore.ErrSecondaryAPN) || errors.Is(err, internetcore.ErrSecondaryCredentials) {
 					return NewToolError("invalid_request", err.Error(), err)
 				}
 				return NewToolError("invalid_request", "IP type or APN authentication method is unsupported", err)
@@ -161,7 +185,7 @@ func (t *coreTools) connectInternetPolicy() GuardedToolPolicy[connectInternetInp
 			return t.validateModem(ctx, input.ModemID)
 		},
 		Confirmation: func(input connectInternetInput) string {
-			return fmt.Sprintf("Connect modem %q to the Internet using APN %q (default route: %t, proxy: %t, DNS: %s)?", input.ModemID, input.APN, input.DefaultRoute, input.ProxyEnabled, dnsConfirmation(input.CustomDNS))
+			return fmt.Sprintf("Connect modem %q to the Internet using APN %q (dual dial: %t, secondary APN: %q, default route: %t, proxy: %t, DNS: %s)?", input.ModemID, input.APN, input.DualDialEnabled, input.SecondaryAPN, input.DefaultRoute, input.ProxyEnabled, dnsConfirmation(input.CustomDNS))
 		},
 	}
 }

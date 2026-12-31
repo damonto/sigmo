@@ -247,7 +247,7 @@ func mapRouteSendError(to string, err error) error {
 		return fmt.Errorf("send SMS to %s over selected route: %w: %w", to, ErrSendUnconfirmed, err)
 	}
 	if errors.Is(err, ErrRouteNotConnected) {
-		return fmt.Errorf("send SMS to %s over selected route: %w", to, ErrRouteNotConnected)
+		return ErrRouteNotConnected
 	}
 	return fmt.Errorf("send SMS to %s over selected route: %w", to, err)
 }

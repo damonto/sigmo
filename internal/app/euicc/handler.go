@@ -31,7 +31,7 @@ func (h *Handler) Get(c *echo.Context) error {
 	response, err := h.euicc.Get(ctx, modem)
 	if err != nil {
 		if errors.Is(err, lpa.ErrNoSupportedAID) {
-			return httpapi.NotFound(c, "euicc_not_supported", err)
+			return httpapi.NotFound(c, "euicc_not_supported", lpa.ErrNoSupportedAID)
 		}
 		return httpapi.Internal(c, "get_euicc_failed", err)
 	}

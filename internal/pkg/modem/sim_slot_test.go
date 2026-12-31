@@ -3,6 +3,7 @@ package modem
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 )
@@ -63,4 +64,17 @@ func TestBackgroundSIMReadYieldsAfterReadStops(t *testing.T) {
 			t.Fatalf("reuse slot: %v", err)
 		}
 	})
+}
+
+func TestBackgroundSIMReadPreservesReportedCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	readErr := fmt.Errorf("read SIM: %w", context.Canceled)
+	err := new(Modem).ReadSIMInBackground(ctx, func(context.Context) error {
+		cancel()
+		return readErr
+	})
+	if err != readErr {
+		t.Fatalf("interrupted read = %v, want original error %v", err, readErr)
+	}
 }

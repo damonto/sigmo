@@ -3,7 +3,6 @@ package esim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/damonto/euicc-go/sgp22"
@@ -28,7 +27,7 @@ func New(registry *mmodem.Registry, service *appesim.Service) *Handler {
 
 var (
 	errICCIDRequired = errors.New("iccid is required")
-	errInvalidICCID  = errors.New("invalid iccid")
+	errInvalidICCID  = errors.New("ICCID must contain 19 or 20 hexadecimal characters")
 	errEuiccBusy     = errors.New("eUICC is busy, retry later")
 )
 
@@ -182,7 +181,7 @@ func parseICCID(iccidParam string) (sgp22.ICCID, error) {
 	}
 	iccid, err := sgp22.NewICCID(iccidParam)
 	if err != nil {
-		return nil, fmt.Errorf("%w %q: %w", errInvalidICCID, iccidParam, err)
+		return nil, errInvalidICCID
 	}
 	return iccid, nil
 }

@@ -6,6 +6,7 @@ import { useInternetApi } from '@/apis/internet'
 import { useModemPublicIP } from '@/composables/useModemPublicIP'
 import { splitCustomDNS } from '@/types/internet'
 import type {
+  InternetAPNProfile,
   InternetConnectionPreferencesPayload,
   InternetConnectionResponse,
 } from '@/types/internet'
@@ -23,8 +24,32 @@ type FetchConnectionOptions = {
 }
 
 const pollIntervalMs = 5000
-const defaultAPNAuth = 'default'
-const defaultIPType = 'ipv4v6'
+function apnProfile(source?: InternetAPNProfile | null): InternetAPNProfile {
+  return {
+    ipType: source?.ipType || 'ipv4v6',
+    apnAuth: source?.apnAuth === 'default' ? '' : source?.apnAuth || '',
+    apnUsername: source?.apnUsername ?? '',
+    apnPassword: source?.apnPassword ?? '',
+  }
+}
+
+function secondaryProfile(connection: InternetConnectionResponse | null) {
+  if (connection?.secondaryProfile) return apnProfile(connection.secondaryProfile)
+  if (connection?.dualDialEnabled) return apnProfile(connection)
+}
+
+function sameProfile(a?: InternetAPNProfile, b?: InternetAPNProfile) {
+  return (
+    a?.ipType === b?.ipType &&
+    a?.apnAuth === b?.apnAuth &&
+    a?.apnUsername === b?.apnUsername &&
+    a?.apnPassword === b?.apnPassword
+  )
+}
+
+function submittedProfile(profile: InternetAPNProfile): InternetAPNProfile {
+  return { ...profile, apnUsername: profile.apnUsername.trim() }
+}
 
 export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }: Options) => {
   const { t } = useI18n()
@@ -32,11 +57,21 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const isInternetEnabled = computed(() => enabled?.value ?? true)
 
   const internetConnection = ref<InternetConnectionResponse | null>(null)
+  const dualDialEnabled = ref(false)
+  const internetSecondaryAPN = ref('')
   const internetAPN = ref('')
-  const internetIPType = ref(defaultIPType)
-  const internetAPNUsername = ref('')
-  const internetAPNPassword = ref('')
-  const internetAPNAuth = ref(defaultAPNAuth)
+  const internetPrimaryProfile = ref(apnProfile())
+  const internetSecondaryProfile = ref<InternetAPNProfile>()
+  const internetDualDial = computed({
+    get: () => dualDialEnabled.value,
+    set(enabled: boolean) {
+      if (enabled && !internetSecondaryProfile.value) {
+        internetSecondaryAPN.value ||= internetAPN.value
+        internetSecondaryProfile.value = { ...internetPrimaryProfile.value }
+      }
+      dualDialEnabled.value = enabled
+    },
+  })
   const customDNSDraft = ref<string | null>(null)
   const internetCustomDNS = computed({
     get: () => customDNSDraft.value ?? internetConnection.value?.customDNS?.join(', ') ?? '',
@@ -55,17 +90,21 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
 
   const isInternetConnected = computed(() => internetConnection.value?.status === 'connected')
   const canConnectInternet = computed(() => {
-    return !isInternetConnected.value && !isInternetConnecting.value
+    return (
+      !isInternetConnected.value &&
+      !isInternetConnecting.value &&
+      (!internetDualDial.value || internetSecondaryAPN.value.trim() !== '')
+    )
   })
 
   const isDirty = computed(() => {
     const saved = internetConnection.value
     return (
+      internetDualDial.value !== (saved?.dualDialEnabled ?? false) ||
+      internetSecondaryAPN.value !== (saved?.secondaryAPN ?? '') ||
       internetAPN.value !== (saved?.apn ?? '') ||
-      internetIPType.value !== (saved?.ipType || defaultIPType) ||
-      internetAPNUsername.value !== (saved?.apnUsername ?? '') ||
-      internetAPNPassword.value !== (saved?.apnPassword ?? '') ||
-      internetAPNAuth.value !== (saved?.apnAuth || defaultAPNAuth) ||
+      !sameProfile(internetPrimaryProfile.value, apnProfile(saved)) ||
+      !sameProfile(internetSecondaryProfile.value, secondaryProfile(saved)) ||
       internetCustomDNS.value !== (saved?.customDNS?.join(', ') ?? '') ||
       internetDefaultRoute.value !== (saved?.defaultRoute ?? false) ||
       internetProxyEnabled.value !== (saved?.proxyEnabled ?? false) ||
@@ -102,11 +141,11 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   const resetInternet = () => {
     stopPolling()
     internetConnection.value = null
+    internetDualDial.value = false
+    internetSecondaryAPN.value = ''
     internetAPN.value = ''
-    internetIPType.value = defaultIPType
-    internetAPNUsername.value = ''
-    internetAPNPassword.value = ''
-    internetAPNAuth.value = defaultAPNAuth
+    internetPrimaryProfile.value = apnProfile()
+    internetSecondaryProfile.value = undefined
     customDNSDraft.value = null
     internetDefaultRoute.value = false
     internetProxyEnabled.value = false
@@ -119,11 +158,11 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
   ) => {
     internetConnection.value = connection
     if (!preservePreferences) {
+      dualDialEnabled.value = connection?.dualDialEnabled ?? false
+      internetSecondaryAPN.value = connection?.secondaryAPN ?? ''
       internetAPN.value = connection?.apn ?? ''
-      internetIPType.value = connection?.ipType || defaultIPType
-      internetAPNUsername.value = connection?.apnUsername ?? ''
-      internetAPNPassword.value = connection?.apnPassword ?? ''
-      internetAPNAuth.value = connection?.apnAuth || defaultAPNAuth
+      internetPrimaryProfile.value = apnProfile(connection)
+      internetSecondaryProfile.value = secondaryProfile(connection)
       internetDefaultRoute.value = connection?.defaultRoute ?? false
       internetProxyEnabled.value = connection?.proxyEnabled ?? false
       internetAlwaysOn.value = connection?.alwaysOn ?? false
@@ -177,12 +216,18 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
         if (requestEpoch !== preferenceRequestEpoch.value || simId?.value !== targetSIM) return
         if (!internetConnection.value || isInternetConnected.value) return
       }
+      if (internetDualDial.value && !internetSecondaryAPN.value.trim()) return
       const data = await internetApi.connect(targetId, {
+        ...(internetDualDial.value || internetSecondaryAPN.value || internetSecondaryProfile.value
+          ? {
+              dualDialEnabled: internetDualDial.value,
+              secondaryAPN: internetSecondaryAPN.value.trim(),
+              secondaryProfile:
+                internetSecondaryProfile.value && submittedProfile(internetSecondaryProfile.value),
+            }
+          : {}),
         apn: internetAPN.value.trim(),
-        ipType: internetIPType.value.trim(),
-        apnUsername: internetAPNUsername.value.trim(),
-        apnPassword: internetAPNPassword.value,
-        apnAuth: internetAPNAuth.value === defaultAPNAuth ? '' : internetAPNAuth.value.trim(),
+        ...submittedProfile(internetPrimaryProfile.value),
         customDNS: splitCustomDNS(internetCustomDNS.value),
         defaultRoute: internetDefaultRoute.value,
         proxyEnabled: internetProxyEnabled.value,
@@ -311,11 +356,11 @@ export const useModemInternet = ({ modemId, simId, enabled, onSuccess, onError }
     isDirty,
     internetConnection,
     internetPublicInfo,
+    internetDualDial,
+    internetSecondaryAPN,
     internetAPN,
-    internetIPType,
-    internetAPNUsername,
-    internetAPNPassword,
-    internetAPNAuth,
+    internetPrimaryProfile,
+    internetSecondaryProfile,
     internetCustomDNS,
     internetDefaultRoute,
     internetProxyEnabled,

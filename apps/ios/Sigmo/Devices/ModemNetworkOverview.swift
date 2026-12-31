@@ -166,7 +166,7 @@ extension ModemNetworkOverview {
         private var card: InternetTrafficCard? {
             guard let target = trafficTarget, internetTraffic.connectedTarget == target else { return nil }
             let publicInfo = internetEgress?.target == internetEgressTarget ? internetEgress?.info : nil
-            return InternetTrafficCard(traffic: internetTraffic, target: target, accent: .accentColor,
+            return InternetTrafficCard(history: internetTraffic.history, accent: .accentColor,
                                        showsEgress: true, publicInfo: publicInfo)
         }
     }

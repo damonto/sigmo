@@ -62,6 +62,11 @@ final class InternetState {
         await loadSnapshot(revision: reads.begin(showLoading: true), acceptPreferences: acceptPreferences, refreshModem: refreshModem)
     }
 
+    func reconcileTrafficSession(_ sessionID: String?) async {
+        guard connection?.sessionID != sessionID, !reads.inFlight else { return }
+        await load(refreshModem: false)
+    }
+
     func reload() async {
         clearIfUnavailable()
         guard scope.available, !Task.isCancelled, !busy, !loading else { return }
@@ -131,7 +136,7 @@ final class InternetState {
         }
     }
 
-    func runSpeedTest(size: InternetSpeedTestSize) async {
+    func runSpeedTest(size: InternetSpeedTestSize, mode: InternetSpeedTestMode = .single) async {
         guard canRunSpeedTest, !Task.isCancelled, let iccid = scope.detail.simIdentity?.iccid else { return }
         speedTesting = true
         speedTestFailure = nil
@@ -139,7 +144,7 @@ final class InternetState {
             let id = scope.modemID
             // A speed test is cancellable and does not mutate the connection settings.
             let status = try await scope.read { api, token in
-                try await api.runInternetSpeedTest(id, iccid: iccid, size: size, token: token)
+                try await api.runInternetSpeedTest(id, iccid: iccid, size: size, mode: mode, token: token)
             }
             guard status.iccid == iccid, status.result != nil else { throw BackendFailure.local("api.invalidResponse") }
             speedTestStatus = status
@@ -152,7 +157,10 @@ final class InternetState {
 
     func setConnected(_ enabled: Bool) async {
         guard canChange, enabled != connected else { return }
-        if enabled, !draft.valid { failure = .local("connection.invalidAPN"); return }
+        if enabled, !draft.valid {
+            failure = .local(draft.missingSecondaryAPN ? "connection.secondaryAPNRequired" : "connection.invalidAPN")
+            return
+        }
         let id = scope.modemID
         var preferences = draft.submission
         preferences.customDNS = customDNSServers

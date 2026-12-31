@@ -59,17 +59,6 @@ func (c *coordinator) modemClientConfig(ctx context.Context, modem *mmodem.Modem
 		}
 		cfg.Access.VoWiFi.Underlay = underlay
 	}
-	if c.access == AccessVoLTE {
-		cell, err := modem.ServingLTECell(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("read serving LTE cell: %w", err)
-		}
-		accessNetworkInfo, err := lteAccessNetworkInfo(cell)
-		if err != nil {
-			return nil, fmt.Errorf("build LTE access network info: %w", err)
-		}
-		cfg.Access.VoLTE.AccessNetworkInfo = accessNetworkInfo
-	}
 	return cfg, nil
 }
 
@@ -100,15 +89,26 @@ func terminalInfo(imei string) imsgo.TerminalInfo {
 
 // The connection loop owns its client until local cleanup finishes. A caller
 // timing out while waiting for the session cannot transfer that ownership.
-func (c *coordinator) runClient(ctx context.Context, session *sessionState, client *imsgo.Client) error {
-	c.watchClient(ctx, session, client)
-	if err := client.Close(); err != nil {
-		return fmt.Errorf("close IMS client: %w", err)
+func (c *coordinator) runClient(ctx context.Context, session *sessionState, active *connectedIMS) (failure, closeErr error) {
+	client := active.client
+	c.watchClient(ctx, session, active)
+	// Closing changes the public state. Capture the cause while it still
+	// describes the connection that the outer loop may replace.
+	state := client.State()
+	if state.Status == imsgo.StatusFailed || state.Status == imsgo.StatusReconnecting {
+		failure = state.LastError
 	}
-	return nil
+	active.ussd.Close()
+	if err := client.Close(); err != nil {
+		return failure, fmt.Errorf("close IMS client: %w", err)
+	}
+	return failure, nil
 }
 
-func (c *coordinator) watchClient(ctx context.Context, session *sessionState, client *imsgo.Client) {
+func (c *coordinator) watchClient(ctx context.Context, session *sessionState, active *connectedIMS) {
+	client := active.client
+	var results <-chan imsgo.USSDResult
+	var dialog *imsgo.USSDSession
 	modem, profileID, sessionID := session.modem, session.profileID, session.id
 	ref := clientRef{sessionID: sessionID, client: client}
 	c.mu.Lock()
@@ -127,6 +127,10 @@ func (c *coordinator) watchClient(ctx context.Context, session *sessionState, cl
 	voiceEvents := client.Voice().Events()
 	defer voiceEvents.Close()
 	defer c.markDisconnected(modem.EquipmentIdentifier, sessionID, client)
+	if state := client.State(); state.Status == imsgo.StatusFailed || state.Status == imsgo.StatusClosed {
+		c.recordSessionError(modem.EquipmentIdentifier, sessionID, state.LastError)
+		return
+	}
 	for {
 		select {
 		case _, ok := <-events.RegistrationChanged:
@@ -134,6 +138,23 @@ func (c *coordinator) watchClient(ctx context.Context, session *sessionState, cl
 				return
 			}
 			c.syncRegistration(modem.EquipmentIdentifier, sessionID, client)
+		case incoming, ok := <-nextUSSDDialog(active.ussd.Incoming, results):
+			if !ok {
+				return
+			}
+			dialog = incoming.Session
+			c.recordIncomingUSSD(modem.EquipmentIdentifier, ref, dialog, imsgo.USSDResult{
+				Message: incoming.Message, HasMessage: true, Closed: incoming.Message.Final, ReceivedAt: incoming.ReceivedAt,
+			})
+			results = dialog.Results()
+		case result, ok := <-results:
+			if !ok {
+				result.Closed = true
+			}
+			c.recordIncomingUSSD(modem.EquipmentIdentifier, ref, dialog, result)
+			if result.Closed {
+				results = nil
+			}
 		case msg, ok := <-smsEvents.Incoming:
 			if !ok {
 				return
@@ -159,15 +180,18 @@ func (c *coordinator) watchClient(ctx context.Context, session *sessionState, cl
 				return
 			}
 			c.forwardDTMFEvent(modem.EquipmentIdentifier, ref, event)
-		case state, ok := <-events.State:
+		case _, ok := <-events.State:
 			if !ok {
 				return
 			}
+			// A reconnect notification can still be queued after the new dialog arrives.
+			state := client.State()
 			c.recordSessionError(modem.EquipmentIdentifier, sessionID, state.LastError)
 			switch state.Status {
 			case imsgo.StatusRegistered:
-				c.markConnected(modem.EquipmentIdentifier, sessionID, client)
+				c.syncRegistration(modem.EquipmentIdentifier, sessionID, client)
 			case imsgo.StatusReconnecting:
+				results, dialog = nil, nil
 				c.markClientReconnecting(modem.EquipmentIdentifier, sessionID, client)
 			case imsgo.StatusFailed, imsgo.StatusClosed:
 				return

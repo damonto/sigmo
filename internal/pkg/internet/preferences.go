@@ -81,7 +81,9 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 		if err != nil {
 			return nil, err
 		}
-		return c.qmapConnectionResponse(modemID, updated), nil
+		result := c.qmapConnectionResponse(modemID, updated)
+		c.describeDualDial(access, result)
+		return result, nil
 	}
 	unlockRoutes()
 	current, err := c.currentLocked(ctx, access)
@@ -111,6 +113,7 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	if proxy := c.proxyInstance(); proxy != nil && current.InterfaceName != "" {
 		current.Proxy = proxy.Status(modemID)
 	}
+	c.describeDualDial(access, current)
 	return current, nil
 }
 
@@ -190,17 +193,19 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 }
 
 func (c *Connector) updateQMAPPreferences(ctx context.Context, modem internetModem, connection *qmapConnection, next ConnectionPreferences) (*qmapConnection, error) {
-	tracked := cloneTrackedConnection(connection.tracked)
-	tracked, err := c.updateTrackedPreferences(ctx, modem, tracked, next)
+	updated := cloneQMAPConnection(connection)
+	tracked, err := c.updateTrackedPreferences(ctx, modem, updated.primary.tracked, next)
 	if err != nil {
 		return connection, err
 	}
-	updated := cloneQMAPConnection(connection)
-	updated.tracked = tracked
+	updated.primary.tracked = tracked
+	if updated.dual != nil {
+		updated.dual.reconcile(ctx, c, updated)
+	}
 	c.mu.Lock()
 	state := c.modemStateLocked(modem.id())
 	state.qmap = updated
-	state.cachePreferences(tracked.profileID, updated.tracked.prefs)
+	state.cachePreferences(tracked.profileID, tracked.prefs)
 	c.mu.Unlock()
 	return updated, nil
 }
@@ -273,6 +278,21 @@ func (c *Connector) removeTrackedRoutes(ctx context.Context, tracked trackedConn
 	return nil
 }
 
+// A fallback dual dial must stay behind an existing host route even when
+// its metric is larger than our usual fallback (e.g. IPv6 RA metric 1024).
+func fallbackDialMetric(dual bool, routes, current []netlink.DefaultRoute) int {
+	if !dual {
+		return secondaryRouteMetricFor(routes, current)
+	}
+	metric := secondaryRouteMetric
+	for _, r := range current {
+		if _, ok := preferredMetric(r.Family, routes); ok && r.Metric >= metric {
+			metric = r.Metric + 1
+		}
+	}
+	return metric
+}
+
 func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tracked trackedConnection, routeTemplate []netlink.DefaultRoute, enabled bool) (trackedConnection, error) {
 	routeOps := c.routeOperationSet()
 	desired := slices.Clone(routeTemplate)
@@ -282,7 +302,7 @@ func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tr
 		if err != nil {
 			return tracked, fmt.Errorf("list default routes: %w", err)
 		}
-		metric = secondaryRouteMetricFor(desired, current)
+		metric = fallbackDialMetric(tracked.prefs.DualDialEnabled, desired, current)
 	}
 	setRouteMetric(desired, metric)
 
@@ -348,7 +368,7 @@ func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profile
 		return nil
 	}
 	connection := state.qmap
-	if connection == nil || connection.generation != generation || connection.tracked.profileID != profileID {
+	if connection == nil || connection.generation != generation || connection.primary.tracked.profileID != profileID {
 		return nil
 	}
 	return connection
@@ -356,6 +376,11 @@ func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profile
 
 func (c *Connector) qmapConnectionResponse(modemID string, connection *qmapConnection) *Connection {
 	response := connection.response()
+	reading := c.readQMAPTraffic(connection)
+	response.DualDial = reading.dualDial
+	response.TXBytes = reading.totals.TXBytes
+	response.RXBytes = reading.totals.RXBytes
+	response.DurationSeconds = uint32(reading.totals.ElapsedMilliseconds / 1000)
 	if proxy := c.proxyInstance(); proxy != nil && response.InterfaceName != "" {
 		response.Proxy = proxy.Status(modemID)
 	}
@@ -376,7 +401,7 @@ func cloneQMAPConnection(connection *qmapConnection) *qmapConnection {
 		return nil
 	}
 	cloned := *connection
-	cloned.sessions = slices.Clone(connection.sessions)
-	cloned.tracked = cloneTrackedConnection(connection.tracked)
+	cloned.primary.sessions = slices.Clone(connection.primary.sessions)
+	cloned.primary.tracked = cloneTrackedConnection(connection.primary.tracked)
 	return &cloned
 }

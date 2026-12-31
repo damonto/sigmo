@@ -3,7 +3,11 @@ import { useDocumentVisibility } from '@vueuse/core'
 
 import { useInternetApi } from '@/apis/internet'
 import { sessionRevision } from '@/lib/authSession'
-import type { InternetSpeedTestResponse, InternetSpeedTestSize } from '@/types/internet'
+import type {
+  InternetSpeedTestMode,
+  InternetSpeedTestResponse,
+  InternetSpeedTestSize,
+} from '@/types/internet'
 
 const REFRESH_INTERVAL_MS = 5000
 
@@ -11,9 +15,11 @@ const REFRESH_INTERVAL_MS = 5000
 export const useModemSpeedTest = (
   modemId: ComputedRef<string>,
   connected: ComputedRef<boolean>,
+  simId?: ComputedRef<string | undefined>,
 ) => {
   const api = useInternetApi()
   const visibility = useDocumentVisibility()
+  const currentSIM = () => simId?.value
   const status = shallowRef<InternetSpeedTestResponse | null>(null)
   const failure = shallowRef<unknown>(null)
   const readFailed = ref(false)
@@ -34,6 +40,10 @@ export const useModemSpeedTest = (
     try {
       const latest = await api.getLatestSpeedTest(id, request.signal)
       if (modemId.value === id && !request.signal.aborted) {
+        if (currentSIM() && currentSIM() !== latest.iccid) {
+          status.value = null
+          return
+        }
         if (status.value?.iccid !== latest.iccid) failure.value = null
         status.value = latest
         readFailed.value = false
@@ -50,7 +60,7 @@ export const useModemSpeedTest = (
     readRequest = undefined
   }
 
-  const run = async (sizeMB: InternetSpeedTestSize) => {
+  const run = async (sizeMB: InternetSpeedTestSize, mode: InternetSpeedTestMode = 'single') => {
     const id = modemId.value
     const iccid = status.value?.iccid
     if (!id || !iccid || !canRun.value) return
@@ -59,7 +69,7 @@ export const useModemSpeedTest = (
     testRequest.value = request
     failure.value = null
     try {
-      const updated = await api.runSpeedTest(id, iccid, sizeMB, request.signal)
+      const updated = await api.runSpeedTest(id, iccid, sizeMB, request.signal, mode)
       if (updated.iccid !== iccid || !updated.result) throw new Error('Invalid speed test result')
       if (modemId.value === id && !request.signal.aborted) {
         status.value = updated
@@ -75,7 +85,7 @@ export const useModemSpeedTest = (
   }
 
   watch(
-    [modemId, sessionRevision],
+    [modemId, sessionRevision, currentSIM],
     (_current, _previous, onCleanup) => {
       status.value = null
       failure.value = null
@@ -89,7 +99,7 @@ export const useModemSpeedTest = (
     { immediate: true, flush: 'sync' },
   )
   watch(
-    [modemId, sessionRevision, visibility],
+    [modemId, sessionRevision, visibility, currentSIM],
     ([id, , state], _, onCleanup) => {
       if (!id || state !== 'visible') return
       void refresh()

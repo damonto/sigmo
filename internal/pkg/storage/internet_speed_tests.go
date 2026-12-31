@@ -12,6 +12,7 @@ import (
 
 // InternetSpeedTest stores both measured rates in bits per second.
 type InternetSpeedTest struct {
+	Mode        string
 	DownloadBPS int64
 	UploadBPS   int64
 	TestedAt    time.Time
@@ -27,6 +28,7 @@ func (s *Store) LatestInternetSpeedTest(ctx context.Context, iccid string) (*Int
 		return nil, fmt.Errorf("read internet speed test: %w", err)
 	}
 	return &InternetSpeedTest{
+		Mode:        row.Mode,
 		DownloadBPS: row.DownloadBps,
 		UploadBPS:   row.UploadBps,
 		TestedAt:    time.UnixMilli(row.TestedAt).UTC(),
@@ -35,11 +37,15 @@ func (s *Store) LatestInternetSpeedTest(ctx context.Context, iccid string) (*Int
 
 // SaveInternetSpeedTest replaces both rates and the timestamp atomically.
 func (s *Store) SaveInternetSpeedTest(ctx context.Context, iccid string, result InternetSpeedTest) error {
-	if iccid == "" || result.DownloadBPS <= 0 || result.UploadBPS <= 0 || result.TestedAt.IsZero() {
+	if result.Mode == "" {
+		result.Mode = "single"
+	}
+	if (result.Mode != "single" && result.Mode != "multi") || iccid == "" || result.DownloadBPS <= 0 || result.UploadBPS <= 0 || result.TestedAt.IsZero() {
 		return errors.New("invalid internet speed test result")
 	}
 	err := query.New(s.db).SaveInternetSpeedTest(ctx, query.SaveInternetSpeedTestParams{
 		Iccid:       iccid,
+		Mode:        result.Mode,
 		DownloadBps: result.DownloadBPS,
 		UploadBps:   result.UploadBPS,
 		TestedAt:    result.TestedAt.UnixMilli(),

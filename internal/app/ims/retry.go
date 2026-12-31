@@ -38,28 +38,28 @@ func connectionRetry(err error, retry int, recheck bool) (retryAction, time.Dura
 	switch {
 	case errors.Is(err, mmodem.ErrSIMActivationChanged), errors.Is(err, mmodem.ErrSIMChanged):
 		return stopStaleSession, 0
-	case errors.Is(err, ErrUnavailable):
+	case errors.Is(err, ErrUnavailable), imsgo.ConnectRetryBlocked(err):
 		return stopUnavailable, 0
 	case errors.Is(err, ErrWiFiCallingUnderlayUnavailable):
 		return waitForUplink, retryDelays[0]
 	}
 	setupErr, setupFailed := errors.AsType[*wfcsetup.Error](err)
+	// A deadline during the carrier's wait can resume with the remaining delay.
+	// An exhausted protocol recheck (ErrPending) is already final for this run.
+	interruptedWait := setupFailed && setupErr.Result.Action == wfcsetup.ActionWait &&
+		errors.Is(setupErr, context.DeadlineExceeded) && !errors.Is(setupErr, context.Canceled)
 	switch {
-	case errors.Is(err, wfcsetup.ErrDenied), recheck && setupFailed:
+	case errors.Is(err, wfcsetup.ErrDenied), recheck && setupFailed && !interruptedWait:
 		return stopActivation, 0
 	case errors.Is(err, wfcsetup.ErrUserActionRequired):
 		return waitForActivation, 0
 	case retry >= len(retryDelays):
 		return stopExhausted, 0
 	}
-	delay := retryDelays[retry]
-	if setupFailed && errors.Is(setupErr, wfcsetup.ErrPending) {
-		delay = max(delay, setupErr.Result.RetryAfter)
-	}
-	return retryAfterDelay, delay
+	return retryAfterDelay, max(retryDelays[retry], imsgo.ConnectRetryAfter(err))
 }
 
-func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (*imsgo.Client, error) {
+func (c *coordinator) connectWithRetry(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (*connectedIMS, error) {
 	modemID := modem.EquipmentIdentifier
 	retry := 0
 	for {

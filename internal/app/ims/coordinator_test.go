@@ -161,17 +161,15 @@ func TestStatusFromSession(t *testing.T) {
 			wantState: StateWebsheetRequired,
 		},
 		{
-			name: "connected session",
+			name: "binding expired before notification",
 			session: &sessionState{
 				phase:       sessionPhaseConnected,
 				client:      &imsgo.Client{},
 				profileID:   "profile-1",
 				connectedAt: now.Add(-2 * time.Minute),
 			},
-			profileID:     "profile-1",
-			wantState:     StateConnected,
-			wantConnected: true,
-			wantDuration:  120,
+			profileID: "profile-1",
+			wantState: StateConnecting,
 		},
 		{
 			name:    "profile mismatch uses settings state",
@@ -198,6 +196,20 @@ func TestStatusFromSession(t *testing.T) {
 				t.Fatalf("DurationSeconds = %d, want %d", got.DurationSeconds, tt.wantDuration)
 			}
 		})
+	}
+}
+
+func TestSessionStatusAfterRegistrationRecovery(t *testing.T) {
+	now := time.Now()
+	session := &sessionState{phase: sessionPhaseConnecting}
+	status := session.status(true, true, now)
+	if !status.Connected || status.State != StateConnected || status.DurationSeconds != 0 {
+		t.Fatalf("registered before notification: %+v", status)
+	}
+	session.connectedAt = now.Add(-2 * time.Minute)
+	status = session.status(true, true, now)
+	if status.DurationSeconds != 120 {
+		t.Fatalf("registration duration = %d, want 120", status.DurationSeconds)
 	}
 }
 
@@ -897,7 +909,7 @@ func TestSessionFailureTracksCurrentSessionOnly(t *testing.T) {
 	if got := statusFromSession(true, c.sessions["modem"], "other-card", time.Now()); got.LastError != "" {
 		t.Fatalf("error leaked across profiles: %q", got.LastError)
 	}
-	c.markConnected("modem", 2, nil)
+	c.applyRegistrationLocked(c.sessions["modem"], imsgo.RegistrationInfo{Registered: true})
 	if got := c.sessions["modem"].lastError; got != "" {
 		t.Fatalf("successful registration retained error: %q", got)
 	}

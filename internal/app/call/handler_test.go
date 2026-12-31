@@ -92,8 +92,8 @@ func TestCallActionErrorMapsExpectedFailures(t *testing.T) {
 		{name: "call on hold", err: ErrCallOnHold, wantStatus: http.StatusConflict, wantCode: "call_on_hold"},
 		{name: "dtmf unsupported", err: ErrUnsupportedDTMF, wantStatus: http.StatusNotImplemented, wantCode: "call_dtmf_unsupported"},
 		{name: "active call record delete", err: ErrCallRecordActive, wantStatus: http.StatusConflict, wantCode: "call_record_active"},
-		{name: "wrapped wifi calling disconnected", err: errors.Join(errors.New("dial route"), ErrWiFiCallingNotConnected), wantStatus: http.StatusServiceUnavailable, wantCode: "wifi_calling_not_connected"},
-		{name: "dial rejection", err: errors.New("dial Wi-Fi Calling: Credit limit reached"), wantStatus: http.StatusBadGateway, wantCode: "dial_call_failed", wantMsg: "Credit limit reached"},
+		{name: "wrapped wifi calling disconnected", err: errors.Join(errors.New("dial route"), ErrWiFiCallingNotConnected), wantStatus: http.StatusServiceUnavailable, wantCode: "wifi_calling_not_connected", wantMsg: ErrWiFiCallingNotConnected.Error()},
+		{name: "dial rejection", err: errors.New("Credit limit reached"), wantStatus: http.StatusBadGateway, wantCode: "dial_call_failed", wantMsg: "Credit limit reached"},
 	}
 
 	for _, tt := range tests {

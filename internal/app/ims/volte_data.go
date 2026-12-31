@@ -157,17 +157,7 @@ func (c *coordinator) suspendLegacyInternet(ctx context.Context, modem *mmodem.M
 		return false, err
 	}
 	if !suspended && connection != nil && connection.Status == pinternet.StatusConnected {
-		if err := c.volteStore().PutSuspendedInternet(ctx, profileID, pinternet.Preferences{
-			APN:          connection.APN,
-			IPType:       connection.IPType,
-			APNUsername:  connection.APNUsername,
-			APNPassword:  connection.APNPassword,
-			APNAuth:      connection.APNAuth,
-			CustomDNS:    connection.CustomDNS,
-			DefaultRoute: connection.DefaultRoute,
-			ProxyEnabled: connection.ProxyEnabled,
-			AlwaysOn:     connection.AlwaysOn,
-		}); err != nil {
+		if err := c.volteStore().PutSuspendedInternet(ctx, profileID, connection.ReconnectPreferences()); err != nil {
 			return false, err
 		}
 		suspended = true

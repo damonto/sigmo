@@ -11,6 +11,7 @@ actor CallsFixture {
     private var lostDial = false
     private var lostUpdate = false
     private var endFailure = false
+    private var incomingUSSDReply: String?
     private var ussdTimeout = false
     private var modemState = "registered"
     private var offline = false
@@ -108,6 +109,20 @@ actor CallsFixture {
             let items = Array(matching.dropFirst(offset).prefix(50))
             struct Page: Encodable { let items: [CallRecord]; let nextCursor: String }
             return try encoded(Page(items: items, nextCursor: offset + items.count < matching.count ? String(offset + items.count) : ""))
+        }
+        if path.hasSuffix("/ussd/incoming"), method == "GET" {
+            guard ProcessInfo.processInfo.environment["SIGMO_UI_INCOMING_USSD"] == "1" else { return response("[]") }
+            let prompt = IncomingUSSDNotice(id: "menu", profileId: activeProfile, text: "Choose a plan", replyAllowed: incomingUSSDReply == nil)
+            let other = IncomingUSSDNotice(id: "other", profileId: "other-line", text: "Other SIM prompt", replyAllowed: true)
+            var notices = [other, prompt]
+            if let reply = incomingUSSDReply {
+                notices.append(IncomingUSSDNotice(id: "confirmation", profileId: activeProfile, text: "Selected plan " + reply, replyAllowed: false))
+            }
+            return try encoded(notices)
+        }
+        if path.hasSuffix("/ussd/incoming/menu/replies"), method == "POST", let code = body["code"] {
+            incomingUSSDReply = code
+            return response("", status: 204)
         }
         if path.hasSuffix("/ussd") {
             if ussdTimeout { return HTTPProblem.response(status: 408, code: "ussd_timeout", detail: "Timed out") }

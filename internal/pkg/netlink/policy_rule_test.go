@@ -2,6 +2,7 @@ package netlink
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -77,7 +78,7 @@ func TestParsePolicyRule(t *testing.T) {
 		},
 		{
 			name:   "priority-only rule remains visible for collision checks",
-			rule:   PolicyRule{Family: FamilyIPv4, Priority: 10_010},
+			rule:   PolicyRule{Family: FamilyIPv4, Priority: 10_010, unmanaged: true},
 			action: unix.FR_ACT_GOTO,
 			wantOK: true,
 		},
@@ -117,5 +118,35 @@ func TestParsePolicyRule(t *testing.T) {
 				t.Fatalf("parsePolicyRule() = %+v, %v; want %+v, true", got, ok, tt.rule)
 			}
 		})
+	}
+}
+
+func TestForeignRuleSelectorsPreventLossyDeletion(t *testing.T) {
+	rule := PolicyRule{Family: FamilyIPv4, LocalOnly: true, Priority: 32765, Table: 22000, Protocol: 201}
+	data, err := policyRuleMessage(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := appendAttr(data, unix.FRA_FWMARK, binary.NativeEndian.AppendUint32(nil, 1))
+	got, ok := parsePolicyRule(marked)
+	if !ok || got == rule || got.MayRouteLocalDefault() {
+		t.Fatalf("marked policy looks like a managed local rule: %+v", got)
+	}
+	if _, err := policyRuleMessage(got); err == nil {
+		t.Error("would remove a rule without its original mark")
+	}
+	binary.NativeEndian.PutUint32(marked[8:], unix.FIB_RULE_INVERT)
+	inverted, ok := parsePolicyRule(marked)
+	if !ok || !inverted.MayRouteLocalDefault() {
+		t.Fatal("inverted mark can redirect unmarked traffic")
+	}
+	rule.Source = netip.MustParseAddr("10.0.0.0")
+	data, err = policyRuleMessage(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[2] = 24
+	if got, ok := parsePolicyRule(data); !ok || got == rule {
+		t.Fatal("subnet rule looks like an exact source match")
 	}
 }

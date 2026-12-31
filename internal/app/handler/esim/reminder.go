@@ -2,7 +2,6 @@ package esim
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -39,7 +38,7 @@ func (h *ReminderHandler) UpdateReminder(c *echo.Context) error {
 	}
 	profiles, err := h.service.ProfileInventory(ctx, modem)
 	if err != nil {
-		return httpapi.Internal(c, "update_esim_reminder_failed", fmt.Errorf("list eSIM profiles: %w", err))
+		return httpapi.Internal(c, "update_esim_reminder_failed", err)
 	}
 	profileName, ok := appesim.ProfileName(profiles, c.Param("seId"), iccid.String())
 	if !ok {

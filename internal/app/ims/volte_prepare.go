@@ -180,17 +180,17 @@ func restoreInternet(ctx context.Context, modem *mmodem.Modem, target mmodem.SIM
 	ticker := time.NewTicker(internetRestoreInterval)
 	defer ticker.Stop()
 
-	var lastErr error
 	for {
 		_, err := internet.ConnectForSIM(restoreCtx, modem, target, prefs)
 		if err == nil || errors.Is(err, mmodem.ErrSIMChanged) {
 			return err
 		}
-		lastErr = err
-
 		select {
 		case <-restoreCtx.Done():
-			return errors.Join(fmt.Errorf("restore Internet: %w", lastErr), restoreCtx.Err())
+			if !errors.Is(err, restoreCtx.Err()) {
+				err = errors.Join(err, restoreCtx.Err())
+			}
+			return fmt.Errorf("restore Internet: %w", err)
 		case <-ticker.C:
 		}
 	}
@@ -207,17 +207,7 @@ func internetBeforeVoLTEReset(ctx context.Context, modem *mmodem.Modem, internet
 	if connection == nil || connection.Status != pinternet.StatusConnected {
 		return pinternet.Preferences{}, false, nil
 	}
-	return pinternet.Preferences{
-		APN:          connection.APN,
-		IPType:       connection.IPType,
-		APNUsername:  connection.APNUsername,
-		APNPassword:  connection.APNPassword,
-		APNAuth:      connection.APNAuth,
-		CustomDNS:    connection.CustomDNS,
-		DefaultRoute: connection.DefaultRoute,
-		ProxyEnabled: connection.ProxyEnabled,
-		AlwaysOn:     connection.AlwaysOn,
-	}, true, nil
+	return connection.ReconnectPreferences(), true, nil
 }
 
 func cycleVoLTEAirplaneMode(ctx context.Context, device managedVoLTEDevice) error {

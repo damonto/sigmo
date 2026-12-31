@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"syscall"
 
@@ -12,14 +13,32 @@ import (
 
 const fibRuleHeaderSize = 12
 
-// PolicyRule selects a routing table for locally-created packets bound to an
-// output interface.
+// PolicyRule selects a table by bound output device or local origin.
+// A valid Source restricts a local rule to one address, including on relookup.
 type PolicyRule struct {
 	Family          int
 	Priority        uint32
 	Table           uint32
 	OutputInterface string
+	LocalOnly       bool
+	Source          netip.Addr
+	SuppressDefault bool
 	Protocol        int
+
+	// Retain rules outside the subset we can encode for collision checks,
+	// but never match them to a managed rule or issue a lossy delete.
+	unmanaged     bool
+	excludesLocal bool
+	inverted      bool
+}
+
+// MayRouteLocalDefault reports whether a rule could redirect a new unbound,
+// unmarked local flow before it reaches the main default route.
+func (r PolicyRule) MayRouteLocalDefault() bool {
+	if r.inverted {
+		return !r.SuppressDefault
+	}
+	return !r.excludesLocal && r.OutputInterface == "" && !r.Source.IsValid() && !r.SuppressDefault
 }
 
 func AddPolicyRule(rule PolicyRule) error {
@@ -69,6 +88,9 @@ func PolicyRules() ([]PolicyRule, error) {
 }
 
 func policyRuleMessage(rule PolicyRule) ([]byte, error) {
+	if rule.unmanaged {
+		return nil, errors.New("cannot encode policy rule with unsupported selectors")
+	}
 	if rule.Family != FamilyIPv4 && rule.Family != FamilyIPv6 {
 		return nil, errors.New("policy rule family is invalid")
 	}
@@ -78,14 +100,17 @@ func policyRuleMessage(rule PolicyRule) ([]byte, error) {
 	if rule.Protocol < 0 || rule.Protocol > 255 {
 		return nil, errors.New("policy rule protocol is invalid")
 	}
-	if err := validatePolicyRouteTable(rule.Table); err != nil {
+	if rule.SuppressDefault {
+		if rule.Table != unix.RT_TABLE_MAIN || !rule.LocalOnly {
+			return nil, errors.New("default suppression requires a local main table lookup")
+		}
+	} else if err := validatePolicyRouteTable(rule.Table); err != nil {
 		return nil, fmt.Errorf("policy rule: %w", err)
 	}
 	interfaceName := strings.TrimSpace(rule.OutputInterface)
-	if interfaceName == "" {
-		return nil, errors.New("policy rule output interface is required")
+	if !rule.LocalOnly && (interfaceName == "" || rule.Source.IsValid()) {
+		return nil, errors.New("policy rule requires a local selector or output interface")
 	}
-
 	msg := make([]byte, fibRuleHeaderSize)
 	msg[0] = byte(rule.Family)
 	if rule.Table <= 255 {
@@ -100,7 +125,23 @@ func policyRuleMessage(rule PolicyRule) ([]byte, error) {
 	priority := make([]byte, 4)
 	binary.NativeEndian.PutUint32(priority, rule.Priority)
 	msg = appendAttr(msg, unix.FRA_PRIORITY, priority)
-	msg = appendAttr(msg, unix.FRA_OIFNAME, append([]byte(interfaceName), 0))
+	if interfaceName != "" {
+		msg = appendAttr(msg, unix.FRA_OIFNAME, append([]byte(interfaceName), 0))
+	}
+	if rule.LocalOnly {
+		msg = appendAttr(msg, unix.FRA_IIFNAME, []byte("lo\x00"))
+	}
+	if rule.SuppressDefault {
+		msg = appendAttr(msg, unix.FRA_SUPPRESS_PREFIXLEN, make([]byte, 4))
+	}
+	if rule.Source.IsValid() {
+		family, raw, err := ipFamilyBytes(rule.Source)
+		if err != nil || family != rule.Family {
+			return nil, errors.New("invalid rule source family")
+		}
+		msg[2] = byte(rule.Source.BitLen())
+		msg = appendAttr(msg, unix.FRA_SRC, raw)
+	}
 	if rule.Protocol > 0 {
 		msg = appendAttr(msg, unix.FRA_PROTOCOL, []byte{byte(rule.Protocol)})
 	}
@@ -120,7 +161,32 @@ func parsePolicyRule(data []byte) (PolicyRule, bool) {
 	if table == 0 {
 		table = uint32(data[4])
 	}
+	source := attrAddr(family, attrs[unix.FRA_SRC])
+	suppress := attrs[unix.FRA_SUPPRESS_PREFIXLEN]
+	input := strings.TrimRight(string(attrs[unix.FRA_IIFNAME]), "\x00")
+	flags := binary.NativeEndian.Uint32(data[8:12])
+	otherInput := input != "" && input != "lo"
+	unmanaged := otherInput || flags != 0 || data[7] != unix.FR_ACT_TO_TBL ||
+		data[1] != 0 || int(data[2]) != source.BitLen() || data[3] != 0
+	for kind := range attrs {
+		switch kind {
+		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_IIFNAME, unix.FRA_OIFNAME, unix.FRA_PROTOCOL, unix.FRA_SRC, unix.FRA_PAD:
+		case unix.FRA_SUPPRESS_PREFIXLEN:
+			// The kernel also emits -1 when suppression is disabled.
+			if n := attrUint32(suppress); n != 0 && n != ^uint32(0) {
+				unmanaged = true
+			}
+		default:
+			unmanaged = true
+		}
+	}
 	return PolicyRule{
+		Source:          source,
+		LocalOnly:       input == "lo",
+		unmanaged:       unmanaged,
+		excludesLocal:   otherInput || attrUint32(attrs[unix.FRA_FWMARK]) != 0,
+		inverted:        flags&unix.FIB_RULE_INVERT != 0,
+		SuppressDefault: len(suppress) == 4 && attrUint32(suppress) == 0,
 		Family:          family,
 		Priority:        attrUint32(attrs[unix.FRA_PRIORITY]),
 		Table:           table,

@@ -36,7 +36,7 @@ func (c *Connector) diagnosticsLocked(ctx context.Context, access modemAccess) (
 	}
 	var tracked trackedConnection
 	if qmap := c.qmapConnection(access.modem); qmap != nil {
-		tracked = qmap.tracked
+		tracked = qmap.primary.tracked
 	} else {
 		tracked, _ = c.connection(access.id())
 	}

@@ -24,6 +24,8 @@ type modemFinder interface {
 }
 
 type connectivityHTTP interface {
+	incomingUSSD(*mmodem.Modem) []USSDNotice
+	respondUSSD(context.Context, *mmodem.Modem, string, string) error
 	WiFiCallingStatus(context.Context, *mmodem.Modem) (WiFiCallingStatus, error)
 	ReplaceWiFiCallingSettings(context.Context, *mmodem.Modem, WiFiCallingSettings) error
 	ReconnectWiFiCalling(context.Context, *mmodem.Modem) error

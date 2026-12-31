@@ -23,11 +23,17 @@ func (c *Connector) RunDefaultRouteRecovery(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
+			c.refreshDual(cleanup, true)
+			cancel()
 			return nil
+		case <-c.dualWake:
+			c.refreshDual(ctx, false)
 		case <-ticker.C:
 			routeCtx, cancelRoutes := context.WithTimeout(ctx, connectionCleanupTimeout)
-			routeErr := c.recoverDefaultRoutes(routeCtx)
+			routeErr := errors.Join(c.recoverECMP(routeCtx), c.recoverDefaultRoutes(routeCtx))
 			cancelRoutes()
+			c.refreshDual(ctx, false)
 			if routeErr != nil && ctx.Err() == nil {
 				slog.Warn("reconcile default routes", "error", routeErr)
 			}

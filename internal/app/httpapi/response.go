@@ -144,7 +144,7 @@ func NotFound(c *echo.Context, errorCode string, err error) error {
 // ModemLookupError distinguishes an absent modem from a lookup failure.
 func ModemLookupError(c *echo.Context, err error, internalErrorCode string) error {
 	if errors.Is(err, mmodem.ErrNotFound) {
-		return NotFound(c, "modem_not_found", err)
+		return NotFound(c, "modem_not_found", mmodem.ErrNotFound)
 	}
 	return Internal(c, internalErrorCode, err)
 }

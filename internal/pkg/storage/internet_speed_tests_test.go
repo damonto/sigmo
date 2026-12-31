@@ -32,7 +32,7 @@ func TestInternetSpeedTestSurvivesDatabaseUpgradeAndRestart(t *testing.T) {
 	if got, err := store.LatestInternetSpeedTest(ctx, iccid); err != nil || got != nil {
 		t.Fatalf("initial result = %+v, %v", got, err)
 	}
-	result := InternetSpeedTest{DownloadBPS: 1_234_567, UploadBPS: 456_789, TestedAt: time.UnixMilli(1234567).UTC()}
+	result := InternetSpeedTest{Mode: "multi", DownloadBPS: 1_234_567, UploadBPS: 456_789, TestedAt: time.UnixMilli(1234567).UTC()}
 	if err := store.SaveInternetSpeedTest(ctx, iccid, result); err != nil {
 		t.Fatal(err)
 	}

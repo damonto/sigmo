@@ -3,6 +3,7 @@ import SwiftUI
 struct InternetSpeedTestSection: View {
     let state: InternetState
     let updatingConnection: Bool
+    @State private var mode: InternetSpeedTestMode = .single
     @State private var size: InternetSpeedTestSize = .mb10
     @Environment(\.locale) private var locale
 
@@ -18,6 +19,13 @@ struct InternetSpeedTestSection: View {
             } else if state.speedTestReadFailed {
                 Text("connection.speedTestReadFailed").foregroundStyle(.secondary)
             }
+            Picker("connection.speedTestMode", selection: $mode) {
+                Text("connection.single").tag(InternetSpeedTestMode.single)
+                Text("connection.multi").tag(InternetSpeedTestMode.multi)
+            }
+            .pickerStyle(.menu)
+            .disabled(state.speedTesting)
+            .accessibilityIdentifier("internetSpeedTestMode")
             Picker("connection.speedTestSize", selection: $size) {
                 ForEach(InternetSpeedTestSize.allCases, id: \.self) { option in
                     Text(verbatim: "\(option.rawValue) MB").tag(option)
@@ -27,7 +35,7 @@ struct InternetSpeedTestSection: View {
             .disabled(state.speedTesting)
             .accessibilityIdentifier("internetSpeedTestSize")
             AsyncActionButton(id: "internetSpeedTestButton", isWorking: state.speedTesting,
-                              action: { await state.runSpeedTest(size: size) }) {
+                              action: { await state.runSpeedTest(size: size, mode: mode) }) {
                 if state.speedTesting { Text("connection.speedTesting") }
                 else if state.speedTest != nil { Text("connection.speedTestAgain") }
                 else { Text("connection.speedTestStart") }
@@ -38,6 +46,7 @@ struct InternetSpeedTestSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if let result = state.speedTest {
+                    if result.mode == .multi { Text("connection.multi") } else { Text("connection.single") }
                     let time = result.testedAt.formatted(.dateTime.year().month().day().hour().minute().locale(locale))
                     Text(String(format: detailText("connection.speedTestLast"), time))
                 }

@@ -71,7 +71,7 @@ func TestInvalidateModemGenerationReleasesMatchingResources(t *testing.T) {
 	lease := &invalidationLeaseProbe{}
 	connector.modems["modem-1"] = &modemState{
 		bearer:        &trackedConnection{modemGeneration: 7, prefs: prefs},
-		qmap:          &qmapConnection{generation: 7, modem: &mmodem.Modem{EquipmentIdentifier: "modem-1"}, tracked: trackedConnection{prefs: prefs}},
+		qmap:          &qmapConnection{generation: 7, modem: &mmodem.Modem{EquipmentIdentifier: "modem-1"}, primary: qmapPDN{tracked: trackedConnection{prefs: prefs}}},
 		preferences:   profilePreferences{profileID: "original", prefs: prefs},
 		airplaneMode:  &airplane,
 		pendingNormal: &profilePreferences{profileID: "original", prefs: prefs},

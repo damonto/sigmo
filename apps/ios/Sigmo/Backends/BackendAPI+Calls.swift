@@ -1,6 +1,21 @@
 import Foundation
 
+struct IncomingUSSDNotice: Codable, Identifiable, Sendable {
+    let id, profileId, text: String
+    let replyAllowed: Bool
+}
+
 extension BackendAPI {
+    func incomingUSSD(modemID: String, token: String?) async throws -> [IncomingUSSDNotice] {
+        try await decode(["modems", modemID, "ussd", "incoming"], token: token)
+    }
+
+    func respondUSSD(modemID: String, prompt: String, code: String, token: String?) async throws {
+        struct Body: Encodable { let code: String }
+        _ = try await request(["modems", modemID, "ussd", "incoming", prompt, "replies"], method: "POST",
+            body: JSONEncoder().encode(Body(code: code)), token: token, timeout: .hardware)
+    }
+
     func calls(modemID: String, search: String = "", token: String?) async throws -> [CallRecord] {
         try await decode(["modems", modemID, "calls"], token: token,
             query: search.isEmpty ? [] : [URLQueryItem(name: "q", value: search)])

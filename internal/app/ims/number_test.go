@@ -200,7 +200,7 @@ func TestIMSNumberSyncUsesCurrentSession(t *testing.T) {
 	connectivity := NewConnectivity(ConnectivityConfig{})
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1", SIM: &mmodem.SIM{Identifier: "profile-a"}}
 	// An idle client has no hardware resources. Its snapshot moves the last
-	// observed number into the cache without changing connection timestamps.
+	// observed number into the cache and ends the registration interval.
 	c := connectivity.volte
 	client := &imsgo.Client{}
 	session := &sessionState{id: 1, client: client, modem: modem, profileID: "profile-a", numberTarget: modem.Snapshot().SIMIdentity, connectedAt: time.Unix(123, 0)}
@@ -211,8 +211,8 @@ func TestIMSNumberSyncUsesCurrentSession(t *testing.T) {
 	if got := modem.Snapshot().Number; got != "+15557654321" {
 		t.Fatalf("number after sync and Wi-Fi registration = %q, want +15557654321", got)
 	}
-	if !session.connectedAt.Equal(time.Unix(123, 0)) {
-		t.Fatal("registration sync changed connection time")
+	if !session.connectedAt.IsZero() || session.phase != sessionPhaseConnecting || session.client != client {
+		t.Fatal("expired binding must retire the registration interval and retain the client")
 	}
 	var callbacks int
 	c.onRegistration = func(*sessionState, imsgo.RegistrationInfo) { callbacks++ }

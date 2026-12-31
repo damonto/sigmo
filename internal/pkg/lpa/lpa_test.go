@@ -212,6 +212,12 @@ func TestNoSupportedAIDCacheability(t *testing.T) {
 			if !errors.Is(err, ErrNoSupportedAID) {
 				t.Fatalf("NewWithChannelFactory() error = %v, want %v", err, ErrNoSupportedAID)
 			}
+			if !errors.Is(err, tt.openErr) {
+				t.Fatalf("error %v does not wrap probe failure %v", err, tt.openErr)
+			}
+			if tt.cacheable && err.Error() != ErrNoSupportedAID.Error() {
+				t.Fatalf("unsupported card detail = %q", err)
+			}
 			if got := errors.Is(err, errCacheableNoSupportedAID); got != tt.cacheable {
 				t.Fatalf("cacheable error = %v, want %v", got, tt.cacheable)
 			}

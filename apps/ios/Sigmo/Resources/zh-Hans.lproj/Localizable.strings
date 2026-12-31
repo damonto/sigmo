@@ -777,6 +777,17 @@
 "connection.publicIP" = "公网 IP";
 "connection.egressIP" = "出口 IP";
 "connection.speedTest" = "测速";
+"connection.dualDial" = "双拨上网";
+"connection.dualDialHint" = "使用同一张卡建立两路连接。蜂窝为首选默认路由时可分流多连接流量，断开后才能修改。";
+"connection.primaryAPN" = "主 APN";
+"connection.secondaryAPN" = "第二路 APN";
+"connection.secondaryAPNRequired" = "请输入第二路 APN";
+"connection.speedTestMode" = "连接模式";
+"connection.single" = "单连接";
+"connection.multi" = "多连接";
+"connection.dual.defaultConflict" = "蜂窝不是首选默认路由";
+"connection.dual.routeConflict" = "路由冲突或权限不足";
+"connection.dual.hashConflict" = "多路径哈希策略已自定义或只读";
 "connection.speedTestSize" = "测速档位";
 "connection.speedTestStart" = "开始测速";
 "connection.speedTestAgain" = "重新测速";

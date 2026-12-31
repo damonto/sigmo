@@ -18,6 +18,8 @@ func IMSRoutes(connectivity *ims.Connectivity) Extension {
 	return func(group *echo.Group, deps RegisterConfig) error {
 		licensed := group.Group("", appmiddleware.RequireFeature(deps.Policy, feature.WiFiCalling))
 		h := ims.NewHandler(deps.Registry, connectivity)
+		licensed.GET("/modems/:id/ussd/incoming", h.IncomingUSSD)
+		licensed.POST("/modems/:id/ussd/incoming/:prompt/replies", h.RespondUSSD)
 		licensed.GET("/wifi-calling/proxies", h.ListWiFiProxies)
 		licensed.POST("/wifi-calling/proxies", h.CreateWiFiProxy)
 		licensed.PUT("/wifi-calling/proxies/:proxyId", h.UpdateWiFiProxy)

@@ -59,6 +59,136 @@ describe('useModemInternet', () => {
     api.disconnect.mockResolvedValue(undefined)
   })
 
+  it('copies the current primary APN once and keeps the two drafts independent', async () => {
+    vi.useFakeTimers()
+    const scope = effectScope()
+    try {
+      api.getCurrentConnection.mockResolvedValue(
+        connected({ status: 'disconnected', sessionId: '', dualDialSupported: true }),
+      )
+      api.connect.mockResolvedValue(
+        connected({ dualDialEnabled: true, secondaryAPN: 'two.example' }),
+      )
+      const state = scope.run(() => useModemInternet({ modemId: computed(() => 'modem-1') }))
+      if (!state) throw new Error('missing internet state')
+      await vi.advanceTimersByTimeAsync(0)
+      const primary = {
+        ipType: 'ipv4',
+        apnUsername: 'alice',
+        apnPassword: 'primary',
+        apnAuth: 'pap',
+      }
+      state.internetAPN.value = 'edited.apn'
+      state.internetPrimaryProfile.value = primary
+      state.internetDualDial.value = true
+      expect(state.internetSecondaryProfile.value).toEqual(primary)
+      expect(state.internetSecondaryAPN.value).toBe('edited.apn')
+      state.internetAPN.value = 'another.apn'
+      expect(state.internetSecondaryAPN.value).toBe('edited.apn')
+      state.internetSecondaryAPN.value = ''
+      state.internetDualDial.value = false
+      state.internetDualDial.value = true
+      expect(state.internetSecondaryAPN.value).toBe('')
+      state.internetSecondaryAPN.value = '  '
+      expect(state.canConnectInternet.value).toBe(false)
+      await state.handleInternetConnect()
+      expect(api.connect).not.toHaveBeenCalled()
+      const secondary = { ...primary, ipType: 'ipv6', apnPassword: '', apnAuth: 'chap' }
+      state.internetSecondaryProfile.value = secondary
+      state.internetSecondaryAPN.value = '  two.example '
+      state.internetDualDial.value = false
+      state.internetPrimaryProfile.value.apnUsername = 'bob'
+      state.internetDualDial.value = true
+      expect(state.internetSecondaryProfile.value).toEqual(secondary)
+      expect(state.internetSecondaryAPN.value).toBe('  two.example ')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(state.isDirty.value).toBe(true)
+      expect(api.updatePreferences).not.toHaveBeenCalled()
+      await state.handleInternetConnect()
+      expect(api.connect).toHaveBeenCalledWith(
+        'modem-1',
+        expect.objectContaining({
+          dualDialEnabled: true,
+          apnUsername: 'bob',
+          secondaryAPN: 'two.example',
+          secondaryProfile: secondary,
+        }),
+      )
+      expect(state.isDirty.value).toBe(false)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it.each([
+    { secondaryAPN: '', expected: 'internet' },
+    { secondaryAPN: 'saved.apn', expected: 'saved.apn' },
+  ])(
+    'submits $expected when enabling dual dial with saved name "$secondaryAPN" and no secondary profile',
+    async ({ secondaryAPN, expected }) => {
+      api.getCurrentConnection.mockResolvedValue(
+        connected({ status: 'disconnected', secondaryAPN }),
+      )
+      api.connect.mockResolvedValue(connected({ dualDialEnabled: true, secondaryAPN: expected }))
+      const scope = effectScope()
+      try {
+        const state = scope.run(() => useModemInternet({ modemId: computed(() => 'modem-1') }))
+        if (!state) throw new Error('missing internet state')
+        await vi.waitFor(() => expect(state.internetConnection.value?.status).toBe('disconnected'))
+        state.internetDualDial.value = true
+        expect(state.canConnectInternet.value).toBe(true)
+        await state.handleInternetConnect()
+        expect(api.connect).toHaveBeenCalledWith(
+          'modem-1',
+          expect.objectContaining({
+            dualDialEnabled: true,
+            apn: 'internet',
+            secondaryAPN: expected,
+          }),
+        )
+      } finally {
+        scope.stop()
+      }
+    },
+  )
+
+  it('restores a saved independent profile even when dual dial is off and clears it on SIM change', async () => {
+    const sim = ref('first')
+    const secondary = { ipType: 'ipv6', apnAuth: 'chap', apnUsername: 'user', apnPassword: '' }
+    api.getCurrentConnection
+      .mockResolvedValueOnce(
+        connected({
+          status: 'disconnected',
+          secondaryProfile: secondary,
+          secondaryAPN: 'saved.apn',
+        }),
+      )
+      .mockResolvedValue(connected({ status: 'disconnected', apn: 'new.apn', ipType: 'ipv4' }))
+    const scope = effectScope()
+    try {
+      const state = scope.run(() =>
+        useModemInternet({ modemId: computed(() => 'modem-1'), simId: computed(() => sim.value) }),
+      )
+      if (!state) throw new Error('missing internet state')
+      await vi.waitFor(() => expect(state.internetSecondaryProfile.value).toEqual(secondary))
+      state.internetDualDial.value = true
+      expect(state.internetSecondaryAPN.value).toBe('saved.apn')
+      expect(state.internetSecondaryProfile.value).toEqual(secondary)
+      sim.value = 'second'
+      await vi.waitFor(() => expect(state.internetAPN.value).toBe('new.apn'))
+      expect(state.internetSecondaryProfile.value).toBeUndefined()
+      expect(state.internetSecondaryAPN.value).toBe('')
+      state.internetDualDial.value = true
+      expect(state.internetSecondaryAPN.value).toBe('new.apn')
+      expect(state.internetSecondaryProfile.value).toEqual({
+        ...state.internetPrimaryProfile.value,
+        ipType: 'ipv4',
+      })
+    } finally {
+      scope.stop()
+    }
+  })
+
   it('refreshes the public IP when the session changes on the same interface', async () => {
     vi.useFakeTimers()
     const scope = effectScope()

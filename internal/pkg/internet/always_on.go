@@ -93,14 +93,15 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 	if !modem.MatchesSIMActivation(target) {
 		return nil
 	}
-	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
-		if c.qmapConnectionFor(access.id(), access.generation(), target.ICCID) != nil {
+	if prefs.DualDialEnabled || access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
+		if q := c.qmapConnectionFor(access.id(), access.generation(), target.ICCID); q != nil {
+			if q.dual != nil && q.primary.tracked.prefs.AlwaysOn {
+				return q.dual.retrySecond(ctx, c, q)
+			}
 			return nil
 		}
-		if _, err := c.connectQMAPSessionLocked(ctx, access.modem, target, prefs, connectPersistent); err != nil {
-			return fmt.Errorf("connect always on QMAP: %w", err)
-		}
-		return nil
+		_, err := c.connectLocked(ctx, access, target, prefs, connectPersistent)
+		return err
 	}
 	current, err := currentBearer(ctx, access)
 	if err != nil {
@@ -121,10 +122,8 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 	if !modem.MatchesSIMActivation(target) {
 		return nil
 	}
-	if _, err := c.connectBearerLocked(ctx, access, target, prefs, connectPersistent); err != nil {
-		return fmt.Errorf("connect always on bearer: %w", err)
-	}
-	return nil
+	_, err = c.connectBearerLocked(ctx, access, target, prefs, connectPersistent)
+	return err
 }
 
 func (c *Connector) loadAlwaysOnStateForProfile(ctx context.Context, profileID string) (Preferences, bool, error) {

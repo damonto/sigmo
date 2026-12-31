@@ -38,11 +38,11 @@ func (c *Connectivity) LatestSpeedTest(ctx context.Context, modem *mmodem.Modem)
 }
 
 // RunSpeedTest measures the current Internet connection without changing IMS state.
-func (c *Connectivity) RunSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid string, size pinternet.SpeedTestSize) (pinternet.SpeedTestStatus, error) {
+func (c *Connectivity) RunSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid string, size pinternet.SpeedTestSize, mode pinternet.SpeedTestMode) (pinternet.SpeedTestStatus, error) {
 	if c == nil || c.internet == nil {
 		return pinternet.SpeedTestStatus{}, ErrUnavailable
 	}
-	return c.internet.RunSpeedTest(ctx, modem, iccid, size)
+	return c.internet.RunSpeedTest(ctx, modem, iccid, size, mode)
 }
 
 func (c *Connectivity) Connect(ctx context.Context, modem *mmodem.Modem, preferences pinternet.Preferences) (*pinternet.Connection, error) {

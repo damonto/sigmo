@@ -49,7 +49,7 @@ func TestSendRoutesMessages(t *testing.T) {
 			name:          "preferred route disconnected",
 			status:        RouteStatus{Preferred: true, Connected: true},
 			routeSendErr:  ErrRouteNotConnected,
-			wantErr:       "send SMS to 777 over selected route: message route is not connected",
+			wantErr:       ErrRouteNotConnected.Error(),
 			wantErrIs:     ErrRouteNotConnected,
 			wantRouteSend: 1,
 		},

@@ -75,7 +75,7 @@ describe('useModemTraffic', () => {
     expect(() => parseInternetTrafficResponse({ connected: true, sample: null })).toThrow()
   })
 
-  it('updates the connection identity even when the new counters are unavailable', async () => {
+  it('keeps totals across a missed reading and clears them for a new session', async () => {
     vi.useFakeTimers()
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const scope = effectScope()
@@ -83,6 +83,9 @@ describe('useModemTraffic', () => {
       getTraffic
         .mockReset()
         .mockResolvedValueOnce(response(0, 1000))
+        .mockResolvedValueOnce(response(1000, 1500))
+        .mockResolvedValueOnce({ connected: true, sessionId: 'session-1', sample: null })
+        .mockResolvedValueOnce(response(3000, 2500))
         .mockResolvedValue({ connected: true, sessionId: 'session-2', sample: null })
       const traffic = scope.run(() =>
         useModemTraffic(
@@ -91,12 +94,21 @@ describe('useModemTraffic', () => {
           computed(() => true),
         ),
       )
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(traffic?.rates.value?.download).toBe(4000)
+      await vi.advanceTimersByTimeAsync(1000)
       expect(traffic?.sessionId.value).toBe('session-1')
+      expect(traffic?.usedBytes.value).toBe(1500)
+      expect(traffic?.rates.value).toBeNull()
+      expect(traffic?.history.value).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(traffic?.rates.value?.download).toBe(4000)
+      expect(traffic?.usedBytes.value).toBe(2500)
       await vi.advanceTimersByTimeAsync(1000)
       expect(traffic?.connected.value).toBe(true)
       expect(traffic?.sessionId.value).toBe('session-2')
       expect(traffic?.usedBytes.value).toBeNull()
+      expect(traffic?.history.value).toEqual([])
     } finally {
       scope.stop()
       visibility.mockRestore()

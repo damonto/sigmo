@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import IncomingUssdNotices from '@/components/modem/ussd/IncomingUssdNotices.vue'
 import { useUssdDialog } from '@/composables/useUssdDialog'
 import { refDebounced } from '@vueuse/core'
 import { Phone, Trash2 } from '@lucide/vue'
@@ -327,6 +328,11 @@ watch(dialpadOpen, async (open) => {
         <p class="text-sm text-muted-foreground">{{ t('modemDetail.calls.subtitle') }}</p>
       </div>
     </header>
+    <IncomingUssdNotices
+      v-if="hasFeature(FEATURE.wifiCalling) && profileID"
+      :modem-id="modemId"
+      :profile-id="profileID"
+    />
 
     <p
       v-if="pageErrorMessage"

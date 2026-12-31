@@ -13,10 +13,14 @@ import (
 	wwan "github.com/damonto/sigmo/internal/pkg/modem/wwan"
 )
 
-const (
-	voLTERestoreTimeout = 5 * time.Second
-	imsConnectTimeout   = 2 * time.Minute
-)
+const voLTERestoreTimeout = 5 * time.Second
+
+// connectedIMS transfers the client and its pre-registration USSD subscription
+// together so a prompt sent immediately after registration is observable.
+type connectedIMS struct {
+	client *imsgo.Client
+	ussd   *imsgo.USSDEvents
+}
 
 type connectAttempt struct {
 	sessionID         uint64
@@ -24,6 +28,8 @@ type connectAttempt struct {
 	imsProfile        wwan.IMSProfile
 	registrationGroup *registration.Group
 	wfcRecheck        bool
+	retryState        *imsgo.RegistrationRetryState
+	currentCell       func() string
 }
 
 func (c *coordinator) connectLoop(ctx context.Context, session *sessionState) error {
@@ -51,31 +57,42 @@ func (c *coordinator) connectLoop(ctx context.Context, session *sessionState) er
 		}
 	}
 	attempt := connectAttempt{
+		retryState: new(imsgo.RegistrationRetryState),
 		sessionID:  sessionID,
 		target:     target,
 		imsProfile: imsProfile,
+	}
+	if c.access == AccessVoLTE {
+		// One sampler belongs to this SIM activation across client replacement.
+		cell, stop := watchLTEAccessNetwork(ctx, modem.ServingLTECell)
+		defer stop()
+		attempt.currentCell = cell
 	}
 	if c.registrationGroups != nil {
 		attempt.registrationGroup = c.registrationGroups.Group(modem.EquipmentIdentifier, session.profileID)
 	}
 	for {
 		c.markConnecting(modem.EquipmentIdentifier, sessionID)
-		client, err := c.connectWithRetry(ctx, modem, attempt)
+		active, err := c.connectWithRetry(ctx, modem, attempt)
 		if err != nil {
 			c.markDisconnected(modem.EquipmentIdentifier, sessionID, nil)
 			return nil
 		}
-		c.attachClient(modemID, sessionID, client)
-		closeErr := c.runClient(ctx, session, client)
-		c.finishProgressClient(modemID, sessionID, client)
+		c.attachClient(modemID, sessionID, active.client)
+		cause, closeErr := c.runClient(ctx, session, active)
+		c.finishProgressClient(modemID, sessionID, active.client)
 		if ctx.Err() != nil {
 			return closeErr
 		}
 		if closeErr != nil {
 			slog.Warn("close disconnected IMS client", "imei", modem.EquipmentIdentifier, "access", c.access, "error", closeErr)
 		}
+		if imsgo.ConnectRetryBlocked(cause) {
+			c.failProgress(modemID, sessionID, cause)
+			return closeErr
+		}
 		c.markConnecting(modem.EquipmentIdentifier, sessionID)
-		delay := retryDelays[0]
+		delay := max(retryDelays[0], imsgo.ConnectRetryAfter(cause))
 		c.enterProgress(modemID, sessionID, progressRetry, imsgo.ProgressWaiting, delay)
 		slog.Warn("IMS access disconnected", "imei", modem.EquipmentIdentifier, "access", c.routeName(), "retryIn", delay)
 		if err := sleep(ctx, delay); err != nil {
@@ -85,7 +102,7 @@ func (c *coordinator) connectLoop(ctx context.Context, session *sessionState) er
 	}
 }
 
-func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (_ *imsgo.Client, resultErr error) {
+func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, attempt connectAttempt) (_ *connectedIMS, resultErr error) {
 	target := attempt.target
 	if target.ICCID == "" {
 		target = modem.SIMIdentity()
@@ -128,6 +145,10 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 	}
 	configureQualcomm410IMSPDNType(cfg, dataPath, attempt.imsProfile.PDNType)
 	cfg.IMS.RegistrationGroup = attempt.registrationGroup
+	cfg.IMS.RegistrationRetryState = attempt.retryState
+	if cfg.Access.VoLTE != nil {
+		cfg.Access.VoLTE.CurrentAccessNetworkInfo = attempt.currentCell
+	}
 	for try := 0; try < 2; try++ {
 		c.enterProgress(modemID, attempt.sessionID, progressSIM, imsgo.ProgressRunning, 0)
 		if target.ICCID != "" && !modem.MatchesSIMActivation(target) {
@@ -137,21 +158,19 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 		if err != nil {
 			return nil, err
 		}
+		ussd := client.USSD().Events()
 		c.bindProgressClient(modemID, attempt.sessionID, client)
-		// Bound the complete attempt, including registration-group and AKA waits
-		// that happen outside SIP transaction timers. The active client owns its
-		// own lifetime once Connect returns.
-		connectCtx, cancelConnect := context.WithTimeout(ctx, imsConnectTimeout)
+		// ims-go bounds access setup and SIP registration independently.
 		if attempt.wfcRecheck {
-			err = client.ConnectAfterWFCActivation(connectCtx)
+			err = client.ConnectAfterWFCActivation(ctx)
 		} else {
-			err = client.Connect(connectCtx)
+			err = client.Connect(ctx)
 		}
-		cancelConnect()
 		if target.ICCID != "" && !modem.MatchesSIMActivation(target) {
 			err = errors.Join(err, mmodem.ErrSIMActivationChanged)
 		}
 		if err != nil {
+			ussd.Close()
 			c.finishProgressClient(modemID, attempt.sessionID, client)
 			if closeErr := client.Close(); closeErr != nil {
 				slog.Warn("close failed IMS connection", "imei", modem.EquipmentIdentifier, "error", closeErr)
@@ -183,7 +202,7 @@ func (c *coordinator) connectOnce(ctx context.Context, modem *mmodem.Modem, atte
 			}
 			return nil, err
 		}
-		return client, nil
+		return &connectedIMS{client: client, ussd: ussd}, nil
 	}
 	return nil, errors.New("connect IMS after modem reset")
 }

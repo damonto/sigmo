@@ -61,9 +61,9 @@ func (c *Connector) setAlwaysOnPreferenceInMemory(modemID, profileID string, pre
 	if tracked := state.bearer; tracked != nil && tracked.profileID == profileID {
 		tracked.prefs.AlwaysOn = false
 	}
-	if connection := state.qmap; connection != nil && connection.tracked.profileID == profileID {
+	if connection := state.qmap; connection != nil && connection.primary.tracked.profileID == profileID {
 		updated := cloneQMAPConnection(connection)
-		updated.tracked.prefs.AlwaysOn = false
+		updated.primary.tracked.prefs.AlwaysOn = false
 		state.qmap = updated
 	}
 	if hasInternetPreference(prefs) {

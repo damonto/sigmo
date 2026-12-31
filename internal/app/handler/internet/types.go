@@ -5,10 +5,15 @@ import (
 	"errors"
 	"time"
 
+	appconnectivity "github.com/damonto/sigmo/internal/app/connectivity"
 	internetcore "github.com/damonto/sigmo/internal/pkg/internet"
 )
 
 type ConnectRequest struct {
+	DualDialEnabled  bool                              `json:"dualDialEnabled,omitempty"`
+	SecondaryAPN     string                            `json:"secondaryAPN,omitempty" validate:"omitempty,max=100"`
+	SecondaryProfile *internetcore.SecondaryAPNProfile `json:"secondaryProfile,omitempty"`
+
 	APN          string   `json:"apn" validate:"omitempty,max=100"`
 	IPType       string   `json:"ipType" validate:"omitempty,max=20"`
 	APNUsername  string   `json:"apnUsername" validate:"omitempty,max=100"`
@@ -21,6 +26,12 @@ type ConnectRequest struct {
 }
 
 type UpdatePreferencesRequest struct {
+	// Detect attempts to change the PDNs without disconnecting. Silently
+	// ignoring these fields could reset the other live preferences.
+	DualDialEnabled  *bool           `json:"dualDialEnabled,omitempty"`
+	SecondaryAPN     *string         `json:"secondaryAPN,omitempty"`
+	SecondaryProfile json.RawMessage `json:"secondaryProfile,omitempty"`
+
 	DefaultRoute bool     `json:"defaultRoute"`
 	ProxyEnabled bool     `json:"proxyEnabled"`
 	AlwaysOn     bool     `json:"alwaysOn"`
@@ -28,6 +39,12 @@ type UpdatePreferencesRequest struct {
 }
 
 type ConnectionResponse struct {
+	DualDialEnabled   bool                              `json:"dualDialEnabled,omitempty" jsonschema:"whether two Internet PDNs are requested on this SIM"`
+	SecondaryAPN      string                            `json:"secondaryAPN,omitempty" jsonschema:"user-supplied secondary APN, required for dual dial"`
+	SecondaryProfile  *internetcore.SecondaryAPNProfile `json:"secondaryProfile,omitempty" jsonschema:"explicit IP and authentication settings for the secondary PDN"`
+	DualDial          *appconnectivity.DualDialResponse `json:"dualDial,omitempty" jsonschema:"runtime paths and local multipath status by IP family"`
+	DualDialSupported bool                              `json:"dualDialSupported" jsonschema:"whether this modem supports QMAP dual dial"`
+
 	Status          string   `json:"status" jsonschema:"connection state: connected or disconnected"`
 	SessionID       string   `json:"sessionId" jsonschema:"identifier of the tracked Internet connection session; empty while disconnected"`
 	APN             string   `json:"apn" jsonschema:"access point name used by the mobile data connection"`
@@ -53,6 +70,8 @@ type ConnectionResponse struct {
 
 // TrafficResponse contains the connection state and an optional fresh sample.
 type TrafficResponse struct {
+	DualDial *appconnectivity.DualDialResponse `json:"dualDial,omitempty"`
+
 	Connected bool           `json:"connected"`
 	SessionID string         `json:"sessionId"`
 	Sample    *TrafficSample `json:"sample"`
@@ -74,8 +93,9 @@ type PublicResponse struct {
 
 // SpeedTestRequest identifies the target SIM and optionally selects the payload size.
 type SpeedTestRequest struct {
-	ICCID  string          `json:"iccid" validate:"required,max=64"`
-	SizeMB json.RawMessage `json:"sizeMB,omitempty"`
+	Mode   internetcore.SpeedTestMode `json:"mode,omitempty"`
+	ICCID  string                     `json:"iccid" validate:"required,max=64"`
+	SizeMB json.RawMessage            `json:"sizeMB,omitempty"`
 }
 
 func (req SpeedTestRequest) size() (internetcore.SpeedTestSize, error) {
@@ -100,6 +120,7 @@ type SpeedTestResponse struct {
 
 // SpeedTestResult contains transfer rates in bits per second and the UTC completion time.
 type SpeedTestResult struct {
+	Mode        string    `json:"mode"`
 	DownloadBPS int64     `json:"downloadBps"`
 	UploadBPS   int64     `json:"uploadBps"`
 	TestedAt    time.Time `json:"testedAt"`

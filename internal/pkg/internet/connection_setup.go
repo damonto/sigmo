@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
@@ -25,7 +26,6 @@ type connectionSetup struct {
 
 	bearer *mmodem.Bearer
 	qmap   *qmapConnection
-	link   qmapLinkConfig
 }
 
 func (c *Connector) prepareConnection(ctx context.Context, modem internetModem, target mmodem.SIMIdentity, prefs Preferences, mode connectionMode) (*connectionSetup, error) {
@@ -77,6 +77,9 @@ func (c *Connector) activateConnection(ctx context.Context, setup *connectionSet
 
 	var response *Connection
 	if setup.qmap != nil {
+		if d := setup.qmap.dual; d != nil {
+			d.activate(ctx, c, setup.qmap)
+		}
 		response = c.qmapConnectionResponse(modemID, setup.qmap)
 	} else {
 		response, err = c.connectionFromBearer(ctx, modemID, setup.bearer, prefs, tracked.routeMetric, tracked.sessionID())
@@ -91,7 +94,7 @@ func (c *Connector) activateConnection(ctx context.Context, setup *connectionSet
 	if setup.bearer != nil {
 		c.completeQualcomm410ConnectLocked(modemID)
 	}
-	if prefs.DefaultRoute {
+	if tracked.prefs.DefaultRoute {
 		c.configureDefaultRouteDNS(ctx, modemID, *tracked)
 	}
 	return response, nil
@@ -101,12 +104,11 @@ func (c *Connector) configureConnection(ctx context.Context, setup *connectionSe
 	prefs := setup.prefs
 	prefs.DefaultRoute = false
 	if setup.qmap != nil {
-		tracked, err := c.qmapOperationSet().configureNetwork(ctx, c.persistence, setup.modem.id(), prefs, setup.link, c.routeOperationSet())
-		if err != nil {
+		primary := &setup.qmap.primary
+		if err := primary.configure(ctx, c, setup.modem.id(), prefs); err != nil {
 			return nil, fmt.Errorf("configure QMAP mux %d: %w", internetQMAPMuxID, err)
 		}
-		setup.qmap.tracked = tracked
-		return &setup.qmap.tracked, nil
+		return &primary.tracked, nil
 	}
 	tracked, err := c.configureConnectedBearer(ctx, setup.modem.id(), setup.bearer, prefs)
 	if err != nil {
@@ -135,7 +137,7 @@ func (c *Connector) publishConnection(setup *connectionSetup, tracked *trackedCo
 	state := c.modemStateLocked(setup.modem.id())
 	if setup.qmap != nil {
 		if previous := state.qmap; previous != nil {
-			previous.tracked.diagnostics.retire()
+			previous.primary.tracked.diagnostics.retire()
 		}
 		state.qmap = setup.qmap
 	} else {
@@ -159,6 +161,19 @@ func (c *Connector) trackConnection(ctx context.Context, setup *connectionSetup,
 	c.startConnectionMonitoring(tracked)
 	if !prefs.DefaultRoute {
 		return nil
+	}
+	if prefs.DualDialEnabled {
+		// A competing default must not prevent the other family from working.
+		current, err := c.routeOperationSet().defaultRoutes()
+		if err != nil {
+			return err
+		}
+		preferred := slices.Clone(tracked.routes)
+		setRouteMetric(preferred, defaultRouteMetric)
+		if errors.Is(c.checkRouteTakeover(current, preferred), ErrDefaultRouteConflict) {
+			setup.prefs.DefaultRoute = false
+			return nil
+		}
 	}
 	updated, err := c.updateTrackedDefaultRoute(ctx, modem.id(), *tracked, true)
 	if err != nil {

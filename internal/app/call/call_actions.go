@@ -48,10 +48,10 @@ func (a *callActions) Dial(ctx context.Context, modem *mmodem.Modem, number stri
 			if call.ID != "" {
 				failedCall := callFromIMS(call)
 				if _, saveErr := a.records.saveAndPublish(ctx, failedCall); saveErr != nil {
-					return storage.Call{}, errors.Join(fmt.Errorf("dial %s: %w", routeLabel(selected), err), fmt.Errorf("save failed call: %w", saveErr))
+					slog.ErrorContext(ctx, "save failed call", "call_id", call.ID, "route", selected, "error", saveErr)
 				}
 			}
-			return storage.Call{}, fmt.Errorf("dial %s: %w", routeLabel(selected), err)
+			return storage.Call{}, err
 		}
 		stored := callFromIMS(call)
 		saved, err := a.records.saveAndPublish(ctx, stored)

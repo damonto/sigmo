@@ -1,8 +1,7 @@
 import SwiftUI
 
 struct InternetTrafficCard: View {
-    let traffic: InternetTrafficState
-    let target: ModemSIMTarget?
+    let history: InternetTrafficHistory
     let accent: Color
     var status: ConnectionStatus = .connected
     var showsEgress = false
@@ -11,7 +10,6 @@ struct InternetTrafficCard: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        let history = target != nil && traffic.connectedTarget == target ? traffic.history : InternetTrafficHistory()
         VStack(alignment: .leading, spacing: 10) {
             ConnectionCardHeader(status: status, statusIdentifier: "internetTrafficStatus") {
                 title

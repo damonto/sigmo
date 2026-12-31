@@ -43,14 +43,15 @@ export const useModemTraffic = (
   }
 
   const apply = ({ connected: isConnected, sessionId: id, sample }: InternetTrafficResponse) => {
-    const prior = sessionId.value === id ? previous : null
+    if (!isConnected || sessionId.value !== id) clearSamples()
     sessionId.value = isConnected ? id : undefined
     connected.value = isConnected
     if (!isConnected || !sample) {
-      clearSamples()
+      rates.value = null
       return
     }
 
+    const prior = previous
     const elapsed = prior ? sample.elapsedMilliseconds - prior.elapsedMilliseconds : 0
     if (prior && elapsed <= 0) return
 

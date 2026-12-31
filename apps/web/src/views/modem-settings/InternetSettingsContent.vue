@@ -9,6 +9,7 @@ import InternetPublicPanel from './InternetPublicPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import type {
+  InternetAPNProfile,
   InternetConnectionPreferencesPayload,
   InternetConnectionResponse,
   InternetPublicResponse,
@@ -29,11 +30,11 @@ const emit = defineEmits<{
   (event: 'disconnect'): void
   (event: 'update-preferences', preferences: InternetConnectionPreferencesPayload): void
 }>()
+const dualDial = defineModel<boolean>('dualDial', { default: false })
+const secondaryApn = defineModel<string>('secondaryApn', { default: '' })
 const apn = defineModel<string>('apn', { required: true })
-const ipType = defineModel<string>('ipType', { required: true })
-const apnUsername = defineModel<string>('apnUsername', { required: true })
-const apnPassword = defineModel<string>('apnPassword', { required: true })
-const apnAuth = defineModel<string>('apnAuth', { required: true })
+const primaryProfile = defineModel<InternetAPNProfile>('primaryProfile', { required: true })
+const secondaryProfile = defineModel<InternetAPNProfile>('secondaryProfile')
 const customDns = defineModel<string>('customDns', { required: true })
 const defaultRoute = defineModel<boolean>('defaultRoute', { required: true })
 const proxyEnabled = defineModel<boolean>('proxyEnabled', { required: true })
@@ -71,10 +72,10 @@ const handleAction = () => {
   <div class="space-y-3 pb-16 lg:pb-0">
     <InternetConnectionPanel
       v-model:apn="apn"
-      v-model:ip-type="ipType"
-      v-model:apn-username="apnUsername"
-      v-model:apn-password="apnPassword"
-      v-model:apn-auth="apnAuth"
+      v-model:primary-profile="primaryProfile"
+      v-model:secondary-profile="secondaryProfile"
+      v-model:secondary-apn="secondaryApn"
+      v-model:dual-dial="dualDial"
       v-model:custom-dns="customDns"
       v-model:default-route="defaultRoute"
       v-model:proxy-enabled="proxyEnabled"
@@ -91,9 +92,15 @@ const handleAction = () => {
 
     <slot name="speed-test" />
 
-    <InternetProxyPanel v-if="shouldShowProxyInfo" :connection="props.connection" />
+    <InternetProxyPanel
+      v-if="shouldShowProxyInfo"
+      :connection="props.connection"
+    />
 
-    <InternetPublicPanel v-if="props.isConnected" :public-info="props.publicInfo" />
+    <InternetPublicPanel
+      v-if="props.isConnected"
+      :public-info="props.publicInfo"
+    />
   </div>
 
   <div
@@ -108,9 +115,18 @@ const handleAction = () => {
         :disabled="isActionDisabled"
         @click="handleAction"
       >
-        <Spinner v-if="isActionLoading" class="size-4" />
-        <Unplug v-else-if="props.isConnected" class="size-4" />
-        <Plug v-else class="size-4" />
+        <Spinner
+          v-if="isActionLoading"
+          class="size-4"
+        />
+        <Unplug
+          v-else-if="props.isConnected"
+          class="size-4"
+        />
+        <Plug
+          v-else
+          class="size-4"
+        />
         {{ actionLabel }}
       </Button>
     </div>

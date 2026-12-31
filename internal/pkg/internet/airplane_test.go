@@ -76,7 +76,7 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 			prefs := Preferences{APN: "internet", IPType: "ipv4", AlwaysOn: tt.alwaysOn}
 			connector.modems[modemID] = &modemState{
 				qmapEnabled: true,
-				qmap:        &qmapConnection{modem: modem, tracked: trackedConnection{profileID: profileID, prefs: prefs}},
+				qmap:        &qmapConnection{modem: modem, primary: qmapPDN{tracked: trackedConnection{profileID: profileID, prefs: prefs}}},
 				preferences: profilePreferences{profileID: profileID, prefs: prefs},
 			}
 			if tt.alwaysOn {

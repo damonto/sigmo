@@ -38,6 +38,9 @@ func TestLPAErrorWritesOneProblem(t *testing.T) {
 			if rec.Code != tt.status || problem.Status != tt.status || problem.ErrorCode != tt.code {
 				t.Fatalf("response = %d, %+v", rec.Code, problem)
 			}
+			if tt.status < 500 && problem.Detail != tt.cause.Error() {
+				t.Fatalf("lookup detail = %q", problem.Detail)
+			}
 			if tt.status == http.StatusInternalServerError && problem.Detail != "internal server error" {
 				t.Fatalf("internal diagnostic exposed: %+v", problem)
 			}

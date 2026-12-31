@@ -28,6 +28,8 @@ struct InternetView: View {
 
     var body: some View {
         let target = trafficTarget
+        let liveTraffic = target != nil && traffic.connectedTarget == target
+            && traffic.sessionID == state.connection?.sessionID ? traffic : nil
         let lookup = state.connection.flatMap(\.sessionID).map { PublicLookup(sessionID: $0, retry: publicRetry) }
         let action = action
         // Reopening the page can overlap a DNS save started by the previous page.
@@ -35,17 +37,16 @@ struct InternetView: View {
         return Form {
             ConnectionRadioNotice(scope: state.scope)
             Section {
-                InternetTrafficCard(traffic: traffic, target: target, accent: .accentColor, status: state.status)
+                InternetTrafficCard(history: liveTraffic?.history ?? .init(), accent: .accentColor, status: state.status)
                     .listRowInsets(EdgeInsets())
             }
             InternetSpeedTestSection(state: state, updatingConnection: action != nil || state.savingDNS)
-            if state.connection != nil {
+            if let connection = state.connection {
                 connectionOptions
+                dualSettings(connection)
                 dnsSetting
                 configuration
-            }
-            if let connection = state.connection, connection.connected {
-                connectionDetails(connection)
+                if connection.connected { connectionDetails(connection, liveTraffic: liveTraffic) }
             }
         }
         .navigationTitle("connection.internet")
@@ -57,7 +58,9 @@ struct InternetView: View {
                                       refreshID: waitingForInitialRead ? 1 : 0,
                                       reload: { await state.reload() }, cancelAction: { self.action = nil }))
         .task(id: target) {
-            if let target { await traffic.observe(state.scope.detail, target: target) }
+            if let target {
+                await traffic.observe(state.scope.detail, target: target, reconcileSession: state.reconcileTrafficSession)
+            }
         }
         .task(id: lookup) {
             if let lookup, lookup.sessionID == state.connection?.sessionID { await state.loadPublic() }
@@ -101,19 +104,38 @@ struct InternetView: View {
                       keyPath: \.alwaysOn, identifier: "internetAlwaysOn")
     }
 
-    private var configuration: some View {
-        let apn = state.draft.apn.isEmpty ? detailText("connection.automatic") : state.draft.apn
-        return Section("connection.apn") {
-            NavigationLink {
-                InternetAPNView(state: state)
-            } label: {
-                LabeledContent("connection.apn", value: apn)
+    @ViewBuilder private func dualSettings(_ connection: DetailInternet) -> some View {
+        if connection.dualDialSupported || state.draft.usesDualDial {
+            Section {
+                Toggle("connection.dualDial", isOn: $state.draft.usesDualDial)
+                    .accessibilityIdentifier("internetDualDial")
+            } footer: {
+                Text("connection.dualDialHint")
             }
-            .disabled(state.busy || action != nil || state.savingDNS)
-            .accessibilityLabel(Text("connection.apnAccessibility"))
-            .accessibilityValue(apn)
-            .accessibilityIdentifier("internetAPN")
+            .disabled(!state.canEditAPN || action != nil || state.savingDNS)
         }
+    }
+
+    private var configuration: some View {
+        Section("connection.apn") {
+            apnLink(state.draft.usesDualDial ? "connection.primaryAPN" : "connection.apn")
+            if state.draft.usesDualDial { apnLink("connection.secondaryAPN", secondary: true) }
+        }
+        .disabled(state.busy || action != nil || state.savingDNS)
+    }
+
+    private func apnLink(_ title: LocalizedStringKey, secondary: Bool = false) -> some View {
+        let name = secondary ? state.draft.secondaryAPNText : state.draft.apn
+        let displayName = name.isEmpty ? detailText(secondary ? "connection.secondaryAPNRequired" : "connection.automatic") : name
+        return NavigationLink {
+            InternetAPNView(state: state, secondary: secondary)
+                .navigationTitle(title)
+        } label: {
+            LabeledContent(title, value: displayName)
+        }
+        .accessibilityLabel(Text(state.draft.usesDualDial ? title : "connection.apnAccessibility"))
+        .accessibilityValue(displayName)
+        .accessibilityIdentifier(secondary ? "internetSecondaryAPN" : "internetAPN")
     }
 
     private var dnsSetting: some View {
@@ -170,19 +192,29 @@ struct InternetView: View {
         return false
     }
 
-    @ViewBuilder private func connectionDetails(_ connection: DetailInternet) -> some View {
+    @ViewBuilder private func connectionDetails(_ connection: DetailInternet, liveTraffic: InternetTrafficState?) -> some View {
+        let dual = liveTraffic?.dualDial ?? connection.dualDial
+        let sample = dual == nil ? nil : liveTraffic?.history.latest
+        let paths = dual?.connectedPaths
+        let interfaces = paths?.map(\.interfaceName).filter { !$0.isEmpty }.joined(separator: ", ") ?? connection.interfaceName
         Section("connection.details") {
-            valueRow(title: "connection.interface", value: connection.interfaceName, copyable: true)
+            valueRow(title: "connection.interface", value: interfaces, copyable: true)
                 .accessibilityIdentifier("internetInterface")
             ConnectionDuration(seconds: connection.durationSeconds, observedAt: state.observedAt) { value in
                 DetailValue(title: "connection.duration", value: value)
             }
-            valueRow(title: "connection.sent", value: ConnectionFormat.bytes(connection.txBytes))
-            valueRow(title: "connection.received", value: ConnectionFormat.bytes(connection.rxBytes))
+            let sent = sample.map { max($0.txBytes, connection.txBytes ?? 0) } ?? connection.txBytes
+            let received = sample.map { max($0.rxBytes, connection.rxBytes ?? 0) } ?? connection.rxBytes
+            valueRow(title: "connection.sent", value: ConnectionFormat.bytes(sent))
+            valueRow(title: "connection.received", value: ConnectionFormat.bytes(received))
         }
         Section("connection.ipAddresses") {
-            valueRow(title: "IPv4", value: connection.ipv4Addresses.joined(separator: "\n"), copyable: true)
-            valueRow(title: "IPv6", value: connection.ipv6Addresses.joined(separator: "\n"), copyable: true)
+            if dual != nil {
+                valueRow(title: "connection.interface", value: interfaces, copyable: true)
+                    .accessibilityIdentifier("internetIPInterface")
+            }
+            addressRow("IPv4", addresses: paths?.flatMap(\.ipv4Addresses) ?? connection.ipv4Addresses, policy: dual?.ipv4)
+            addressRow("IPv6", addresses: paths?.flatMap(\.ipv6Addresses) ?? connection.ipv6Addresses, policy: dual?.ipv6)
             valueRow(title: "DNS", value: connection.dns.joined(separator: "\n"), copyable: true)
             valueRow(title: "connection.routeMetric", value: connection.routeMetric.map(String.init))
         }
@@ -206,6 +238,17 @@ struct InternetView: View {
                 ConnectionSecretValue(title: "connection.password", value: connection.proxy?.password)
                 proxyRow(connection.proxy, socks: false)
                 proxyRow(connection.proxy, socks: true)
+            }
+        }
+    }
+
+    private func addressRow(_ family: String, addresses: [String], policy: InternetDialPolicy?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            valueRow(title: family, value: addresses.joined(separator: policy == nil ? "\n" : ", "), copyable: true)
+            if let key = policy?.conflictMessageKey {
+                Text(detailText(key))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -262,21 +305,25 @@ struct InternetView: View {
 private struct InternetAPNView: View {
     @Bindable var state: InternetState
 
+    let secondary: Bool
+
     var body: some View {
-        Form {
+        let name = secondary ? $state.draft.secondaryAPNText : $state.draft.apn
+        let profile = secondary ? $state.draft.secondaryDraftProfile : $state.draft.primaryProfile
+        return Form {
             Section {
                 LabeledContent {
-                    TextField("connection.automatic", text: $state.draft.apn)
+                    TextField(secondary ? LocalizedStringKey("connection.secondaryAPNRequired") : "connection.automatic", text: name)
                         .multilineTextAlignment(.trailing)
                         .accessibilityIdentifier("internetAPNField")
                 } label: { Text("connection.apn") }
                 LabeledContent {
-                    TextField("connection.optional", text: $state.draft.apnUsername)
+                    TextField("connection.optional", text: profile.apnUsername)
                         .multilineTextAlignment(.trailing)
                         .accessibilityIdentifier("internetUsername")
                 } label: { Text("connection.username") }
                 LabeledContent {
-                    SecureField("connection.optional", text: $state.draft.apnPassword)
+                    SecureField("connection.optional", text: profile.apnPassword)
                         .multilineTextAlignment(.trailing)
                         .accessibilityIdentifier("internetPassword")
                 } label: { Text("connection.password") }
@@ -285,20 +332,20 @@ private struct InternetAPNView: View {
             .autocorrectionDisabled()
             Section {
                 Picker("connection.ipType", selection: Binding(
-                    get: { state.draft.ipType.isEmpty ? "ipv4v6" : state.draft.ipType },
-                    set: { state.draft.ipType = $0 }
+                    get: { profile.wrappedValue.ipType.isEmpty ? "ipv4v6" : profile.wrappedValue.ipType },
+                    set: { profile.wrappedValue.ipType = $0 }
                 )) {
                     Text("IPv4v6").tag("ipv4v6")
                     Text("IPv4").tag("ipv4")
                     Text("IPv6").tag("ipv6")
-                    if !["", "ipv4v6", "ipv4", "ipv6"].contains(state.draft.ipType) {
-                        Text(state.draft.ipType).tag(state.draft.ipType).disabled(true)
+                    if !["", "ipv4v6", "ipv4", "ipv6"].contains(profile.wrappedValue.ipType) {
+                        Text(profile.wrappedValue.ipType).tag(profile.wrappedValue.ipType).disabled(true)
                     }
                 }
                 .accessibilityIdentifier("internetIPType")
                 Picker("connection.authentication", selection: Binding(
-                    get: { state.draft.apnAuth == "default" ? "" : state.draft.apnAuth },
-                    set: { state.draft.apnAuth = $0 }
+                    get: { profile.wrappedValue.apnAuth == "default" ? "" : profile.wrappedValue.apnAuth },
+                    set: { profile.wrappedValue.apnAuth = $0 }
                 )) {
                     Text("connection.automatic").tag("")
                     Text("connection.noAuthentication").tag("none")
@@ -306,19 +353,20 @@ private struct InternetAPNView: View {
                     Text("CHAP").tag("chap")
                     Text("PAP / CHAP").tag("pap|chap")
                     Text("MS-CHAP v2").tag("mschapv2")
-                    if !["", "default", "none", "pap", "chap", "pap|chap", "mschapv2"].contains(state.draft.apnAuth) {
-                        Text(state.draft.apnAuth).tag(state.draft.apnAuth).disabled(true)
+                    if !["", "default", "none", "pap", "chap", "pap|chap", "mschapv2"].contains(profile.wrappedValue.apnAuth) {
+                        Text(profile.wrappedValue.apnAuth).tag(profile.wrappedValue.apnAuth).disabled(true)
                     }
                 }
                 .accessibilityIdentifier("internetAuthentication")
             } footer: {
                 if state.connected { Text("connection.disconnectToEditAPN") }
-                else if !state.draft.valid { Text("connection.invalidAPN") }
+                else if state.draft.missingSecondaryAPN {
+                    Text("connection.secondaryAPNRequired")
+                } else if !state.draft.valid { Text("connection.invalidAPN") }
             }
         }
         .pickerStyle(.menu)
         .disabled(!state.canEditAPN)
-        .navigationTitle("connection.apn")
         .scrollDismissesKeyboard(.interactively)
         .modifier(ConnectionLifecycle(scope: state.scope, reload: { await state.reload() }, cancelAction: {}))
         .refreshable { await state.reload() }

@@ -129,18 +129,18 @@ func TestUpdateQMAPPreferencesPersistsAlwaysOn(t *testing.T) {
 	}
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	connection := &qmapConnection{
-		tracked: trackedConnection{
+		primary: qmapPDN{tracked: trackedConnection{
 			interfaceName: "qmimux0",
 			profileID:     "profile-1",
 			prefs:         Preferences{APN: "internet"},
-		},
+		}},
 	}
 
 	updated, err := connector.updateQMAPPreferences(t.Context(), modem, connection, ConnectionPreferences{AlwaysOn: true})
 	if err != nil {
 		t.Fatalf("update QMAP preferences: %v", err)
 	}
-	if !updated.tracked.prefs.AlwaysOn {
+	if !updated.primary.tracked.prefs.AlwaysOn {
 		t.Fatalf("QMAP preferences = %+v, want Always On enabled", updated)
 	}
 	if got := connector.qmapConnectionFor("modem-1", 0, "profile-1"); got != updated {
@@ -187,7 +187,7 @@ func TestUpdateQMAPPreferencesDisablesDefaultRoute(t *testing.T) {
 		t.Fatalf("save route state: %v", err)
 	}
 	connection := &qmapConnection{
-		tracked: trackedConnection{interfaceName: "qmimux0", prefs: Preferences{DefaultRoute: true}, routes: []netlink.DefaultRoute{qmapRoute}, routeChanges: changes},
+		primary: qmapPDN{tracked: trackedConnection{interfaceName: "qmimux0", prefs: Preferences{DefaultRoute: true}, routes: []netlink.DefaultRoute{qmapRoute}, routeChanges: changes}},
 	}
 
 	updated, err := connector.updateQMAPPreferences(t.Context(), fakeInternetModem{modemID: "modem-1"},
@@ -197,7 +197,7 @@ func TestUpdateQMAPPreferencesDisablesDefaultRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("disable QMAP default route: %v", err)
 	}
-	if updated.tracked.prefs.DefaultRoute {
+	if updated.primary.tracked.prefs.DefaultRoute {
 		t.Fatal("QMAP DefaultRoute = true, want false")
 	}
 	for _, route := range current {
@@ -262,7 +262,7 @@ func TestUpdateCustomDNSKeepsSessionAndPerSIMPreferences(t *testing.T) {
 	tracked := dnsTestConnection(route, "10.0.0.53")
 	tracked.profileID = modem.profileID()
 	c.startConnectionMonitoring(&tracked)
-	connection := &qmapConnection{tracked: tracked}
+	connection := &qmapConnection{primary: qmapPDN{tracked: tracked}}
 	sessionID := connection.response().SessionID
 	want := []string{"9.9.9.9", "2001:db8::53"}
 	updated, err := c.updateQMAPPreferences(ctx, modem, connection, ConnectionPreferences{

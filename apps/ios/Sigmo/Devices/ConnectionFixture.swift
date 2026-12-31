@@ -76,7 +76,9 @@ struct ConnectionFixture: Sendable {
             return try reply(internet.nextTrafficSample(airplane: airplane))
         case ("POST", "/internet-connections"):
             if airplane { return error("internet_airplane_mode", status: 409) }
-            internet.preferences = try JSONDecoder().decode(InternetPreferences.self, from: data)
+            let prefs = try JSONDecoder().decode(InternetPreferences.self, from: data)
+            guard prefs.valid else { return error("connect_internet_invalid_request", status: 422) }
+            internet.preferences = prefs
             internet.connected = true
             internet.bearer += 1
             internet.resetTraffic()
@@ -106,7 +108,7 @@ struct ConnectionFixture: Sendable {
             }
             guard !iccid.isEmpty, request.iccid == iccid else { return error("sim_target_changed", status: 409) }
             guard internet.connected, !airplane else { return error("internet_connection_not_connected", status: 409) }
-            let result = InternetSpeedTestResult(downloadBps: 92_400_000, uploadBps: 15_200_000, testedAt: .now)
+            let result = InternetSpeedTestResult(downloadBps: 92_400_000, uploadBps: 15_200_000, testedAt: .now, mode: request.mode ?? .single)
             speedTests[iccid] = result
             return try reply(InternetSpeedTestStatus(iccid: iccid, result: result))
         case ("POST", "/wifi-calling/connectivity-checks"):
@@ -247,6 +249,22 @@ struct ConnectionFixtureInternet: Encodable, Sendable {
     private var received: UInt64 = 8_192
     private var sent: UInt64 = 4_096
 
+    private var dualDial: InternetDualDial? {
+        guard connected, preferences.usesDualDial else { return nil }
+        func path(_ name: String, apn: String, ipType: String, index: Int) -> InternetDialPath {
+            .init(apn: apn, interfaceName: name, connected: true,
+                  ipv4Addresses: ipType == "ipv6" ? [] : ["10.0.\(index).2/32"],
+                  ipv6Addresses: ipType == "ipv4" ? [] : ["2001:db8:\(index)::2/64"],
+                  rxBytes: received / 2, txBytes: sent / 2)
+        }
+        let primary = path("qmimux0", apn: preferences.apn, ipType: preferences.ipType, index: 0)
+        let secondary = path("qmimux1", apn: preferences.secondaryAPNText, ipType: preferences.secondaryDraftProfile.ipType, index: 1)
+        let eligible: InternetDialPolicy = preferences.defaultRoute ? .active : .defaultConflict
+        return .init(primary: primary, secondary: secondary,
+                     ipv4: primary.ipv4Addresses.isEmpty || secondary.ipv4Addresses.isEmpty ? .unavailable : eligible,
+                     ipv6: primary.ipv6Addresses.isEmpty || secondary.ipv6Addresses.isEmpty ? .unavailable : eligible)
+    }
+
     mutating func resetTraffic() {
         elapsed = 0
         received = 8_192
@@ -255,26 +273,30 @@ struct ConnectionFixtureInternet: Encodable, Sendable {
 
     mutating func nextTrafficSample(airplane: Bool) -> InternetTrafficResponse {
         guard trafficEnabled, connected, !airplane else { return .init(connected: false, sample: nil, sessionID: "") }
+        let dual = dualDial
         let counter = InternetTrafficSample(elapsedMilliseconds: elapsed, rxBytes: received, txBytes: sent)
         received += elapsed.isMultiple(of: 3_000) ? 250_000 : 125_000
         sent += 25_000
         elapsed += 1_000
-        return .init(connected: true, sample: counter, sessionID: String(bearer))
+        return .init(connected: true, sample: counter, sessionID: String(bearer), dualDial: dual)
     }
 
     private enum CodingKeys: String, CodingKey {
+        case dualDialSupported, dualDial
         case status, proxy, interfaceName, bearer, ipv4Addresses, ipv6Addresses, dns, durationSeconds, txBytes, rxBytes, routeMetric
         case sessionID = "sessionId"
     }
     func encode(to encoder: Encoder) throws {
         try preferences.encode(to: encoder)
         var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(true, forKey: .dualDialSupported)
+        try values.encodeIfPresent(dualDial, forKey: .dualDial)
         try values.encode(connected ? "connected" : "disconnected", forKey: .status)
         if connected { try values.encode(String(bearer), forKey: .sessionID) }
-        try values.encode(connected ? "wwan0" : "", forKey: .interfaceName)
+        try values.encode(connected ? (dualDial?.primary.interfaceName ?? "wwan0") : "", forKey: .interfaceName)
         try values.encode(connected ? bearer : 0, forKey: .bearer)
-        try values.encode(connected ? ["10.0.0.2/24"] : [], forKey: .ipv4Addresses)
-        try values.encode(connected ? ["2001:db8::2/64"] : [], forKey: .ipv6Addresses)
+        try values.encode(connected ? (dualDial?.primary.ipv4Addresses ?? ["10.0.0.2/24"]) : [], forKey: .ipv4Addresses)
+        try values.encode(connected ? (dualDial?.primary.ipv6Addresses ?? ["2001:db8::2/64"]) : [], forKey: .ipv6Addresses)
         let servers = preferences.customDNS.isEmpty ? ["1.1.1.1"] : preferences.customDNS
         try values.encode(connected ? servers : [], forKey: .dns)
         try values.encode(connected ? 65 : 0, forKey: .durationSeconds)

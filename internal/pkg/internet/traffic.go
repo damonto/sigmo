@@ -12,6 +12,7 @@ import (
 
 // TrafficStatus reports whether a managed Internet connection is active and can be sampled.
 type TrafficStatus struct {
+	DualDial  *DualDialStatus
 	Connected bool
 	SessionID string
 	Sample    *TrafficSample
@@ -22,6 +23,26 @@ type TrafficSample struct {
 	ElapsedMilliseconds int64
 	RXBytes             uint64
 	TXBytes             uint64
+}
+
+// Connection details can show the last known totals even when a live rate
+// cannot be calculated. Only a fresh reading is published as a traffic sample.
+type trafficReading struct {
+	sessionID string
+	totals    TrafficSample
+	fresh     bool
+	dualDial  *DualDialStatus
+}
+
+func (r trafficReading) status() TrafficStatus {
+	if r.sessionID == "" {
+		return TrafficStatus{}
+	}
+	status := TrafficStatus{Connected: true, SessionID: r.sessionID, DualDial: r.dualDial}
+	if r.fresh {
+		status.Sample = &r.totals
+	}
+	return status
 }
 
 // The modem operation lock protects sampling and replacement of this meter.
@@ -53,9 +74,9 @@ func (tracked trackedConnection) sessionID() string {
 	return tracked.traffic.id
 }
 
-func (meter *connectionTraffic) sample(current netlink.LinkBytes) *TrafficSample {
+func (meter *connectionTraffic) record(current netlink.LinkBytes) bool {
 	if meter.last.Index != 0 && current.Index != meter.last.Index {
-		return nil
+		return false
 	}
 	if meter.last.Index != 0 {
 		// A driver reset may clear either counter. Retain the bytes already
@@ -64,10 +85,7 @@ func (meter *connectionTraffic) sample(current netlink.LinkBytes) *TrafficSample
 		meter.tx += counterAdvance(meter.last.TXBytes, current.TXBytes)
 	}
 	meter.last = current
-	return &TrafficSample{
-		ElapsedMilliseconds: time.Since(meter.started).Milliseconds(),
-		RXBytes:             meter.rx, TXBytes: meter.tx,
-	}
+	return true
 }
 
 func counterAdvance(previous, current uint64) uint64 {
@@ -99,11 +117,8 @@ func (c *Connector) Traffic(ctx context.Context, modem *mmodem.Modem) (TrafficSt
 
 func (c *Connector) trafficLocked(ctx context.Context, modem internetModem) (TrafficStatus, error) {
 	profileID := modem.profileID()
-	if qmap := c.qmapConnectionFor(modem.id(), modem.generation(), modem.profileID()); qmap != nil {
-		if qmap.tracked.profileID != profileID {
-			return TrafficStatus{}, nil
-		}
-		return c.sampleTraffic(qmap.tracked), nil
+	if qmap := c.qmapConnectionFor(modem.id(), modem.generation(), profileID); qmap != nil {
+		return c.readQMAPTraffic(qmap).status(), nil
 	}
 	tracked, ok := c.connection(modem.id())
 	if !ok || tracked.modemGeneration != modem.generation() || tracked.profileID != profileID {
@@ -120,26 +135,47 @@ func (c *Connector) trafficLocked(ctx context.Context, modem internetModem) (Tra
 	if err != nil || !connected {
 		return TrafficStatus{}, err
 	}
-	return c.sampleTraffic(tracked), nil
+	return c.readTraffic(tracked).status(), nil
 }
 
-func (c *Connector) sampleTraffic(tracked trackedConnection) TrafficStatus {
-	if tracked.traffic == nil {
-		return TrafficStatus{}
+func (c *Connector) readQMAPTraffic(q *qmapConnection) trafficReading {
+	reading := c.readTraffic(q.primary.tracked)
+	d := q.dual
+	if d == nil {
+		return reading
 	}
-	result := TrafficStatus{Connected: true, SessionID: tracked.sessionID()}
+	secondary := c.readTraffic(d.secondary.tracked)
+	reading.dualDial = d.snapshot(q, reading, secondary)
+	reading.totals.RXBytes += reading.dualDial.Secondary.RXBytes
+	reading.totals.TXBytes += reading.dualDial.Secondary.TXBytes
+	// A missing mux can contribute only its retained bytes. An unreadable
+	// counter on a live mux can still advance before the next sample.
+	if !secondary.fresh && secondary.sessionID != "" && !d.secondary.monitor.lost() {
+		reading.fresh = false
+	}
+	return reading
+}
+
+func (c *Connector) readTraffic(tracked trackedConnection) trafficReading {
+	meter := tracked.traffic
+	if meter == nil {
+		return trafficReading{}
+	}
 	current, err := c.linkBytes(tracked.interfaceName)
-	if errors.Is(err, netlink.ErrInterfaceNotFound) {
-		return TrafficStatus{}
+	reading := trafficReading{sessionID: meter.id}
+	switch {
+	case err == nil:
+		reading.fresh = meter.record(current)
+		if !reading.fresh {
+			reading.sessionID = "" // The name now belongs to a different link.
+		}
+	case errors.Is(err, netlink.ErrInterfaceNotFound):
+		reading.sessionID = ""
 	}
-	if err != nil {
-		// An unreadable counter does not imply that the interface is gone.
-		return result
+	reading.totals = TrafficSample{
+		ElapsedMilliseconds: time.Since(meter.started).Milliseconds(),
+		RXBytes:             meter.rx,
+		TXBytes:             meter.tx,
 	}
-	result.Sample = tracked.traffic.sample(current)
-	if result.Sample == nil {
-		// The interface name was reused for a different link.
-		return TrafficStatus{}
-	}
-	return result
+	return reading
 }

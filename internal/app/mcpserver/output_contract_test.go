@@ -53,20 +53,45 @@ func TestConnectionOutputNormalizesEmptyAddressLists(t *testing.T) {
 	}
 }
 
+func TestConnectionOutputIncludesDualDialByteTotals(t *testing.T) {
+	response := safeConnection(&internet.Connection{
+		DualDial: &internet.DualDialStatus{Secondary: internet.DialPath{RXBytes: 12, TXBytes: 34}},
+	})
+	data, err := json.Marshal(response.DualDial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.DualDial == nil || response.DualDial.Secondary.RXBytes != 12 || response.DualDial.Secondary.TXBytes != 34 {
+		t.Fatalf("missing secondary traffic totals in %s", data)
+	}
+	for _, key := range []string{`"rxBytesPerSecond"`, `"txBytesPerSecond"`} {
+		if bytes.Contains(data, []byte(key)) {
+			t.Errorf("unexpected per-path rate %s in %s", key, data)
+		}
+	}
+}
+
 func TestConnectionOutputExcludesPasswords(t *testing.T) {
 	value := &internet.Connection{
 		APNUsername: "apn-user", APNPassword: "apn-secret",
+		SecondaryProfile: &internet.SecondaryAPNProfile{
+			IPType: "ipv6", APNUsername: "second-user", APNAuth: "pap", APNPassword: "second-secret",
+		},
 		Proxy:     internet.ProxyStatus{Username: "proxy-user", Password: "proxy-secret"},
 		CustomDNS: []string{"192.0.2.1"},
 	}
 	got := safeConnection(value)
+	wantSecondary := internet.SecondaryAPNProfile{IPType: "ipv6", APNAuth: "pap", APNUsername: "second-user"}
+	if got.SecondaryProfile == nil || *got.SecondaryProfile != wantSecondary {
+		t.Fatal("secondary profile was not redacted correctly")
+	}
 	if got.APNPassword != "" || got.Proxy.Password != "" {
 		t.Fatal("connection output includes credentials")
 	}
 	if got.APNUsername != "apn-user" || got.Proxy.Username != "proxy-user" || len(got.CustomDNS) != 1 || got.CustomDNS[0] != "192.0.2.1" {
 		t.Fatal("connection output lost non-secret fields")
 	}
-	if value.APNPassword != "apn-secret" || value.Proxy.Password != "proxy-secret" {
+	if value.APNPassword != "apn-secret" || value.Proxy.Password != "proxy-secret" || value.SecondaryProfile.APNPassword != "second-secret" {
 		t.Fatal("conversion modified the original connection")
 	}
 }

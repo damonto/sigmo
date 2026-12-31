@@ -9,6 +9,19 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
+// SpeedTestMode selects the number of TCP connections in each direction.
+type SpeedTestMode string
+
+const (
+	SpeedTestSingle SpeedTestMode = "single"
+	SpeedTestMulti  SpeedTestMode = "multi"
+)
+
+// Valid accepts omitted modes from clients predating parallel measurements.
+func (m SpeedTestMode) Valid() bool {
+	return m == "" || m == SpeedTestSingle || m == SpeedTestMulti
+}
+
 // SpeedTestSize is the combined download and upload payload in decimal MB.
 type SpeedTestSize int
 
@@ -26,7 +39,9 @@ func (size SpeedTestSize) Validate() error {
 }
 
 func (size SpeedTestSize) timeout() time.Duration {
-	return time.Duration(size) * 2 * time.Second
+	// Both directions share one deadline, including DNS and TLS setup.
+	// Small payloads still need time for a high-latency roaming uplink.
+	return max(time.Minute, time.Duration(size)*2*time.Second)
 }
 
 // SpeedTestStatus associates a saved result with the currently active SIM.
@@ -55,8 +70,16 @@ func (c *Connector) LatestSpeedTest(ctx context.Context, modem *mmodem.Modem) (S
 }
 
 // RunSpeedTest measures the expected SIM's connection and saves both rates on success.
-func (c *Connector) RunSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid string, size SpeedTestSize) (SpeedTestStatus, error) {
-	return c.runSpeedTest(ctx, modem, iccid, size, measureBoundSpeed)
+func (c *Connector) RunSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid string, size SpeedTestSize, mode SpeedTestMode) (SpeedTestStatus, error) {
+	if !mode.Valid() {
+		return SpeedTestStatus{}, errors.New("invalid speed test mode")
+	}
+	if mode == "" {
+		mode = SpeedTestSingle
+	}
+	return c.runSpeedTest(ctx, modem, iccid, size, func(ctx context.Context, connection *Connection, size SpeedTestSize) (storage.InternetSpeedTest, error) {
+		return measureBoundSpeed(ctx, connection, size, mode)
+	})
 }
 
 func (c *Connector) runSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid string, size SpeedTestSize, measure func(context.Context, *Connection, SpeedTestSize) (storage.InternetSpeedTest, error)) (SpeedTestStatus, error) {
@@ -98,8 +121,8 @@ func (c *Connector) runSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid
 	if err != nil {
 		return SpeedTestStatus{}, err
 	}
-	if err := c.withSpeedTestTarget(ctx, modem, identity, func(_ *Connection, current *connectionDiagnostics) error {
-		if current != session {
+	if err := c.withSpeedTestTarget(ctx, modem, identity, func(latest *Connection, current *connectionDiagnostics) error {
+		if current != session || result.Mode == string(SpeedTestMulti) && latest.dialRevision != connection.dialRevision {
 			return ErrNotConnected
 		}
 		return c.state.SaveInternetSpeedTest(ctx, iccid, result)

@@ -22,6 +22,9 @@ type QMAPConfig struct {
 	IPPreference   wds.IPFamilyPreference
 	ProfileIndex   uint8
 	MuxID          uint8
+	// OnMuxCreated, when set on the first configuration, requires a new
+	// mux. Record its ownership before starting any WDS calls.
+	OnMuxCreated func(name string) error
 }
 
 // QMAPSession owns one WDS packet-data session on a shared QMI client. Copies
@@ -62,7 +65,7 @@ func OpenQMAPSessions(ctx context.Context, modem *mmodem.Modem, configs []QMAPCo
 	if err != nil {
 		return nil, err
 	}
-	client, prepared, err := openPreparedQMAP(ctx, modem, configs[0].MuxID)
+	client, prepared, err := openPreparedQMAP(ctx, modem, configs[0].MuxID, configs[0].OnMuxCreated)
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +186,25 @@ func adoptQMAPSessions(iface string, configs []QMAPConfig, opened []qcom.PDNOpen
 	}
 	var openErr error
 	for i, result := range results {
-		openErr = errors.Join(openErr, fmt.Errorf("open QMAP session %d for IP preference %d: %w", i, configs[i].IPPreference, result.Err))
+		openErr = errors.Join(openErr, fmt.Errorf("%s: %w", configs[i].IPPreference, result.Err))
 	}
 	return nil, errors.Join(openErr, closeClient())
+}
+
+// WatchStatus reports network indications for this session until canceled.
+func (s *QMAPSession) WatchStatus(ctx context.Context) (<-chan qcom.WDSPacketServiceEvent, error) {
+	if s.state == nil {
+		return nil, errors.New("missing QMAP session")
+	}
+	return s.state.pdn.WatchStatus(ctx)
+}
+
+// Status refreshes WDS state without sending IP traffic.
+func (s *QMAPSession) Status(ctx context.Context) (qcom.WDSPacketServiceStatus, error) {
+	if s.state == nil {
+		return qcom.WDSPacketServiceStatus{}, errors.New("missing QMAP session")
+	}
+	return s.state.pdn.Status(ctx)
 }
 
 // Close stops the packet-data session and releases the shared QMI client after

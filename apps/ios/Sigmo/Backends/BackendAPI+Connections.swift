@@ -49,10 +49,10 @@ extension BackendAPI {
         try await decode(["modems", modem, "internet-connections", "speed-tests", "latest"], token: token)
     }
 
-    func runInternetSpeedTest(_ modem: String, iccid: String, size: InternetSpeedTestSize,
+    func runInternetSpeedTest(_ modem: String, iccid: String, size: InternetSpeedTestSize, mode: InternetSpeedTestMode = .single,
                               token: String?) async throws -> InternetSpeedTestStatus {
         try await decode(["modems", modem, "internet-connections", "speed-tests"], method: "POST",
-                         body: JSONEncoder().encode(InternetSpeedTestRequest(iccid: iccid, sizeMB: size.rawValue)),
+                         body: JSONEncoder().encode(InternetSpeedTestRequest(iccid: iccid, sizeMB: size.rawValue, mode: mode)),
                          token: token, timeout: .speedTest)
     }
 

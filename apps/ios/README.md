@@ -36,7 +36,7 @@ Before adding France, complete the encryption questionnaire and upload the requi
 
 ## Connect to Sigmo
 
-Use **Add Sigmo (+)** to enter a name and server URL, including any reverse-proxy prefix. The app appends `/api/v1` automatically. Complete OTP or browser login (OIDC / Cloudflare Access), then Pro activation if required. Each connection has independent Keychain credentials. Cloudflare Access requires Managed OAuth; a redirect-only login page is insufficient. See [OIDC](../../README.md#oidc) and [Cloudflare Access](../../README.md#cloudflare-access) for provider configuration.
+Use **Add Sigmo (+)** to enter a name and server URL, including any reverse-proxy prefix. The app appends `/api/v1` automatically. Complete OTP or browser login (OIDC / Cloudflare Access), then Pro activation if required. Each connection has independent Keychain credentials. Cloudflare Access requires Managed OAuth; a redirect-only login page is insufficient. See [OIDC](../../DEPLOYMENT.md#oidc) and [Cloudflare Access](../../DEPLOYMENT.md#cloudflare-access) for provider configuration.
 
 Use HTTPS with a system-trusted certificate, or local-network HTTP. Allow local-network access when prompted. Connections are saved locally, and authentication tokens are stored in Keychain.
 

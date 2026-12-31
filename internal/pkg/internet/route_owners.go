@@ -150,7 +150,7 @@ func (c *Connector) routeOwnersLocked() map[string]trackedConnection {
 		case state.bearer != nil:
 			owners[modemID] = cloneTrackedConnection(*state.bearer)
 		case state.qmap != nil:
-			owners[modemID] = cloneTrackedConnection(state.qmap.tracked)
+			owners[modemID] = cloneTrackedConnection(state.qmap.primary.tracked)
 		}
 	}
 	return owners
@@ -165,8 +165,11 @@ func (c *Connector) setRouteOwnerLocked(modemID string, tracked trackedConnectio
 		state.setBearer(&tracked)
 	} else if state.qmap != nil {
 		updated := cloneQMAPConnection(state.qmap)
-		updated.tracked = tracked
+		updated.primary.tracked = tracked
 		state.qmap = updated
+		if updated.dual != nil {
+			c.wakeDual()
+		}
 	}
 }
 

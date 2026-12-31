@@ -43,6 +43,9 @@ func (c *Connector) WithAutomationConnection(ctx context.Context, modem *mmodem.
 	}
 
 	prefs := c.savedPreference(ctx, access)
+	prefs.DualDialEnabled = false
+	prefs.SecondaryAPN = ""
+	prefs.SecondaryProfile = nil
 	prefs.AlwaysOn = false
 	prefs.DefaultRoute = false
 	prefs.ProxyEnabled = false
@@ -101,7 +104,7 @@ func (c *Connector) RestoreAutomationConnection(ctx context.Context, modem *mmod
 
 func (c *Connector) automationCurrent(ctx context.Context, access modemAccess) (*Connection, error) {
 	if connection := c.qmapConnection(access.modem); connection != nil {
-		if connection.tracked.profileID != access.profileID() {
+		if connection.primary.tracked.profileID != access.profileID() {
 			return nil, ErrAutomationProfileChanged
 		}
 		return c.qmapConnectionResponse(access.id(), connection), nil

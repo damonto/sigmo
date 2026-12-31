@@ -276,7 +276,7 @@ func (s *transferRunner) run(ctx context.Context, session *wsSession, target *mm
 	for {
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, errSessionDisconnected) || !transferRetryable(result, err) {
-				return fmt.Errorf("transfer: %w", err)
+				return err
 			}
 			active.Logger().Warn("TS.43 check interrupted; keeping transfer for retry", "error", err)
 		}

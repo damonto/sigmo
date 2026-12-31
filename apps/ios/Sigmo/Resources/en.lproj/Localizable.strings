@@ -777,6 +777,17 @@
 "connection.publicIP" = "Public IP";
 "connection.egressIP" = "Egress IP";
 "connection.speedTest" = "Speed Test";
+"connection.dualDial" = "Dual dial";
+"connection.dualDialHint" = "Uses two data sessions on this SIM. Disconnect to edit. Multiple connections can share the preferred cellular route.";
+"connection.primaryAPN" = "Primary APN";
+"connection.secondaryAPN" = "Secondary APN";
+"connection.secondaryAPNRequired" = "Enter the secondary APN";
+"connection.speedTestMode" = "Connections";
+"connection.single" = "Single connection";
+"connection.multi" = "Multiple connections";
+"connection.dual.defaultConflict" = "Cellular is not the preferred default route";
+"connection.dual.routeConflict" = "Routing conflict or insufficient permissions";
+"connection.dual.hashConflict" = "Custom or read-only multipath hash policy";
 "connection.speedTestSize" = "Test Size";
 "connection.speedTestStart" = "Start Test";
 "connection.speedTestAgain" = "Test Again";

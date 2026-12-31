@@ -732,18 +732,15 @@ func TestReconnectRetiresVoiceClientWithinSession(t *testing.T) {
 	old, next := &imsgo.Client{}, &imsgo.Client{}
 	c.attachClient("modem", session.id, old)
 	reconnect := session.reconnect
-	_, pending, err := c.beginVoiceDial("modem", "line", "123")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending := session.setPendingVoiceDial("123")
 	c.requestReconnect("modem", old)
 	select {
 	case <-reconnect:
 	default:
 		t.Fatal("old watcher did not receive reconnect")
 	}
-	c.markConnected("modem", session.id, old)
-	if session.client != nil || session.connected || session.pendingDial != nil {
+	c.syncRegistration("modem", session.id, old)
+	if session.client != nil || session.phase == sessionPhaseConnected || session.pendingDial != nil {
 		t.Fatal("late registration revived a retired connection")
 	}
 	c.attachClient("modem", session.id, next)

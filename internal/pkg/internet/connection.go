@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
@@ -33,39 +34,64 @@ var (
 )
 
 type Preferences struct {
-	APN          string
-	IPType       string
-	APNUsername  string
-	APNPassword  string
-	APNAuth      string
-	CustomDNS    []string `json:"customDNS,omitzero"`
-	DefaultRoute bool
-	ProxyEnabled bool
-	AlwaysOn     bool
+	DualDialEnabled  bool                 `json:"dualDialEnabled,omitempty"`
+	SecondaryAPN     string               `json:"secondaryAPN,omitempty"`
+	SecondaryProfile *SecondaryAPNProfile `json:"secondaryProfile,omitempty"`
+	APN              string
+	IPType           string
+	APNUsername      string
+	APNPassword      string
+	APNAuth          string
+	CustomDNS        []string `json:"customDNS,omitzero"`
+	DefaultRoute     bool
+	ProxyEnabled     bool
+	AlwaysOn         bool
 }
 
 type Connection struct {
-	Status          string
-	SessionID       string
-	APN             string
-	IPType          string
-	APNUsername     string
-	APNPassword     string
-	APNAuth         string
-	DefaultRoute    bool
-	ProxyEnabled    bool
-	AlwaysOn        bool
-	Proxy           ProxyStatus
-	InterfaceName   string
-	Bearer          uint64
-	IPv4Addresses   []string
-	IPv6Addresses   []string
-	DNS             []string
-	CustomDNS       []string
-	DurationSeconds uint32
-	TXBytes         uint64
-	RXBytes         uint64
-	RouteMetric     int
+	requestedIPType   string
+	dialRevision      uint64
+	DualDialSupported bool
+	DualDialEnabled   bool
+	SecondaryAPN      string
+	SecondaryProfile  *SecondaryAPNProfile
+	DualDial          *DualDialStatus
+	Status            string
+	SessionID         string
+	APN               string
+	IPType            string
+	APNUsername       string
+	APNPassword       string
+	APNAuth           string
+	DefaultRoute      bool
+	ProxyEnabled      bool
+	AlwaysOn          bool
+	Proxy             ProxyStatus
+	InterfaceName     string
+	Bearer            uint64
+	IPv4Addresses     []string
+	IPv6Addresses     []string
+	DNS               []string
+	CustomDNS         []string
+	DurationSeconds   uint32
+	TXBytes           uint64
+	RXBytes           uint64
+	RouteMetric       int
+}
+
+// ReconnectPreferences carries the requested families and the manual APN
+// override through a temporary interruption. A partial dial must not change
+// the user's selection on the next activation.
+func (c *Connection) ReconnectPreferences() Preferences {
+	ipType := c.requestedIPType
+	if ipType == "" {
+		ipType = c.IPType
+	}
+	return Preferences{
+		APN: c.APN, IPType: ipType, APNUsername: c.APNUsername, APNPassword: c.APNPassword, APNAuth: c.APNAuth,
+		DefaultRoute: c.DefaultRoute, ProxyEnabled: c.ProxyEnabled, AlwaysOn: c.AlwaysOn, CustomDNS: slices.Clone(c.CustomDNS),
+		DualDialEnabled: c.DualDialEnabled, SecondaryAPN: c.SecondaryAPN, SecondaryProfile: c.SecondaryProfile.clone(),
+	}
 }
 
 // Connector manages cellular data paths and host-wide network resources.
@@ -83,6 +109,7 @@ type Connector struct {
 	routes             defaultRouteOps
 	systemDNS          systemDNSResolver
 	qmap               qmapOps
+	dualWake           chan struct{}
 	alwaysOnRestore    chan *mmodem.Modem
 	reloadModem        func(context.Context, *mmodem.Modem) (*mmodem.Modem, error)
 	qualcomm410        qualcomm410Ops
@@ -112,6 +139,7 @@ func NewConnector(cfg ConnectorConfig) (*Connector, error) {
 		routes:             defaultRouteOperations(),
 		systemDNS:          resolvedDNS{},
 		qmap:               defaultQMAPOps(),
+		dualWake:           make(chan struct{}, 1),
 		qualcomm410:        defaultQualcomm410Ops(),
 	}
 	if cfg.Registry != nil {
@@ -147,7 +175,7 @@ func (c *Connector) UpdateProxyConfig(cfg ProxyConfig) error {
 }
 
 func (c *Connector) Recover(ctx context.Context, modems []*mmodem.Modem) error {
-	result := errors.Join(c.recoverDefaultRoutes(ctx), c.recoverSystemDNS(ctx))
+	result := errors.Join(c.recoverECMP(ctx), c.recoverDefaultRoutes(ctx), c.recoverSystemDNS(ctx))
 	for _, modem := range modems {
 		if modem == nil {
 			continue
@@ -165,7 +193,10 @@ func (c *Connector) Recover(ctx context.Context, modems []*mmodem.Modem) error {
 		if lockErr != nil {
 			return errors.Join(result, lockErr)
 		}
-		err = c.recover(ctx, access)
+		// Live QMAP sessions already own their muxes and host state.
+		if c.qmapConnection(modem) == nil {
+			err = errors.Join(c.recoverDualMuxes(ctx, modem), c.recover(ctx, access))
+		}
 		unlock()
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("recover internet connection for modem %s: %w", access.id(), err))
@@ -198,7 +229,9 @@ func (c *Connector) Current(ctx context.Context, modem *mmodem.Modem) (*Connecti
 		return nil, ErrOperationInProgress
 	}
 	defer lock.Release(1)
-	return c.currentModemLocked(ctx, access)
+	result, err := c.currentModemLocked(ctx, access)
+	c.describeDualDial(access, result)
+	return result, err
 }
 
 func (c *Connector) currentModemLocked(ctx context.Context, access modemAccess) (*Connection, error) {
@@ -369,11 +402,28 @@ func (c *Connector) ConnectForSIM(ctx context.Context, modem *mmodem.Modem, targ
 	if err := c.rejectAirplaneMode(ctx, modem); err != nil {
 		return nil, err
 	}
-	return c.connectLocked(ctx, access, target, prefs, connectPersistent)
+	result, err := c.connectLocked(ctx, access, target, prefs, connectPersistent)
+	c.describeDualDial(access, result)
+	return result, err
 }
 
 func (c *Connector) connectLocked(ctx context.Context, access modemAccess, target mmodem.SIMIdentity, prefs Preferences, mode connectionMode) (*Connection, error) {
-	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
+	if current := c.qmapConnection(access.modem); current != nil && (current.dual != nil || prefs.DualDialEnabled) {
+		return nil, ErrDualDialOnline
+	}
+	if prefs.DualDialEnabled {
+		if !c.supportsDual(access.modem) {
+			return nil, ErrDualDialUnsupported
+		}
+		current, err := currentBearer(ctx, access)
+		if err != nil {
+			return nil, err
+		}
+		if current.connected {
+			return nil, ErrDualDialOnline
+		}
+	}
+	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && (prefs.DualDialEnabled || c.qmapEnabledFor(access.id())) {
 		return c.connectQMAPSessionLocked(ctx, access.modem, target, prefs, mode)
 	}
 	return c.connectBearerLocked(ctx, access, target, prefs, mode)
@@ -392,7 +442,7 @@ func (c *Connector) connectBearerLocked(ctx context.Context, modem internetModem
 		return nil, err
 	}
 	if err := c.disconnect(ctx, modem, false); err != nil {
-		return nil, fmt.Errorf("disconnect previous bearer: %w", err)
+		return nil, err
 	}
 	if c.qualcomm410SelectedFor(modemID) {
 		if err := c.prepareQualcomm410DataPathLocked(ctx, modemID); err != nil {
@@ -599,6 +649,13 @@ func (c *Connector) proxyInstance() *Proxy {
 }
 
 func normalizePreferences(prefs Preferences) Preferences {
+	prefs.SecondaryAPN = strings.TrimSpace(prefs.SecondaryAPN)
+	if profile := prefs.SecondaryProfile.clone(); profile != nil {
+		profile.IPType = strings.ToLower(strings.TrimSpace(profile.IPType))
+		profile.APNAuth = strings.ToLower(strings.TrimSpace(profile.APNAuth))
+		profile.APNUsername = strings.TrimSpace(profile.APNUsername)
+		prefs.SecondaryProfile = profile
+	}
 	prefs.APN = strings.TrimSpace(prefs.APN)
 	prefs.IPType = strings.ToLower(strings.TrimSpace(prefs.IPType))
 	prefs.APNUsername = strings.TrimSpace(prefs.APNUsername)
@@ -614,6 +671,20 @@ func ValidatePreferences(prefs Preferences) error {
 
 func validatedPreferences(prefs Preferences) (Preferences, error) {
 	prefs = normalizePreferences(prefs)
+	if prefs.DualDialEnabled && !validAPN(prefs.SecondaryAPN) {
+		return Preferences{}, ErrSecondaryAPN
+	}
+	if profile := prefs.SecondaryProfile; profile != nil {
+		if utf8.RuneCountInString(profile.APNUsername) > 100 || utf8.RuneCountInString(profile.APNPassword) > 100 {
+			return Preferences{}, ErrSecondaryCredentials
+		}
+		if _, err := qmapIPPreferences(profile.IPType); err != nil {
+			return Preferences{}, fmt.Errorf("secondary profile: %w", err)
+		}
+		if _, err := mmodem.BearerAllowedAuth(profile.APNAuth); err != nil {
+			return Preferences{}, fmt.Errorf("secondary profile: %w", err)
+		}
+	}
 	if _, err := mmodem.BearerAllowedAuth(prefs.APNAuth); err != nil {
 		return Preferences{}, err
 	}
@@ -629,12 +700,12 @@ func validatedPreferences(prefs Preferences) (Preferences, error) {
 }
 
 func (p Preferences) requiresProfile() bool {
-	return p.AlwaysOn || len(p.CustomDNS) > 0
+	return p.DualDialEnabled || p.SecondaryAPN != "" || p.SecondaryProfile != nil || p.AlwaysOn || len(p.CustomDNS) > 0
 }
 
 func hasInternetPreference(prefs Preferences) bool {
 	prefs = normalizePreferences(prefs)
-	return prefs.APN != "" ||
+	return prefs.DualDialEnabled || prefs.SecondaryAPN != "" || prefs.SecondaryProfile != nil || prefs.APN != "" ||
 		(prefs.IPType != "" && prefs.IPType != "ipv4v6") ||
 		prefs.APNUsername != "" ||
 		prefs.APNPassword != "" ||

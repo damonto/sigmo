@@ -6,6 +6,7 @@ import { useModemPublicIP } from '@/composables/useModemPublicIP'
 import { useModemSpeedTest } from '@/composables/useModemSpeedTest'
 import type {
   InternetPublicResponse,
+  InternetSpeedTestMode,
   InternetSpeedTestResponse,
   InternetSpeedTestSize,
 } from '@/types/internet'
@@ -21,6 +22,7 @@ const { getPublic, getLatestSpeedTest, runSpeedTest } = vi.hoisted(() => ({
         iccid: string,
         sizeMB: InternetSpeedTestSize,
         signal: AbortSignal,
+        mode: InternetSpeedTestMode,
       ) => Promise<InternetSpeedTestResponse>
     >(),
 }))
@@ -105,6 +107,7 @@ describe('Internet diagnostics', () => {
         'sim-1',
         50,
         expect.any(AbortSignal),
+        'single',
       )
       pending.reject?.(new Error('upload failed'))
       await test
@@ -117,6 +120,50 @@ describe('Internet diagnostics', () => {
       await flushPromises()
       expect(state.result.value).toBeNull()
       expect(state.failure.value).toBeNull()
+    } finally {
+      scope.stop()
+      visibility.mockRestore()
+    }
+  })
+
+  it('cancels an in-flight multi-connection measurement when the active SIM changes', async () => {
+    const sim = ref('sim-1')
+    const pending = deferred<InternetSpeedTestResponse>()
+    getLatestSpeedTest
+      .mockReset()
+      .mockImplementation(async () => ({ iccid: sim.value, result: null }))
+    runSpeedTest.mockReset().mockReturnValueOnce(pending.promise)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const scope = effectScope()
+    try {
+      const state = scope.run(() =>
+        useModemSpeedTest(
+          computed(() => 'modem-1'),
+          computed(() => true),
+          computed(() => sim.value),
+        ),
+      )
+      if (!state) throw new Error('speed test did not initialize')
+      await flushPromises()
+      const test = state.run(10, 'multi')
+      expect(state.running.value).toBe(true)
+      sim.value = 'sim-2'
+      expect(runSpeedTest.mock.calls[0]?.[3].aborted).toBe(true)
+      expect(state.running.value).toBe(false)
+      pending.resolve?.({
+        iccid: 'sim-1',
+        result: {
+          mode: 'multi',
+          downloadBps: 100,
+          uploadBps: 200,
+          testedAt: '2026-01-01T00:00:00Z',
+        },
+      })
+      await test
+      await flushPromises()
+      expect(state.result.value).toBeNull()
+      expect(state.failure.value).toBeNull()
+      expect(state.canRun.value).toBe(true)
     } finally {
       scope.stop()
       visibility.mockRestore()

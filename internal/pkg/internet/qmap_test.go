@@ -63,7 +63,7 @@ func TestDisableQMAPRetainsMigrationProfileAcrossReset(t *testing.T) {
 	connector.modems[modemID] = &modemState{
 		qmapEnabled: true,
 		qmap: &qmapConnection{modem: modem, generation: modem.Generation(),
-			tracked: trackedConnection{profileID: "original", prefs: prefs}},
+			primary: qmapPDN{tracked: trackedConnection{profileID: "original", prefs: prefs}}},
 	}
 	var resets int
 	connector.qmap = qmapOps{
@@ -133,6 +133,7 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 		ipType       string
 		failures     map[wds.IPFamilyPreference]error
 		wantIPType   string
+		wantDetail   string
 		wantErrs     []error
 		wantOpened   []wds.IPFamilyPreference
 		wantRemoved  []uint8
@@ -167,6 +168,7 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 		},
 		{
 			name:        "returns all errors when no family connects",
+			wantDetail:  "QMAP mux 1: ipv4: IPv4 unavailable\nipv6: IPv6 unavailable",
 			ipType:      "ipv4v6",
 			failures:    map[wds.IPFamilyPreference]error{wds.IPFamilyPrefIPv4: errIPv4, wds.IPFamilyPrefIPv6: errIPv6},
 			wantErrs:    []error{errIPv4, errIPv6},
@@ -281,6 +283,9 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 					t.Fatalf("connectQMAPSessionLocked() error = %v, want %v", err, wantErr)
 				}
 			}
+			if tt.wantDetail != "" && (err == nil || err.Error() != tt.wantDetail) {
+				t.Fatalf("detail = %v, want %q", err, tt.wantDetail)
+			}
 			if tt.wantErr && err == nil {
 				t.Fatal("connectQMAPSessionLocked() error = nil, want error")
 			}
@@ -310,7 +315,7 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 				stored := connector.modems["modem-1"].qmap
 				gotSessions := 0
 				if stored != nil {
-					gotSessions = len(stored.sessions)
+					gotSessions = len(stored.primary.sessions)
 				}
 				if gotSessions != tt.wantSessions {
 					t.Fatalf("stored QMAP sessions = %d, want %d", gotSessions, tt.wantSessions)
@@ -340,15 +345,15 @@ func TestOpenQMAPFamilySessionsPassesOrderedDualStackBatch(t *testing.T) {
 		}, nil
 	}
 
-	results, err := connector.openQMAPFamilySessions(t.Context(), &mmodem.Modem{}, Preferences{APN: "cmnet", APNUsername: "user", APNPassword: "password", APNAuth: "pap|chap"}, []wds.IPFamilyPreference{
+	results, err := connector.openMux(t.Context(), &mmodem.Modem{}, Preferences{APN: "cmnet", APNUsername: "user", APNPassword: "password", APNAuth: "pap|chap"}, []wds.IPFamilyPreference{
 		wds.IPFamilyPrefIPv4,
 		wds.IPFamilyPrefIPv6,
-	})
+	}, internetQMAPMuxID)
 	if err != nil {
-		t.Fatalf("openQMAPFamilySessions() error = %v", err)
+		t.Fatalf("openMux() error = %v", err)
 	}
 	if len(results) != 2 {
-		t.Fatalf("openQMAPFamilySessions() results = %d, want 2", len(results))
+		t.Fatalf("openMux() results = %d, want 2", len(results))
 	}
 }
 
@@ -387,24 +392,24 @@ func TestOpenQMAPFamilySessionsRejectsInvalidResults(t *testing.T) {
 				preferences = append(preferences, wds.IPFamilyPrefIPv6)
 			}
 
-			results, err := connector.openQMAPFamilySessions(t.Context(), &mmodem.Modem{}, Preferences{APN: "internet"}, preferences)
+			results, err := connector.openMux(t.Context(), &mmodem.Modem{}, Preferences{APN: "internet"}, preferences, internetQMAPMuxID)
 			if tt.wantBatch {
 				if err == nil || !strings.Contains(err.Error(), "returned 1 results, want 2") {
-					t.Fatalf("openQMAPFamilySessions() error = %v, want result count error", err)
+					t.Fatalf("openMux() error = %v, want result count error", err)
 				}
 				if results != nil {
-					t.Fatalf("openQMAPFamilySessions() results = %+v, want nil", results)
+					t.Fatalf("openMux() results = %+v, want nil", results)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("openQMAPFamilySessions() error = %v", err)
+				t.Fatalf("openMux() error = %v", err)
 			}
 			if len(results) != 1 || results[0].session != nil || results[0].err == nil {
-				t.Fatalf("openQMAPFamilySessions() results = %+v, want one family error", results)
+				t.Fatalf("openMux() results = %+v, want one family error", results)
 			}
 			if tt.wantIs != nil && !errors.Is(results[0].err, tt.wantIs) {
-				t.Fatalf("openQMAPFamilySessions() family error = %v, want %v", results[0].err, tt.wantIs)
+				t.Fatalf("openMux() family error = %v, want %v", results[0].err, tt.wantIs)
 			}
 		})
 	}
@@ -498,6 +503,10 @@ func TestQMAPProxyLifecycle(t *testing.T) {
 	}
 	if traffic.SessionID == "" || traffic.SessionID != connection.SessionID {
 		t.Fatalf("traffic session = %q, connection session = %q", traffic.SessionID, connection.SessionID)
+	}
+	current, err := connector.Current(ctx, modem)
+	if err != nil || current.RXBytes != 128 || current.TXBytes != 64 {
+		t.Fatalf("single QMAP connection = %+v, %v; want 128 RX and 64 TX bytes", current, err)
 	}
 
 	if err := connector.disconnectQMAPLocked(ctx, modem); err != nil {

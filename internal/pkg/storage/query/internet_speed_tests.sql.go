@@ -10,29 +10,36 @@ import (
 )
 
 const latestInternetSpeedTest = `-- name: LatestInternetSpeedTest :one
-SELECT download_bps, upload_bps, tested_at FROM internet_speed_tests WHERE iccid = ?
+SELECT download_bps, upload_bps, tested_at, mode FROM internet_speed_tests WHERE iccid = ?
 `
 
 type LatestInternetSpeedTestRow struct {
 	DownloadBps int64
 	UploadBps   int64
 	TestedAt    int64
+	Mode        string
 }
 
 func (q *Queries) LatestInternetSpeedTest(ctx context.Context, iccid string) (LatestInternetSpeedTestRow, error) {
 	row := q.db.QueryRowContext(ctx, latestInternetSpeedTest, iccid)
 	var i LatestInternetSpeedTestRow
-	err := row.Scan(&i.DownloadBps, &i.UploadBps, &i.TestedAt)
+	err := row.Scan(
+		&i.DownloadBps,
+		&i.UploadBps,
+		&i.TestedAt,
+		&i.Mode,
+	)
 	return i, err
 }
 
 const saveInternetSpeedTest = `-- name: SaveInternetSpeedTest :exec
-INSERT INTO internet_speed_tests (iccid, download_bps, upload_bps, tested_at)
-VALUES (?, ?, ?, ?)
+INSERT INTO internet_speed_tests (iccid, download_bps, upload_bps, tested_at, mode)
+VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (iccid) DO UPDATE SET
     download_bps = excluded.download_bps,
     upload_bps = excluded.upload_bps,
-    tested_at = excluded.tested_at
+    tested_at = excluded.tested_at,
+    mode = excluded.mode
 `
 
 type SaveInternetSpeedTestParams struct {
@@ -40,6 +47,7 @@ type SaveInternetSpeedTestParams struct {
 	DownloadBps int64
 	UploadBps   int64
 	TestedAt    int64
+	Mode        string
 }
 
 func (q *Queries) SaveInternetSpeedTest(ctx context.Context, arg SaveInternetSpeedTestParams) error {
@@ -48,6 +56,7 @@ func (q *Queries) SaveInternetSpeedTest(ctx context.Context, arg SaveInternetSpe
 		arg.DownloadBps,
 		arg.UploadBps,
 		arg.TestedAt,
+		arg.Mode,
 	)
 	return err
 }

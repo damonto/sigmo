@@ -25,8 +25,17 @@ const (
 type qmapConnection struct {
 	modem      *mmodem.Modem
 	generation uint64
-	sessions   []*modemlink.QMAPSession
-	tracked    trackedConnection
+	primary    qmapPDN
+	dual       *dualConnection
+}
+
+// A PDN owns the WDS sessions for one mux. Preference updates copy the
+// host configuration, but share the running monitor and the same sessions.
+type qmapPDN struct {
+	sessions []*modemlink.QMAPSession
+	link     qmapLinkConfig
+	tracked  trackedConnection
+	monitor  *pdnMonitor
 }
 
 type qmapSessionResult struct {
@@ -36,6 +45,10 @@ type qmapSessionResult struct {
 }
 
 type qmapOps struct {
+	parent           func(*mmodem.Modem) (string, error)
+	muxName          func(*mmodem.Modem, uint8) (string, error)
+	readParent       func(context.Context, *mmodem.Modem, string) (modemlink.QMAPParentState, error)
+	restoreParent    func(context.Context, *mmodem.Modem, modemlink.QMAPParentState) error
 	restoreFormat    func(context.Context, *mmodem.Modem) error
 	resetModem       func(context.Context, *mmodem.Modem) error
 	openSessions     func(context.Context, *mmodem.Modem, []modemlink.QMAPConfig) ([]modemlink.QMAPSessionResult, error)
@@ -45,6 +58,10 @@ type qmapOps struct {
 
 func defaultQMAPOps() qmapOps {
 	return qmapOps{
+		parent:           modemlink.QMAPParent,
+		muxName:          modemlink.QMAPMuxName,
+		readParent:       modemlink.ReadQMAPParentState,
+		restoreParent:    modemlink.RestoreUnusedQMAP,
 		restoreFormat:    modemlink.RestoreNonQMAPDataFormat,
 		resetModem:       func(ctx context.Context, modem *mmodem.Modem) error { return modem.Reset(ctx) },
 		openSessions:     modemlink.OpenQMAPSessions,
@@ -55,6 +72,18 @@ func defaultQMAPOps() qmapOps {
 
 func (o qmapOps) withDefaults() qmapOps {
 	defaults := defaultQMAPOps()
+	if o.parent == nil {
+		o.parent = defaults.parent
+	}
+	if o.muxName == nil {
+		o.muxName = defaults.muxName
+	}
+	if o.readParent == nil {
+		o.readParent = defaults.readParent
+	}
+	if o.restoreParent == nil {
+		o.restoreParent = defaults.restoreParent
+	}
 	if o.restoreFormat == nil {
 		o.restoreFormat = defaults.restoreFormat
 	}
@@ -98,44 +127,56 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 	if err != nil {
 		return nil, err
 	}
-	if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
-		return nil, err
-	}
 	preferences, err := qmapIPPreferences(setup.prefs.IPType)
 	if err != nil {
 		return nil, err
 	}
-	familyResults, err := c.openQMAPFamilySessions(ctx, modem, setup.prefs, preferences)
+	if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
+		return nil, err
+	}
+	if setup.prefs.DualDialEnabled {
+		if err := c.reserveDualMuxes(ctx, modem); err != nil {
+			return nil, err
+		}
+	}
+	familyResults, err := c.openMux(ctx, modem, setup.prefs, preferences, internetQMAPMuxID)
 	if err != nil {
 		return nil, errors.Join(
-			fmt.Errorf("open QMAP mux %d sessions: %w", internetQMAPMuxID, err),
-			c.removeQMAPMuxes(modem, internetQMAPMuxID),
+			fmt.Errorf("QMAP mux %d: %w", internetQMAPMuxID, err),
+			c.releaseInternetMux(ctx, modem, setup.prefs.DualDialEnabled),
 		)
 	}
 	setup.qmap = &qmapConnection{modem: modem, generation: modem.Generation()}
+	if setup.prefs.DualDialEnabled {
+		setup.qmap.dual = &dualConnection{apn: setup.prefs.SecondaryAPN}
+	}
+	primary := &setup.qmap.primary
 	var familyErr, closeErr error
 	for _, result := range familyResults {
 		if result.err != nil {
-			familyErr = errors.Join(familyErr, fmt.Errorf("open QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, result.preference, result.err))
+			familyErr = errors.Join(familyErr, fmt.Errorf("%s: %w", result.preference, result.err))
 			continue
 		}
-		config, err := setup.qmap.addFamily(result.preference, result.session)
-		if err != nil {
-			familyErr = errors.Join(familyErr, fmt.Errorf("validate QMAP mux %d for IP preference %d: %w", internetQMAPMuxID, result.preference, err))
+		if err := primary.addFamily(result); err != nil {
+			familyErr = errors.Join(familyErr, fmt.Errorf("%s: %w", result.preference, err))
 			// The entire batch is already open. Even if a close fails, account
 			// for every remaining session before tearing down the mux.
 			if err := result.session.Close(); err != nil {
 				closeErr = errors.Join(closeErr, fmt.Errorf("close rejected QMAP session: %w", err))
 			}
-			continue
 		}
-		setup.link = config
 	}
-	if closeErr != nil || len(setup.qmap.sessions) == 0 {
+	if familyErr != nil {
+		familyErr = fmt.Errorf("QMAP mux %d: %w", internetQMAPMuxID, familyErr)
+	}
+	if closeErr != nil || len(primary.sessions) == 0 {
 		if familyErr == nil {
 			familyErr = errors.New("QMAP Internet has no available data family")
 		}
 		return nil, errors.Join(familyErr, closeErr, c.releaseQMAP(ctx, setup.qmap))
+	}
+	if dual := setup.qmap.dual; dual != nil {
+		dual.openSecond(ctx, c, setup.qmap, setup.prefs)
 	}
 	connection, err := c.activateConnection(ctx, setup)
 	if err == nil && familyErr != nil {
@@ -145,17 +186,26 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 }
 
 // addFamily takes ownership only if the new session can share the current mux.
-func (c *qmapConnection) addFamily(preference wds.IPFamilyPreference, session *modemlink.QMAPSession) (qmapLinkConfig, error) {
-	if err := validateQMAPSessionFamily(preference, session.Info); err != nil {
-		return qmapLinkConfig{}, err
+func (p *qmapPDN) addFamily(result qmapSessionResult) error {
+	if err := validateQMAPSessionFamily(result.preference, result.session.Info); err != nil {
+		return err
 	}
-	sessions := append(c.sessions, session)
+	sessions := append(p.sessions, result.session)
 	config, err := combineQMAPSessions(sessions)
 	if err != nil {
-		return qmapLinkConfig{}, err
+		return err
 	}
-	c.sessions = sessions
-	return config, nil
+	p.sessions, p.link = sessions, config
+	return nil
+}
+
+func (p *qmapPDN) configure(ctx context.Context, c *Connector, modemID string, prefs Preferences) error {
+	tracked, err := c.qmapOperationSet().configureNetwork(ctx, c.persistence, modemID, prefs, p.link, c.routeOperationSet())
+	if err != nil {
+		return err
+	}
+	p.tracked = tracked
+	return nil
 }
 
 func (c *Connector) disconnectQMAPLocked(ctx context.Context, modem *mmodem.Modem) error {
@@ -178,31 +228,23 @@ func (c *Connector) releaseQMAP(ctx context.Context, connection *qmapConnection)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 	defer cancel()
 	modem := connection.modem
-	tracked := connection.tracked
+	tracked := connection.primary.tracked
 	tracked.diagnostics.retire()
-	var proxyErr, networkErr, muxErr error
+	var dualErr, proxyErr, muxErr error
+	if connection.dual != nil {
+		dualErr = connection.dual.release(ctx, c)
+	}
 	if modem != nil && tracked.prefs.ProxyEnabled {
 		proxyErr = c.cleanupProxy(ctx, modem.EquipmentIdentifier, tracked.interfaceName)
 	}
-	if strings.TrimSpace(tracked.interfaceName) != "" {
-		networkErr = cleanupAppliedWithRouteOps(ctx, c.persistence, tracked, c.routeOperationSet())
-		if networkErr == nil {
-			networkErr = c.syncCleanedUpDefaultRouteState(ctx, tracked)
-		}
-	}
-	closeErr := connection.close()
+	primaryErr := connection.primary.close(ctx, c)
 	if modem != nil {
-		muxErr = c.removeQMAPMuxes(modem, internetQMAPMuxID)
+		muxErr = c.releaseInternetMux(ctx, modem, connection.dual != nil)
 	}
-	return errors.Join(proxyErr, networkErr, closeErr, muxErr)
+	return errors.Join(dualErr, proxyErr, primaryErr, muxErr)
 }
 
-func (c *Connector) openQMAPFamilySessions(
-	ctx context.Context,
-	modem *mmodem.Modem,
-	prefs Preferences,
-	preferences []wds.IPFamilyPreference,
-) ([]qmapSessionResult, error) {
+func (c *Connector) openMux(ctx context.Context, modem *mmodem.Modem, prefs Preferences, preferences []wds.IPFamilyPreference, mux uint8) ([]qmapSessionResult, error) {
 	authentication, err := qmapAuthentication(prefs.APNAuth)
 	if err != nil {
 		return nil, err
@@ -211,8 +253,13 @@ func (c *Connector) openQMAPFamilySessions(
 	configs := make([]modemlink.QMAPConfig, len(preferences))
 	for i, preference := range preferences {
 		results[i].preference = preference
-		configs[i] = modemlink.QMAPConfig{APN: prefs.APN, IPPreference: preference, MuxID: internetQMAPMuxID,
+		configs[i] = modemlink.QMAPConfig{APN: prefs.APN, IPPreference: preference, MuxID: mux,
 			Username: prefs.APNUsername, Password: prefs.APNPassword, Authentication: authentication,
+		}
+	}
+	if prefs.DualDialEnabled && len(configs) > 0 {
+		configs[0].OnMuxCreated = func(name string) error {
+			return c.recordDualMux(ctx, modem, mux, name)
 		}
 	}
 	opened, err := c.qmapOperationSet().openSessions(ctx, modem, configs)
@@ -248,34 +295,55 @@ func (c *Connector) openQMAPFamilySessions(
 	return results, nil
 }
 
-func (c *qmapConnection) close() error {
+// close joins the WDS readers before releasing the network and sessions.
+// Only the primary PDN participates in default route and DNS ownership.
+func (p *qmapPDN) close(ctx context.Context, c *Connector) error {
+	p.monitor.stop()
 	var result error
-	for i := len(c.sessions) - 1; i >= 0; i-- {
-		result = errors.Join(result, c.sessions[i].Close())
+	if strings.TrimSpace(p.tracked.interfaceName) != "" {
+		result = cleanupAppliedWithRouteOps(ctx, c.persistence, p.tracked, c.routeOperationSet())
+		if result == nil && !p.link.secondary {
+			result = c.syncCleanedUpDefaultRouteState(ctx, p.tracked)
+		}
 	}
-	c.sessions = nil
+	for _, session := range slices.Backward(p.sessions) {
+		result = errors.Join(result, session.Close())
+	}
+	*p = qmapPDN{}
 	return result
 }
 
 func (c *qmapConnection) response() *Connection {
-	prefs := c.tracked.prefs
-	ipType := qmapActualIPType(c.tracked)
+	tracked := c.primary.tracked
+	prefs := tracked.prefs
+	ipType := qmapActualIPType(tracked)
 	if ipType == "" {
 		ipType = prefs.IPType
 	}
 	response := &Connection{
-		Status: StatusConnected, APN: prefs.APN, IPType: ipType,
-		SessionID:    c.tracked.sessionID(),
+		DualDialEnabled:   prefs.DualDialEnabled,
+		SecondaryAPN:      prefs.SecondaryAPN,
+		SecondaryProfile:  prefs.SecondaryProfile.clone(),
+		DualDialSupported: c.dual != nil,
+		requestedIPType:   prefs.IPType,
+		APNUsername:       prefs.APNUsername,
+		APNPassword:       prefs.APNPassword,
+		APNAuth:           prefs.APNAuth,
+		Status:            StatusConnected, APN: prefs.APN, IPType: ipType,
+		SessionID:    tracked.sessionID(),
 		DefaultRoute: prefs.DefaultRoute, ProxyEnabled: prefs.ProxyEnabled,
-		AlwaysOn: prefs.AlwaysOn, DNS: c.tracked.connectionDNS(), CustomDNS: slices.Clone(prefs.CustomDNS),
-		InterfaceName: c.tracked.interfaceName, RouteMetric: c.tracked.routeMetric,
+		AlwaysOn: prefs.AlwaysOn, DNS: tracked.connectionDNS(), CustomDNS: slices.Clone(prefs.CustomDNS),
+		InterfaceName: tracked.interfaceName, RouteMetric: tracked.routeMetric,
 	}
-	for _, prefix := range c.tracked.addresses {
+	for _, prefix := range tracked.addresses {
 		if prefix.Addr().Is4() {
 			response.IPv4Addresses = append(response.IPv4Addresses, prefix.String())
 		} else {
 			response.IPv6Addresses = append(response.IPv6Addresses, prefix.String())
 		}
+	}
+	if c.dual != nil {
+		response.dialRevision = c.dual.revision
 	}
 	return response
 }
@@ -317,6 +385,7 @@ func qmapActualIPType(tracked trackedConnection) string {
 }
 
 type qmapLinkConfig struct {
+	secondary     bool
 	interfaceName string
 	networks      []qmapNetwork
 	dns           []string
@@ -360,12 +429,12 @@ func configureQMAPNetwork(ctx context.Context, state connectionStateStore, modem
 		}
 		routes = append(routes, route)
 	}
-	if !prefs.DefaultRoute && len(routes) > 0 {
+	if !config.secondary && !prefs.DefaultRoute && len(routes) > 0 {
 		current, err := routeOps.defaultRoutes()
 		if err != nil {
 			return tracked, fmt.Errorf("list default routes: %w", err)
 		}
-		tracked.routeMetric = secondaryRouteMetricFor(routes, current)
+		tracked.routeMetric = fallbackDialMetric(prefs.DualDialEnabled, routes, current)
 		setRouteMetric(routes, tracked.routeMetric)
 	}
 
@@ -377,10 +446,18 @@ func configureQMAPNetwork(ctx context.Context, state connectionStateStore, modem
 	}()
 	for _, network := range config.networks {
 		prefix := network.prefix
+		// Secondary PDNs must not add a competing connected prefix to main.
+		if config.secondary {
+			prefix = netip.PrefixFrom(prefix.Addr(), prefix.Addr().BitLen())
+		}
 		if err := netlink.AddAddress(tracked.interfaceName, prefix); err != nil {
 			return tracked, err
 		}
 		tracked.addresses = append(tracked.addresses, prefix)
+	}
+	if config.secondary {
+		release = true
+		return tracked, nil
 	}
 	if prefs.DefaultRoute {
 		if err := restoreStaleDefaultRouteStatesWithStore(ctx, state, routeStateRestoreTarget{

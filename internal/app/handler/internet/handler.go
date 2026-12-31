@@ -49,7 +49,11 @@ func (h *Handler) Traffic(c *echo.Context) error {
 	if err != nil {
 		return internetError(c, err, errorCode)
 	}
-	response := TrafficResponse{Connected: traffic.Connected, SessionID: traffic.SessionID}
+	response := TrafficResponse{
+		DualDial:  appconnectivity.DualDialFromStatus(traffic.DualDial),
+		Connected: traffic.Connected,
+		SessionID: traffic.SessionID,
+	}
 	if sample := traffic.Sample; sample != nil {
 		response.Sample = &TrafficSample{
 			ElapsedMilliseconds: sample.ElapsedMilliseconds,
@@ -95,6 +99,9 @@ func (h *Handler) RunSpeedTest(c *echo.Context) error {
 	if err := httpapi.BindAndValidate(c, &req, "invalid_iccid"); err != nil {
 		return err
 	}
+	if !req.Mode.Valid() {
+		return httpapi.UnprocessableEntity(c, "invalid_request", errors.New("speed test mode must be single or multi"))
+	}
 	size, err := req.size()
 	if err != nil {
 		return httpapi.UnprocessableEntity(c, "invalid_request", err)
@@ -103,7 +110,7 @@ func (h *Handler) RunSpeedTest(c *echo.Context) error {
 	if err != nil {
 		return httpapi.ModemLookupError(c, err, errorCode)
 	}
-	status, err := h.connections.RunSpeedTest(ctx, modem, req.ICCID, size)
+	status, err := h.connections.RunSpeedTest(ctx, modem, req.ICCID, size, req.Mode)
 	if err != nil {
 		return internetError(c, err, errorCode)
 	}
@@ -114,7 +121,7 @@ func speedTestResponse(status internetcore.SpeedTestStatus) SpeedTestResponse {
 	response := SpeedTestResponse{ICCID: status.ICCID}
 	if result := status.Result; result != nil {
 		response.Result = &SpeedTestResult{
-			DownloadBPS: result.DownloadBPS, UploadBPS: result.UploadBPS, TestedAt: result.TestedAt.UTC(),
+			Mode: result.Mode, DownloadBPS: result.DownloadBPS, UploadBPS: result.UploadBPS, TestedAt: result.TestedAt.UTC(),
 		}
 	}
 	return response
@@ -122,28 +129,30 @@ func speedTestResponse(status internetcore.SpeedTestStatus) SpeedTestResponse {
 
 func (h *Handler) Connect(c *echo.Context) error {
 	ctx := c.Request().Context()
-	modem, err := h.registry.Find(ctx, c.Param("id"))
-	if err != nil {
-		return httpapi.ModemLookupError(c, err, "connect_internet_failed")
-	}
-
 	var req ConnectRequest
 	if err := httpapi.BindAndValidate(c, &req, "connect_internet_invalid_request"); err != nil {
 		return err
 	}
 	prefs := internetcore.Preferences{
-		APN:          req.APN,
-		IPType:       req.IPType,
-		APNUsername:  req.APNUsername,
-		APNPassword:  req.APNPassword,
-		APNAuth:      req.APNAuth,
-		CustomDNS:    req.CustomDNS,
-		DefaultRoute: req.DefaultRoute,
-		ProxyEnabled: req.ProxyEnabled,
-		AlwaysOn:     req.AlwaysOn,
+		DualDialEnabled:  req.DualDialEnabled,
+		SecondaryAPN:     req.SecondaryAPN,
+		SecondaryProfile: req.SecondaryProfile,
+		APN:              req.APN,
+		IPType:           req.IPType,
+		APNUsername:      req.APNUsername,
+		APNPassword:      req.APNPassword,
+		APNAuth:          req.APNAuth,
+		CustomDNS:        req.CustomDNS,
+		DefaultRoute:     req.DefaultRoute,
+		ProxyEnabled:     req.ProxyEnabled,
+		AlwaysOn:         req.AlwaysOn,
 	}
 	if err := internetcore.ValidatePreferences(prefs); err != nil {
 		return internetError(c, err, "connect_internet_failed")
+	}
+	modem, err := h.registry.Find(ctx, c.Param("id"))
+	if err != nil {
+		return httpapi.ModemLookupError(c, err, "connect_internet_failed")
 	}
 	response, err := h.connections.Connect(ctx, modem, prefs)
 	if err != nil {
@@ -155,14 +164,16 @@ func (h *Handler) Connect(c *echo.Context) error {
 
 func (h *Handler) UpdatePreferences(c *echo.Context) error {
 	ctx := c.Request().Context()
-	modem, err := h.registry.Find(ctx, c.Param("id"))
-	if err != nil {
-		return httpapi.ModemLookupError(c, err, "internet_preferences_update_failed")
-	}
-
 	var req UpdatePreferencesRequest
 	if err := httpapi.BindAndValidate(c, &req, "internet_preferences_invalid_request"); err != nil {
 		return err
+	}
+	if req.DualDialEnabled != nil || req.SecondaryAPN != nil || req.SecondaryProfile != nil {
+		return internetError(c, internetcore.ErrDualDialOnline, "internet_preferences_update_failed")
+	}
+	modem, err := h.registry.Find(ctx, c.Param("id"))
+	if err != nil {
+		return httpapi.ModemLookupError(c, err, "internet_preferences_update_failed")
 	}
 	response, err := h.connections.UpdatePreferences(ctx, modem, internetcore.ConnectionPreferences{
 		DefaultRoute: req.DefaultRoute,
@@ -189,6 +200,12 @@ func (h *Handler) Disconnect(c *echo.Context) error {
 }
 
 func internetError(c *echo.Context, err error, internalErrorCode string) error {
+	if errors.Is(err, internetcore.ErrDualDialOnline) {
+		return httpapi.Error(c, http.StatusConflict, "internet_operation_in_progress", err.Error())
+	}
+	if errors.Is(err, internetcore.ErrDualDialUnsupported) || errors.Is(err, internetcore.ErrSecondaryAPN) || errors.Is(err, internetcore.ErrSecondaryCredentials) {
+		return httpapi.UnprocessableEntity(c, "connect_internet_invalid_request", err)
+	}
 	if errors.Is(err, mmodem.ErrSIMChanged) {
 		return httpapi.Error(c, http.StatusConflict, "sim_target_changed", mmodem.ErrSIMChanged.Error())
 	}
@@ -238,27 +255,32 @@ func ResponseFromConnection(connection *internetcore.Connection) ConnectionRespo
 		}
 	}
 	return ConnectionResponse{
-		Status:          connection.Status,
-		SessionID:       connection.SessionID,
-		APN:             connection.APN,
-		IPType:          connection.IPType,
-		APNUsername:     connection.APNUsername,
-		APNPassword:     connection.APNPassword,
-		APNAuth:         connection.APNAuth,
-		DefaultRoute:    connection.DefaultRoute,
-		ProxyEnabled:    connection.ProxyEnabled,
-		AlwaysOn:        connection.AlwaysOn,
-		Proxy:           responseFromProxy(connection.Proxy),
-		InterfaceName:   connection.InterfaceName,
-		Bearer:          connection.Bearer,
-		IPv4Addresses:   append([]string{}, connection.IPv4Addresses...),
-		IPv6Addresses:   append([]string{}, connection.IPv6Addresses...),
-		DNS:             append([]string{}, connection.DNS...),
-		CustomDNS:       append([]string{}, connection.CustomDNS...),
-		DurationSeconds: connection.DurationSeconds,
-		TXBytes:         connection.TXBytes,
-		RXBytes:         connection.RXBytes,
-		RouteMetric:     connection.RouteMetric,
+		DualDialEnabled:   connection.DualDialEnabled,
+		SecondaryAPN:      connection.SecondaryAPN,
+		SecondaryProfile:  connection.SecondaryProfile,
+		DualDial:          appconnectivity.DualDialFromStatus(connection.DualDial),
+		DualDialSupported: connection.DualDialSupported,
+		Status:            connection.Status,
+		SessionID:         connection.SessionID,
+		APN:               connection.APN,
+		IPType:            connection.IPType,
+		APNUsername:       connection.APNUsername,
+		APNPassword:       connection.APNPassword,
+		APNAuth:           connection.APNAuth,
+		DefaultRoute:      connection.DefaultRoute,
+		ProxyEnabled:      connection.ProxyEnabled,
+		AlwaysOn:          connection.AlwaysOn,
+		Proxy:             responseFromProxy(connection.Proxy),
+		InterfaceName:     connection.InterfaceName,
+		Bearer:            connection.Bearer,
+		IPv4Addresses:     append([]string{}, connection.IPv4Addresses...),
+		IPv6Addresses:     append([]string{}, connection.IPv6Addresses...),
+		DNS:               append([]string{}, connection.DNS...),
+		CustomDNS:         append([]string{}, connection.CustomDNS...),
+		DurationSeconds:   connection.DurationSeconds,
+		TXBytes:           connection.TXBytes,
+		RXBytes:           connection.RXBytes,
+		RouteMetric:       connection.RouteMetric,
 	}
 }
 

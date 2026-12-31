@@ -715,7 +715,7 @@ final class ConnectionTests: XCTestCase {
 
         let path = "/internet-connections/speed-tests"
         await server.holdNext(path)
-        let test = Task { await state.runSpeedTest(size: .mb50) }
+        let test = Task { await state.runSpeedTest(size: .mb50, mode: .multi) }
         await server.waitForHeldRequest()
         XCTAssertTrue(state.speedTesting)
         XCTAssertFalse(state.canRunSpeedTest)
@@ -729,6 +729,8 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(request.timeoutInterval, 210)
         let body = try JSONDecoder().decode(InternetSpeedTestRequest.self, from: XCTUnwrap(request.httpBody))
         XCTAssertEqual(body.sizeMB, 50)
+        XCTAssertEqual(body.mode, .multi)
+        XCTAssertEqual(state.speedTest?.mode, .multi)
         XCTAssertEqual(body.iccid, detail.simIdentity?.iccid)
         XCTAssertFalse(state.speedTesting)
         XCTAssertNotNil(state.speedTest)
@@ -854,6 +856,102 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(state.connection?.dns, ["9.9.9.9"])
         let requests = await writes(server, suffix: suffix)
         XCTAssertEqual(requests.count, 2)
+    }
+
+    func testDualDialDefaultsAndUnknownPolicy() throws {
+        var draft = InternetPreferences.automatic
+        XCTAssertNil(draft.secondaryProfile)
+        let legacyJSON = """
+        {"apn":"web","ipType":"ipv4","apnUsername":"","apnPassword":"","apnAuth":"","customDNS":[],
+         "defaultRoute":false,"alwaysOn":false,"proxyEnabled":false,"dualDialEnabled":true}
+        """
+        var legacy = try JSONDecoder().decode(InternetPreferences.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.secondaryProfile)
+        legacy.primaryProfile.apnUsername = "edited"
+        XCTAssertEqual(legacy.secondaryDraftProfile.apnUsername, "")
+        draft.apn = "primary.apn"
+        draft.apnUsername = "original"
+        draft.apnPassword = "primary password"
+        draft.usesDualDial = true
+        XCTAssertEqual(draft.secondaryAPNText, "primary.apn")
+        XCTAssertEqual(draft.secondaryProfile, draft.primaryProfile)
+        draft.apn = "updated.apn"
+        XCTAssertEqual(draft.secondaryAPNText, "primary.apn")
+        draft.apnUsername = "new"
+        XCTAssertEqual(draft.secondaryDraftProfile.apnUsername, "original")
+        draft.secondaryDraftProfile.apnPassword = ""
+        draft.secondaryAPNText = "secondary"
+        draft.usesDualDial = false
+        draft.usesDualDial = true
+        XCTAssertEqual(draft.secondaryDraftProfile.apnPassword, "")
+        XCTAssertEqual(draft.apnPassword, "primary password")
+        XCTAssertEqual(draft.secondaryAPNText, "secondary")
+        draft.secondaryAPNText = ""
+        draft.usesDualDial = false
+        draft.usesDualDial = true
+        XCTAssertTrue(draft.missingSecondaryAPN)
+        let policy = try JSONDecoder().decode(InternetDialPolicy.self, from: Data(#""futurePolicy""#.utf8))
+        XCTAssertEqual(policy, .unknown)
+    }
+
+    func testDualDialIPInformationUsesConnectedPathsAndReportsOnlyConflicts() throws {
+        // Older responses include per-path rates. Newer responses omit them.
+        func snapshot(secondaryConnected: Bool) throws -> InternetDualDial {
+            let json = """
+            {"primary":{"apn":"internet","interfaceName":"mux0","connected":true,"ipv4Addresses":["10.0.0.2/32"],
+            "ipv6Addresses":[],"rxBytes":120,"txBytes":30,"rxBytesPerSecond":60,"txBytesPerSecond":15},
+            "secondary":{"apn":"internet","interfaceName":"mux1","connected":\(secondaryConnected),"ipv4Addresses":[],
+            "ipv6Addresses":["2001:db8::2/64"],"rxBytes":100,"txBytes":40},"ipv4":"unavailable","ipv6":"hashConflict"}
+            """
+            return try JSONDecoder().decode(InternetDualDial.self, from: Data(json.utf8))
+        }
+        let online = try snapshot(secondaryConnected: true)
+        XCTAssertEqual(online.connectedPaths.map(\.interfaceName), ["mux0", "mux1"])
+        XCTAssertEqual(online.connectedPaths.flatMap(\.ipv4Addresses), ["10.0.0.2/32"])
+        XCTAssertEqual(online.connectedPaths.flatMap(\.ipv6Addresses), ["2001:db8::2/64"])
+        let offline = try snapshot(secondaryConnected: false)
+        XCTAssertEqual(offline.connectedPaths.map(\.interfaceName), ["mux0"])
+        XCTAssertTrue(offline.connectedPaths.flatMap(\.ipv6Addresses).isEmpty)
+        for policy in [InternetDialPolicy.defaultConflict, .hashConflict, .routeConflict] {
+            XCTAssertEqual(policy.conflictMessageKey, "connection.dual." + policy.rawValue)
+        }
+        for policy in [InternetDialPolicy.active, .unavailable, .unknown] {
+            XCTAssertNil(policy.conflictMessageKey)
+        }
+    }
+
+    func testDualDialDraftAndStatus() async throws {
+        let server = DetailFixtureServer()
+        var fixture = ConnectionFixture()
+        fixture.internet.connected = false
+        await server.setConnectionFixture(fixture)
+        let detail = try await make(server)
+        let state = InternetState(detail: detail, profileID: profileID)
+        await state.load()
+        XCTAssertTrue(state.connection?.dualDialSupported == true)
+        state.draft.ipType = "ipv4"
+        state.draft.usesDualDial = true
+        XCTAssertEqual(state.draft.secondaryAPNText, "example.apn")
+        state.draft.secondaryAPNText = "  "
+        await state.setConnected(true)
+        XCTAssertFalse(state.connected)
+        XCTAssertFalse(state.draft.valid)
+        let attempted = await writes(server, suffix: "/internet-connections")
+        XCTAssertTrue(attempted.isEmpty)
+        state.draft.secondaryAPNText = "  second.apn  "
+        state.draft.secondaryDraftProfile = .init(ipType: "ipv6", apnUsername: "", apnPassword: "", apnAuth: "none")
+        await state.setConnected(true)
+        XCTAssertFalse(state.canEditAPN)
+        XCTAssertEqual(state.connection?.preferences.secondaryProfile, state.draft.secondaryProfile)
+        XCTAssertEqual(state.connection?.dualDial?.secondary.apn, "second.apn")
+        XCTAssertEqual(state.connection?.dualDial?.primary.ipv6Addresses, [])
+        XCTAssertEqual(state.connection?.dualDial?.secondary.ipv4Addresses, [])
+        XCTAssertEqual(state.connection?.dualDial?.secondary.ipv6Addresses, ["2001:db8:1::2/64"])
+        XCTAssertEqual(state.connection?.dualDial?.ipv4, .unavailable)
+        XCTAssertEqual(state.connection?.dualDial?.ipv6, .unavailable)
+        XCTAssertEqual(state.connection?.preferences.secondaryProfile?.apnPassword, "")
+        XCTAssertEqual(state.connection?.preferences.secondaryProfile?.apnAuth, "none")
+        XCTAssertEqual(state.connection?.preferences.apnPassword, "secret")
     }
 
     func testInternetTimeoutReconcilesWithoutConnectingAgain() async throws {
@@ -1260,6 +1358,8 @@ final class ConnectionTests: XCTestCase {
         let wifi = WiFiCallingState(detail: detail, profileID: profileID)
         let volte = VoLTEState(detail: detail, profileID: profileID)
         await network.load(); await internet.load(); await wifi.load(); await volte.load()
+        internet.draft.usesDualDial = true
+        internet.draft.secondaryDraftProfile.apnPassword = "secondary secret"
         let profile = try XCTUnwrap(detail.currentProfile("se-a:8986000000000000002"))
         let enabled = await detail.enable(profile)
         XCTAssertTrue(enabled)
@@ -1268,6 +1368,7 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(network.registration)
         XCTAssertNil(internet.connection)
         XCTAssertEqual(internet.draft.apnPassword, "")
+        XCTAssertNil(internet.draft.secondaryProfile)
         XCTAssertNil(wifi.settings)
         XCTAssertNil(volte.settings)
     }

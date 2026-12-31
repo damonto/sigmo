@@ -116,9 +116,17 @@ func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory
 			return errs
 		}
 	}
-	result := errors.Join(ErrNoSupportedAID, errs)
 	if allUnsupported && errs != nil {
-		result = errors.Join(result, errCacheableNoSupportedAID)
+		return &unsupportedAIDsError{cause: errors.Join(ErrNoSupportedAID, errCacheableNoSupportedAID, errs)}
 	}
-	return result
+	return errors.Join(ErrNoSupportedAID, errs)
 }
+
+// Each rejected AID is logged at the probe. Keep its cause available to
+// errors.Is and errors.As while reporting the outcome once.
+type unsupportedAIDsError struct {
+	cause error
+}
+
+func (e *unsupportedAIDsError) Error() string { return ErrNoSupportedAID.Error() }
+func (e *unsupportedAIDsError) Unwrap() error { return e.cause }

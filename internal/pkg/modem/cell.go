@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 )
@@ -30,12 +31,19 @@ func (m *Modem) ServingLTECell(ctx context.Context) (LTECell, error) {
 	if err != nil {
 		return LTECell{}, fmt.Errorf("read modem cell info: %w", err)
 	}
+	return servingLTECell(cells)
+}
+
+func servingLTECell(cells []wwanmodem.CellInfo) (LTECell, error) {
 	for _, cell := range cells {
 		if !cell.Serving || cell.Technology&wwanmodem.TechnologyLTE == 0 {
 			continue
 		}
 		if cell.ARFCN == 0 {
 			return LTECell{}, errServingLTECellEARFCN
+		}
+		if cell.TrackingAreaCode > math.MaxUint16 {
+			return LTECell{}, errors.New("serving LTE tracking area code exceeds 16 bits")
 		}
 		if cell.CellID > maxEUTRANCellIdentifier {
 			return LTECell{}, errors.New("serving LTE cell ID exceeds 28 bits")

@@ -1,0 +1,100 @@
+# Deploy Sigmo on Linux
+
+Follow the [quick start](README.md#quick-start) to install the binary or run
+Docker Compose. Sigmo needs read and write access to the modem's QMI or MBIM
+device. Managing cellular connections also requires permission to configure
+network interfaces and routes.
+
+## Authentication
+
+A fresh installation has no sign-in requirement. Restrict access to port
+`9527` during setup. The [Compose file](compose.yaml) and [systemd unit](init/systemd/sigmo.service)
+both start Sigmo on all interfaces by default. For local access only, use
+`--listen-address=127.0.0.1:9527`. Run `sigmo --help` to see all startup options.
+
+Choose a method in **Settings → Authentication**. Use **Test** before saving.
+For remote access, use HTTPS. If you run a reverse proxy, preserve the public
+`Host` and pass the original scheme in `X-Forwarded-Proto`.
+
+### One-time codes
+
+Add and enable a delivery channel under **Settings → Notification**. Select
+**OTP** in **Authentication** and choose where to send login codes. You can
+use different channels for SMS forwarding and login codes.
+
+### OIDC
+
+1. Register a confidential client with the callback URL
+   `https://<Sigmo host>/api/v1/auth/oidc/callback`.
+2. Select **OIDC** and enter the HTTPS issuer, client ID, client secret, and
+   allowed subject identifiers (`sub`).
+
+### Cloudflare Access
+
+1. Protect Sigmo with a Cloudflare Access self-hosted application and block
+   direct access to the origin.
+2. Enable Managed OAuth and Dynamic Client Registration with
+   `https://sigmo.952007.xyz/auth/callback` as the callback for iOS.
+3. Select **Cloudflare Access** in Sigmo and enter the team URL, application
+   audience (`AUD`), and allowed subject identifiers (`sub`).
+
+## systemd
+
+The [service](init/systemd/sigmo.service) runs as root and uses the same
+binary and database paths as the [Linux binary example](README.md#linux-binary).
+Stop the foreground process first. From the repository root, run the following
+commands to start Sigmo and enable it at boot.
+
+```sh
+sudo install -m 0644 init/systemd/sigmo.service /etc/systemd/system/sigmo.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sigmo
+```
+
+## Updates
+
+Sigmo stores settings, messages, and call history in `sigmo.db`. Keep
+`device.identity` beside the database to retain device authorization.
+
+| Installation                    | Data directory                                   |
+| ------------------------------- | ------------------------------------------------ |
+| Linux binary example or systemd | `/var/lib/sigmo`                                 |
+| Docker Compose                  | `./data` beside `compose.yaml`                   |
+| Binary without `--db-path`      | `$XDG_DATA_HOME/sigmo` or `~/.local/share/sigmo` |
+
+Standalone releases check for signed updates on GitHub. If you still use the
+former Pro download service, stop Sigmo, replace the executable with the
+[latest release](https://github.com/damonto/sigmo/releases/latest), and restart
+with the same database path. [Development builds](https://github.com/damonto/sigmo/releases/tag/dev)
+are also available.
+
+For Docker Compose, run these commands in the directory containing `compose.yaml`.
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+## Sharing a modem
+
+Sigmo reuses the system QMI or MBIM proxy when available. Otherwise, it
+provides a shared proxy for root and clients running as the Sigmo user.
+Use `qmicli -p` or `mbimcli -p` with the modem's device path. Reconnect clients
+of the built-in proxy after restarting Sigmo.
+
+With host networking, the container and host can share the same proxy.
+Keep the device mounts in [compose.yaml](compose.yaml) so Sigmo can discover
+and access the modem.
+
+## Build from source
+
+Install the Go version in [go.mod](go.mod), plus Node.js and Bun as described
+in the [Web guide](apps/web/README.md). From the repository root, build the
+web interface before starting the server.
+
+```sh
+(cd apps/web && bun install --frozen-lockfile && bun run build --mode prod)
+go run . --listen-address=127.0.0.1:9527 --db-path=./sigmo.db --debug
+```
+
+For a local container image, run `docker build -t sigmo:local .`.

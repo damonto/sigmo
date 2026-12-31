@@ -157,6 +157,7 @@ actor DemoBackend {
             guard parts[1] == "device-1" else { return error("modem_not_found", status: 404) }
             if parts[2] == "messages" { return try await sendMessage(request) }
             if parts[2] == "calls" { return try await callRequest(request, parts: Array(parts.dropFirst(2))) }
+            if parts[2] == "ussd", parts.count == 4, parts[3] == "incoming", method == "GET" { return try reply([IncomingUSSDNotice]()) }
             if parts[2] == "ussd" { return try reply(["reply": String(localized: "demo.ussdReply")]) }
         }
         if path == "push-subscriptions" {

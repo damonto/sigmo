@@ -2,7 +2,6 @@ package notification
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +21,7 @@ type Handler struct {
 
 var (
 	errSequenceRequired = errors.New("sequence number is required")
-	errInvalidSequence  = errors.New("invalid sequence number")
+	errInvalidSequence  = errors.New("sequence number must be an unsigned 64-bit decimal integer")
 )
 
 func New(registry *mmodem.Registry, clients *lpa.Pool) *Handler {
@@ -90,7 +89,7 @@ func sequenceFromParam(c *echo.Context) (sgp22.SequenceNumber, error) {
 	}
 	value, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("%w %q: %w", errInvalidSequence, raw, err)
+		return 0, errInvalidSequence
 	}
 	return sgp22.SequenceNumber(value), nil
 }

@@ -2,12 +2,13 @@ import XCTest
 
 @MainActor
 final class CallsFlowTests: XCTestCase {
-    private func launch(chinese: Bool = false, large: Bool = false, recordings: Bool = false) -> XCUIApplication {
+    private func launch(chinese: Bool = false, large: Bool = false, recordings: Bool = false, incomingUSSD: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["SIGMO_UI_SCENARIO"] = "calls"
         app.launchEnvironment["SIGMO_UI_RESET"] = "1"
+        if incomingUSSD { app.launchEnvironment["SIGMO_UI_INCOMING_USSD"] = "1" }
         if recordings { app.launchEnvironment["SIGMO_UI_RECORDINGS"] = "1" }
         app.launchEnvironment["SIGMO_UI_APPEARANCE"] = chinese ? "dark" : "light"
         app.launchArguments = ["-AppleLanguages", chinese ? "(zh-Hans)" : "(en)", "-AppleLocale", chinese ? "zh_CN" : "en_US", "-UIPreferredContentSizeCategoryName", large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
@@ -513,6 +514,19 @@ final class CallsFlowTests: XCTestCase {
         XCTAssertGreaterThan(app.buttons["calls-hide-keypad"].frame.midX, app.buttons["calls-end"].frame.midX,
                              "Hide Keypad must stay to the right of End Call", file: file, line: line)
         XCTAssertFalse(app.scrollViews.firstMatch.exists, file: file, line: line)
+    }
+
+    func testKeypadRepliesToIncomingUSSDOnSelectedSIM() {
+        let app = launch(incomingUSSD: true)
+        app.buttons["calls-keypad"].tap()
+        XCTAssertTrue(app.staticTexts["Choose a plan"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Other SIM prompt"].exists)
+        let field = app.textFields["incomingUSSDReply-menu"]
+        field.tap()
+        field.typeText("2")
+        app.buttons["Send Reply"].tap()
+        XCTAssertTrue(app.staticTexts["Selected plan 2"].waitForExistence(timeout: 12))
+        XCTAssertFalse(field.exists)
     }
 
     func testKeypadUSSDDoesNotCreateCall() {

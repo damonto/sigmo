@@ -49,7 +49,7 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 		runtime.setBearer(nil)
 	}
 	if current := runtime.qmap; current != nil && current.generation == generation {
-		current.tracked.diagnostics.retire()
+		current.primary.tracked.diagnostics.retire()
 		qmap = current
 		runtime.qmap = nil
 	}
@@ -60,7 +60,7 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 			case tracked != nil:
 				state.scheduleReconnect(tracked.profileID, tracked.prefs)
 			case qmap != nil:
-				state.scheduleReconnect(qmap.tracked.profileID, qmap.tracked.prefs)
+				state.scheduleReconnect(qmap.primary.tracked.profileID, qmap.primary.tracked.prefs)
 			}
 		}
 		state.reloadPending = true
@@ -86,7 +86,7 @@ func (c *Connector) invalidateModemGeneration(ctx context.Context, modemID strin
 		result = errors.Join(result, c.cleanupTracked(ctx, modemID, *tracked))
 	}
 	if qmap != nil {
-		appendInterface(qmap.tracked.interfaceName)
+		appendInterface(qmap.primary.tracked.interfaceName)
 		result = errors.Join(result, c.releaseQMAP(ctx, qmap))
 	}
 	if tracked != nil || qmap != nil {

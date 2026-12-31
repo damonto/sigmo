@@ -1,7 +1,10 @@
 package ims
 
 import (
+	"context"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/damonto/ims-go/lte"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
@@ -43,4 +46,39 @@ func lteDuplexForEARFCN(earfcn uint32) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported LTE EARFCN %d", earfcn)
 	}
+}
+
+// watchLTEAccessNetwork keeps modem I/O outside the SIP request path.
+// Failed samples clear the previous cell. The session owner stops and joins it.
+func watchLTEAccessNetwork(ctx context.Context, read func(context.Context) (mmodem.LTECell, error)) (func() string, func()) {
+	const interval = 15 * time.Second
+	ctx, cancel := context.WithCancel(ctx)
+	var current atomic.Pointer[string]
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			sampleCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			cell, err := read(sampleCtx)
+			stop()
+			value := ""
+			if err == nil {
+				value, _ = lteAccessNetworkInfo(cell)
+			}
+			current.Store(&value)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() string {
+		if p := current.Load(); p != nil {
+			return *p
+		}
+		return ""
+	}, func() { cancel(); <-done }
 }

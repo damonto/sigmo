@@ -83,13 +83,14 @@ type sessionState struct {
 	progressClient *imsgo.Client
 	client         *imsgo.Client
 	ussd           *imsgo.USSDSession
+	networkUSSD    *imsgo.USSDSession
+	notices        []USSDNotice
 	calls          map[string]*voiceCallState
 	pendingDial    *pendingVoiceDial
 	deviceKey      string
 	generation     uint64
 	profileID      string
 	numberTarget   mmodem.SIMIdentity
-	connected      bool
 	connectedAt    time.Time
 	websheet       *websheet.Session
 }
@@ -456,21 +457,29 @@ func statusFromSession(enabled bool, session *sessionState, profileID string, no
 		}
 		return status
 	}
-	status.LastError = session.lastError
+	return session.status(enabled, session.registered(), now)
+}
+
+func (session *sessionState) status(enabled, registered bool, now time.Time) sessionStatus {
+	status := sessionStatus{LastError: session.lastError}
 	if enabled {
 		status.Progress = session.progress.clone()
 	}
+	// State events can lag the current binding in either direction.
+	if registered {
+		status.Connected = true
+		status.State = StateConnected
+		if !session.connectedAt.IsZero() {
+			status.DurationSeconds = max(0, int64(now.Sub(session.connectedAt).Seconds()))
+		}
+		return status
+	}
 	switch session.phase {
 	case sessionPhaseConnected:
-		status.Connected = session.client != nil
-		if status.Connected {
-			status.State = StateConnected
-			if !session.connectedAt.IsZero() {
-				status.DurationSeconds = max(0, int64(now.Sub(session.connectedAt).Seconds()))
-			}
-			return status
+		status.State = StateConnecting
+		if session.client == nil {
+			status.State = StateDisconnected
 		}
-		status.State = StateDisconnected
 	case sessionPhaseWebsheetRequired:
 		status.State = StateWebsheetRequired
 		if session.websheet != nil {

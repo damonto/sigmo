@@ -20,6 +20,36 @@ type qmapMuxInterface struct {
 	index int
 }
 
+// SupportsQMAP checks the USB data port and the driver's mux control without
+// changing the data format or opening a QMI client.
+func SupportsQMAP(modem *mmodem.Modem) bool {
+	parent, err := qmapParentInterface(modem)
+	if err != nil {
+		return false
+	}
+	if _, err := qmapInterfaceNumber(parent); err != nil {
+		return false
+	}
+	_, err = qmapMuxIDs(parent)
+	return err == nil
+}
+
+// QMAPParent returns the underlying USB network interface for a QMI modem.
+func QMAPParent(m *mmodem.Modem) (string, error) { return qmapParentInterface(m) }
+
+// QMAPMuxName returns an existing mux name, or an empty name if unallocated.
+func QMAPMuxName(modem *mmodem.Modem, id uint8) (string, error) {
+	parent, err := qmapParentInterface(modem)
+	if err != nil {
+		return "", err
+	}
+	name, err := qmapMuxInterfaceName(parent, id)
+	if errors.Is(err, errQMAPMuxNotFound) {
+		return "", nil
+	}
+	return name, err
+}
+
 func qmapParentInterface(modem *mmodem.Modem) (string, error) {
 	port, err := modem.PrimaryControlPort()
 	if err != nil {

@@ -53,6 +53,17 @@ func (c *Connector) SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, ena
 		return lockErr
 	}
 	defer unlock()
+	// IMS demand can change independently of an active dual Internet session.
+	if current := c.qmapConnection(modem); current != nil && current.dual != nil {
+		if !enabled && c.qmapEnabledFor(modemID) {
+			// IMS stopped. Release only its mux and leave the data format in place.
+			if err := c.removeQMAPMuxes(modem, modemlink.IMSQMAPMuxID); err != nil {
+				return err
+			}
+		}
+		c.setQMAPMode(modemID, enabled, nil)
+		return nil
+	}
 	if !enabled {
 		if pending, ok := c.qmapPendingNormalFor(modemID); ok {
 			return c.resumeBearerAfterReset(ctx, modem, pending)
@@ -117,7 +128,7 @@ func (c *Connector) disableQMAPLocked(ctx context.Context, modem *mmodem.Modem) 
 	var pending *profilePreferences
 	if connection := c.qmapConnectionFor(modemID, access.generation(), target.ICCID); connection != nil {
 		// Keep the original SIM with its settings across a firmware reset.
-		pending = &profilePreferences{profileID: connection.tracked.profileID, prefs: connection.tracked.prefs}
+		pending = &profilePreferences{profileID: connection.primary.tracked.profileID, prefs: connection.primary.tracked.prefs}
 		if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
 			return fmt.Errorf("disconnect QMAP Internet before restoring bearer: %w", err)
 		}

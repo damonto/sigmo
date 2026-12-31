@@ -1,6 +1,26 @@
 import { z } from 'zod'
 
-export type InternetConnectionStatus = 'connected' | 'disconnected'
+const policySchema = z
+  .enum(['active', 'unavailable', 'defaultConflict', 'routeConflict', 'hashConflict', 'unknown'])
+  .catch('unknown')
+
+const pathSchema = z.object({
+  apn: z.string(),
+  interfaceName: z.string(),
+  connected: z.boolean(),
+  ipv4Addresses: z.array(z.string()),
+  ipv6Addresses: z.array(z.string()),
+  rxBytes: z.int().nonnegative(),
+  txBytes: z.int().nonnegative(),
+})
+const dualDialSchema = z.object({
+  primary: pathSchema,
+  secondary: pathSchema,
+  ipv4: policySchema,
+  ipv6: policySchema,
+})
+/** Independent IP family policy status and session traffic for both PDNs. */
+export type DualDialStatus = z.infer<typeof dualDialSchema>
 
 const trafficSampleSchema = z.object({
   elapsedMilliseconds: z.int().nonnegative(),
@@ -9,7 +29,12 @@ const trafficSampleSchema = z.object({
 })
 
 const trafficResponseSchema = z
-  .object({ connected: z.boolean(), sessionId: z.string(), sample: trafficSampleSchema.nullable() })
+  .object({
+    dualDial: dualDialSchema.optional(),
+    connected: z.boolean(),
+    sessionId: z.string(),
+    sample: trafficSampleSchema.nullable(),
+  })
   .refine(
     ({ connected, sessionId, sample }) =>
       connected ? sessionId !== '' : sessionId === '' && sample === null,
@@ -24,29 +49,61 @@ export type InternetTrafficResponse = z.infer<typeof trafficResponseSchema>
 export const parseInternetTrafficResponse = (value: unknown): InternetTrafficResponse =>
   trafficResponseSchema.parse(value)
 
-export type InternetConnectionResponse = {
-  status: InternetConnectionStatus
-  sessionId: string
-  apn: string
-  ipType: string
-  apnUsername: string
-  apnPassword: string
-  apnAuth: string
-  defaultRoute: boolean
-  proxyEnabled: boolean
-  alwaysOn: boolean
-  proxy: InternetProxy
-  interfaceName?: string
-  bearer: number
-  ipv4Addresses: string[]
-  ipv6Addresses: string[]
-  dns: string[]
-  customDNS: string[]
-  durationSeconds: number
-  txBytes: number
-  rxBytes: number
-  routeMetric: number
-}
+const proxySchema = z.object({
+  enabled: z.boolean(),
+  username: z.string().optional(),
+  password: z.string().optional(),
+  httpAddress: z.string().optional(),
+  socks5Address: z.string().optional(),
+})
+
+const apnProfileSchema = z.object({
+  ipType: z.string(),
+  apnUsername: z.string(),
+  apnPassword: z.string(),
+  apnAuth: z.string(),
+})
+
+/** Per-PDN parameters. Empty credential fields are preserved as explicit choices. */
+export type InternetAPNProfile = z.infer<typeof apnProfileSchema>
+
+const connectionSchema = z.object({
+  status: z.enum(['connected', 'disconnected']),
+  sessionId: z.string(),
+  dualDialSupported: z.boolean().optional(),
+  dualDial: dualDialSchema.optional(),
+  dualDialEnabled: z.boolean().optional(),
+  secondaryAPN: z.string().optional(),
+  secondaryProfile: apnProfileSchema.optional(),
+  apn: z.string(),
+  ipType: z.string(),
+  apnUsername: z.string(),
+  apnPassword: z.string(),
+  apnAuth: z.string(),
+  defaultRoute: z.boolean(),
+  proxyEnabled: z.boolean(),
+  alwaysOn: z.boolean(),
+  proxy: proxySchema,
+  interfaceName: z.string().optional(),
+  bearer: z.number().nonnegative(),
+  ipv4Addresses: z.array(z.string()),
+  ipv6Addresses: z.array(z.string()),
+  dns: z.array(z.string()),
+  customDNS: z.array(z.string()),
+  durationSeconds: z.int().nonnegative(),
+  txBytes: z.int().nonnegative(),
+  rxBytes: z.int().nonnegative(),
+  routeMetric: z.int(),
+})
+
+/** Current device state and saved preferences, including optional dual dial support. */
+export type InternetConnectionResponse = z.infer<typeof connectionSchema>
+export type InternetConnectionStatus = InternetConnectionResponse['status']
+export type InternetProxy = z.infer<typeof proxySchema>
+
+/** Decode both connection reads and writes before updating the form. */
+export const parseInternetConnection = (value: unknown): InternetConnectionResponse =>
+  connectionSchema.parse(value)
 
 const publicIPResponseSchema = z.object({
   ip: z
@@ -66,7 +123,12 @@ export type InternetPublicResponse = z.infer<typeof publicIPResponseSchema>
 export const parseInternetPublicResponse = (value: unknown): InternetPublicResponse =>
   publicIPResponseSchema.parse(value)
 
+/** TCP connection choices for each direction of a speed test. */
+export const INTERNET_SPEED_TEST_MODES = ['single', 'multi'] as const
+const modeSchema = z.enum(INTERNET_SPEED_TEST_MODES)
+export type InternetSpeedTestMode = z.infer<typeof modeSchema>
 const speedTestResultSchema = z.object({
+  mode: modeSchema.optional(),
   downloadBps: z.int().positive(),
   uploadBps: z.int().positive(),
   testedAt: z.iso.datetime(),
@@ -89,15 +151,10 @@ export type InternetSpeedTestResponse = z.infer<typeof speedTestResponseSchema>
 export const parseInternetSpeedTestResponse = (value: unknown): InternetSpeedTestResponse =>
   speedTestResponseSchema.parse(value)
 
-export type InternetProxy = {
-  enabled: boolean
-  username?: string
-  password?: string
-  httpAddress?: string
-  socks5Address?: string
-}
-
 export type ConnectInternetPayload = {
+  dualDialEnabled?: boolean
+  secondaryAPN?: string
+  secondaryProfile?: InternetAPNProfile
   apn: string
   ipType: string
   apnUsername: string

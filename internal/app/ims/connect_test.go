@@ -832,6 +832,18 @@ func TestConnectOnceRestoresLegacyInternetAfterFailedPreparation(t *testing.T) {
 	}
 }
 
+func TestRestoreInternetReportsCancellationOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	internet := &fakeInternetRestorer{
+		cancel: cancel, connectErr: fmt.Errorf("connect bearer: %w", context.Canceled),
+	}
+	err := restoreInternet(ctx, nil, mmodem.SIMIdentity{}, internet, pinternet.Preferences{})
+	if !errors.Is(err, context.Canceled) || err.Error() != "restore Internet: connect bearer: context canceled" {
+		t.Fatalf("restoreInternet() error = %v", err)
+	}
+}
+
 func TestResetManagedVoLTERestoresInternet(t *testing.T) {
 	errCurrent := errors.New("current rejected")
 	errConnect := errors.New("connect rejected")
@@ -948,13 +960,14 @@ func TestConnectedClientRequiresSameProfile(t *testing.T) {
 		wantErr   error
 	}{
 		{
-			name:      "same profile",
-			session:   &sessionState{client: &imsgo.Client{}, profileID: "profile-a", connected: true},
+			name:      "same profile with expired binding",
+			wantErr:   ErrNotConnected,
+			session:   &sessionState{client: &imsgo.Client{}, profileID: "profile-a", phase: sessionPhaseConnected},
 			profileID: "profile-a",
 		},
 		{
 			name:      "different profile",
-			session:   &sessionState{client: &imsgo.Client{}, profileID: "profile-a", connected: true},
+			session:   &sessionState{client: &imsgo.Client{}, profileID: "profile-a", phase: sessionPhaseConnected},
 			profileID: "profile-b",
 			wantErr:   ErrNotConnected,
 		},
@@ -982,7 +995,6 @@ func TestConnectingSessionLifecycle(t *testing.T) {
 		sessions: map[string]*sessionState{
 			"modem-1": {
 				client:      &imsgo.Client{},
-				connected:   true,
 				connectedAt: now,
 				phase:       sessionPhaseDisconnected,
 				profileID:   "profile-1",
@@ -995,9 +1007,6 @@ func TestConnectingSessionLifecycle(t *testing.T) {
 	session := c.sessions["modem-1"]
 	if session.client != nil {
 		t.Fatal("client is set, want nil")
-	}
-	if session.connected {
-		t.Fatal("connected = true, want false")
 	}
 	if !session.connectedAt.IsZero() {
 		t.Fatalf("connectedAt = %v, want zero", session.connectedAt)
@@ -1027,7 +1036,6 @@ func TestClientReconnectingSessionLifecycle(t *testing.T) {
 	session := &sessionState{
 		id:          1,
 		client:      client,
-		connected:   true,
 		connectedAt: connectedAt,
 		phase:       sessionPhaseConnected,
 		profileID:   "profile-1",
@@ -1039,9 +1047,6 @@ func TestClientReconnectingSessionLifecycle(t *testing.T) {
 	if session.client != client {
 		t.Fatal("client changed while reconnecting")
 	}
-	if session.connected {
-		t.Fatal("connected = true while reconnecting")
-	}
 	if !session.connectedAt.IsZero() {
 		t.Fatalf("connectedAt = %v, want zero", session.connectedAt)
 	}
@@ -1052,11 +1057,12 @@ func TestClientReconnectingSessionLifecycle(t *testing.T) {
 		t.Fatalf("connectedClient() error = %v, want %v", err, ErrNotConnected)
 	}
 
-	c.markConnected("modem-1", 1, client)
-
-	if !session.connected {
-		t.Fatal("connected = false after registration recovered")
+	c.syncRegistration("modem-1", 1, client)
+	if session.phase != sessionPhaseConnecting {
+		t.Fatal("late registered event revived an expired binding")
 	}
+	c.applyRegistrationLocked(session, imsgo.RegistrationInfo{Registered: true})
+
 	if session.connectedAt.IsZero() {
 		t.Fatal("connectedAt is zero after registration recovered")
 	}
@@ -1067,50 +1073,44 @@ func TestClientReconnectingSessionLifecycle(t *testing.T) {
 
 func TestSessionStateIgnoresStaleSessionID(t *testing.T) {
 	tests := []struct {
-		name          string
-		apply         func(*coordinator, *imsgo.Client, *imsgo.Client)
-		wantConnected bool
-		wantPhase     sessionPhase
+		name      string
+		apply     func(*coordinator, *imsgo.Client, *imsgo.Client)
+		wantPhase sessionPhase
 	}{
 		{
 			name: "mark connected",
 			apply: func(c *coordinator, oldClient *imsgo.Client, currentClient *imsgo.Client) {
-				c.markConnected("modem-1", 1, oldClient)
+				c.syncRegistration("modem-1", 1, oldClient)
 			},
-			wantConnected: true,
-			wantPhase:     sessionPhaseConnected,
+			wantPhase: sessionPhaseConnected,
 		},
 		{
 			name: "mark client reconnecting",
 			apply: func(c *coordinator, oldClient *imsgo.Client, currentClient *imsgo.Client) {
 				c.markClientReconnecting("modem-1", 1, oldClient)
 			},
-			wantConnected: true,
-			wantPhase:     sessionPhaseConnected,
+			wantPhase: sessionPhaseConnected,
 		},
 		{
 			name: "mark connecting",
 			apply: func(c *coordinator, oldClient *imsgo.Client, currentClient *imsgo.Client) {
 				c.markConnecting("modem-1", 1)
 			},
-			wantConnected: true,
-			wantPhase:     sessionPhaseConnected,
+			wantPhase: sessionPhaseConnected,
 		},
 		{
 			name: "mark disconnected",
 			apply: func(c *coordinator, oldClient *imsgo.Client, currentClient *imsgo.Client) {
 				c.markDisconnected("modem-1", 1, currentClient)
 			},
-			wantConnected: true,
-			wantPhase:     sessionPhaseConnected,
+			wantPhase: sessionPhaseConnected,
 		},
 		{
 			name: "stop async",
 			apply: func(c *coordinator, oldClient *imsgo.Client, currentClient *imsgo.Client) {
 				c.stopAsyncSession(t.Context(), "modem-1", 1)
 			},
-			wantConnected: true,
-			wantPhase:     sessionPhaseConnected,
+			wantPhase: sessionPhaseConnected,
 		},
 	}
 	for _, tt := range tests {
@@ -1120,10 +1120,9 @@ func TestSessionStateIgnoresStaleSessionID(t *testing.T) {
 			c := &coordinator{
 				sessions: map[string]*sessionState{
 					"modem-1": {
-						id:        2,
-						client:    currentClient,
-						connected: true,
-						phase:     sessionPhaseConnected,
+						id:     2,
+						client: currentClient,
+						phase:  sessionPhaseConnected,
 					},
 				},
 				voiceSubscribers: make(map[uint64]VoiceEventFunc),
@@ -1134,9 +1133,6 @@ func TestSessionStateIgnoresStaleSessionID(t *testing.T) {
 			session := c.sessions["modem-1"]
 			if session.client != currentClient {
 				t.Fatal("stale session changed current client")
-			}
-			if session.connected != tt.wantConnected {
-				t.Fatalf("connected = %v, want %v", session.connected, tt.wantConnected)
 			}
 			if session.phase != tt.wantPhase {
 				t.Fatalf("phase = %q, want %q", session.phase, tt.wantPhase)
@@ -1258,8 +1254,8 @@ func TestMarkDisconnectedFailsOpenCalls(t *testing.T) {
 	c := &coordinator{
 		sessions: map[string]*sessionState{
 			"modem-1": {
-				client:    client,
-				connected: true,
+				client: client,
+				phase:  sessionPhaseConnected,
 				calls: map[string]*voiceCallState{
 					"ringing": {
 						info: VoiceCall{ID: "ringing", State: string(imsvoice.CallStateRinging)},
@@ -1287,8 +1283,8 @@ func TestMarkDisconnectedFailsOpenCalls(t *testing.T) {
 	c.markDisconnected("modem-1", 0, client)
 
 	session := c.sessions["modem-1"]
-	if session.connected || session.client != nil {
-		t.Fatalf("session connected = %v client nil = %v, want disconnected", session.connected, session.client == nil)
+	if session.client != nil {
+		t.Fatal("disconnected session retained its client")
 	}
 	if session.phase != sessionPhaseDisconnected {
 		t.Fatalf("session phase = %q, want %q", session.phase, sessionPhaseDisconnected)
@@ -1323,8 +1319,8 @@ func TestMarkDisconnectedIgnoresStaleClient(t *testing.T) {
 	c := &coordinator{
 		sessions: map[string]*sessionState{
 			"modem-1": {
-				client:    &imsgo.Client{},
-				connected: true,
+				client: &imsgo.Client{},
+				phase:  sessionPhaseConnected,
 				calls: map[string]*voiceCallState{
 					"active": {
 						info: VoiceCall{ID: "active", State: string(imsvoice.CallStateActive)},
@@ -1337,7 +1333,7 @@ func TestMarkDisconnectedIgnoresStaleClient(t *testing.T) {
 	c.markDisconnected("modem-1", 0, &imsgo.Client{})
 
 	session := c.sessions["modem-1"]
-	if !session.connected {
+	if session.phase != sessionPhaseConnected {
 		t.Fatal("stale client disconnected the active session")
 	}
 	if got := session.calls["active"].info.State; got != string(imsvoice.CallStateActive) {
@@ -1350,9 +1346,8 @@ func TestMapClientConnectionErrorMarksSessionDisconnected(t *testing.T) {
 	c := &coordinator{
 		sessions: map[string]*sessionState{
 			"modem-1": {
-				client:    client,
-				connected: true,
-				phase:     sessionPhaseConnected,
+				client: client,
+				phase:  sessionPhaseConnected,
 			},
 		},
 		voiceSubscribers: make(map[uint64]VoiceEventFunc),
@@ -1364,8 +1359,8 @@ func TestMapClientConnectionErrorMarksSessionDisconnected(t *testing.T) {
 		t.Fatalf("handleClientDisconnected() error = %v, want %v", err, ErrNotConnected)
 	}
 	session := c.sessions["modem-1"]
-	if session.connected || session.client != nil {
-		t.Fatalf("session connected = %v client nil = %v, want disconnected", session.connected, session.client == nil)
+	if session.client != nil {
+		t.Fatal("disconnected session retained its client")
 	}
 	if session.phase != sessionPhaseDisconnected {
 		t.Fatalf("phase = %q, want %q", session.phase, sessionPhaseDisconnected)
@@ -1380,7 +1375,7 @@ func TestStopFailsOpenCallsBeforeRemovingSession(t *testing.T) {
 				cancel: func() {
 					cancelled = true
 				},
-				connected: true,
+				phase: sessionPhaseConnected,
 				calls: map[string]*voiceCallState{
 					"active": {
 						info: VoiceCall{ID: "active", State: string(imsvoice.CallStateActive)},
@@ -1584,7 +1579,7 @@ func startTestClientSession(t *testing.T, c *coordinator, session *sessionState)
 	c.mu.Unlock()
 	go func() {
 		defer close(done)
-		session.closeErr = c.runClient(ctx, session, client)
+		_, session.closeErr = c.runClient(ctx, session, &connectedIMS{client: client, ussd: client.USSD().Events()})
 	}()
 }
 
@@ -1875,7 +1870,7 @@ func TestDisconnectRemovesSessionAndFailsOpenCalls(t *testing.T) {
 				cancel: func() {
 					cancelled = true
 				},
-				connected: true,
+				phase: sessionPhaseConnected,
 				calls: map[string]*voiceCallState{
 					"active": {
 						info: VoiceCall{ID: "active", State: string(imsvoice.CallStateActive)},
@@ -1959,7 +1954,7 @@ func TestStopByDeviceStopsMatchingGeneration(t *testing.T) {
 					generation: 1,
 					profileID:  modemID + "-profile",
 					client:     nil,
-					connected:  true,
+					phase:      sessionPhaseConnected,
 				}
 			}
 			c := &coordinator{sessions: map[string]*sessionState{

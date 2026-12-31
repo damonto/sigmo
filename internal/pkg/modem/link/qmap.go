@@ -28,7 +28,7 @@ const IMSQMAPMuxID = 2
 // PrepareQMAP enables QMAP and creates the requested mux interface without
 // opening a packet-data session.
 func PrepareQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (PreparedQMAP, error) {
-	client, prepared, err := openPreparedQMAP(ctx, modem, muxID)
+	client, prepared, err := openPreparedQMAP(ctx, modem, muxID, nil)
 	if err != nil {
 		return PreparedQMAP{}, err
 	}
@@ -38,7 +38,7 @@ func PrepareQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (Prepare
 	return prepared, nil
 }
 
-func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (*qcom.Client, PreparedQMAP, error) {
+func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8, onCreated func(string) error) (*qcom.Client, PreparedQMAP, error) {
 	if modem == nil {
 		return nil, PreparedQMAP{}, errModemRequired
 	}
@@ -66,6 +66,14 @@ func openPreparedQMAP(ctx context.Context, modem *mmodem.Modem, muxID uint8) (*q
 	interfaceName, created, err := ensureQMIMux(parent, muxID)
 	if err != nil {
 		return nil, PreparedQMAP{}, errors.Join(err, client.Close(), removeNewQMAPMux(parent, muxID, created))
+	}
+	if onCreated != nil {
+		if !created {
+			return nil, PreparedQMAP{}, errors.Join(fmt.Errorf("QMAP mux %d is busy", muxID), client.Close())
+		}
+		if err := onCreated(interfaceName); err != nil {
+			return nil, PreparedQMAP{}, errors.Join(err, client.Close(), removeNewQMAPMux(parent, muxID, created))
+		}
 	}
 	if err := netlink.SetUp(parent); err != nil {
 		return nil, PreparedQMAP{}, errors.Join(

@@ -53,6 +53,26 @@ struct NetworkScan: Codable, Sendable {
     let errorCode: String?
 }
 
+struct InternetAPNProfile: Codable, Sendable, Equatable {
+    var ipType: String
+    var apnUsername: String
+    var apnPassword: String
+    var apnAuth: String
+
+    var submission: Self {
+        var value = self
+        value.ipType = ipType.isEmpty ? "ipv4v6" : ipType
+        value.apnAuth = apnAuth == "default" ? "" : apnAuth
+        value.apnUsername = apnUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value
+    }
+    var valid: Bool {
+        [apnUsername, apnPassword].allSatisfy { $0.unicodeScalars.count <= 100 }
+            && ["ipv4", "ipv6", "ipv4v6"].contains(ipType)
+            && ["", "none", "pap", "chap", "pap|chap", "mschapv2"].contains(apnAuth)
+    }
+}
+
 struct InternetPreferences: Codable, Sendable, Equatable {
     var apn: String
     var ipType: String
@@ -63,6 +83,44 @@ struct InternetPreferences: Codable, Sendable, Equatable {
     var proxyEnabled: Bool
     var alwaysOn: Bool
     var customDNS: [String] = []
+    private(set) var dualDialEnabled: Bool?
+    private(set) var secondaryAPN: String?
+    // A missing profile reads the primary settings for compatibility with older servers.
+    var secondaryProfile: InternetAPNProfile?
+
+    var primaryProfile: InternetAPNProfile {
+        get { .init(ipType: ipType, apnUsername: apnUsername, apnPassword: apnPassword, apnAuth: apnAuth) }
+        set {
+            // Keep both editors independent when editing an older dual-dial configuration.
+            if usesDualDial, secondaryProfile == nil, newValue != primaryProfile { secondaryProfile = primaryProfile }
+            ipType = newValue.ipType
+            apnUsername = newValue.apnUsername
+            apnPassword = newValue.apnPassword
+            apnAuth = newValue.apnAuth
+        }
+    }
+    var secondaryDraftProfile: InternetAPNProfile {
+        get { secondaryProfile ?? primaryProfile }
+        set { secondaryProfile = newValue }
+    }
+    var usesDualDial: Bool {
+        get { dualDialEnabled ?? false }
+        set {
+            guard newValue != usesDualDial else { return }
+            if secondaryProfile == nil {
+                if newValue, secondaryAPNText.isEmpty { secondaryAPNText = apn }
+                secondaryProfile = primaryProfile
+            }
+            dualDialEnabled = newValue ? true : nil
+        }
+    }
+    var secondaryAPNText: String {
+        get { secondaryAPN ?? "" }
+        set { secondaryAPN = newValue.isEmpty ? nil : newValue }
+    }
+    var missingSecondaryAPN: Bool {
+        usesDualDial && secondaryAPNText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     static var automatic: Self {
         Self(apn: "", ipType: "ipv4v6", apnUsername: "", apnPassword: "", apnAuth: "",
@@ -70,17 +128,16 @@ struct InternetPreferences: Codable, Sendable, Equatable {
     }
     var submission: Self {
         var value = self
+        value.secondaryAPNText = secondaryAPNText.trimmingCharacters(in: .whitespacesAndNewlines)
         value.apn = apn.trimmingCharacters(in: .whitespacesAndNewlines)
-        value.apnUsername = apnUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        value.ipType = ipType.isEmpty ? "ipv4v6" : ipType
-        value.apnAuth = apnAuth == "default" ? "" : apnAuth
+        value.primaryProfile = primaryProfile.submission
+        value.secondaryProfile = secondaryProfile?.submission
         return value
     }
     var valid: Bool {
         let value = submission
-        return [value.apn, value.apnUsername, value.apnPassword].allSatisfy { $0.unicodeScalars.count <= 100 }
-            && ["ipv4", "ipv6", "ipv4v6"].contains(value.ipType)
-            && ["", "none", "pap", "chap", "pap|chap", "mschapv2"].contains(value.apnAuth)
+        return !value.missingSecondaryAPN && value.apn.unicodeScalars.count <= 100 && value.primaryProfile.valid
+            && value.secondaryAPNText.unicodeScalars.count <= 100 && value.secondaryProfile?.valid != false
     }
     var connectionOptions: InternetConnectionOptions {
         .init(defaultRoute: defaultRoute, proxyEnabled: proxyEnabled, alwaysOn: alwaysOn)
@@ -113,7 +170,44 @@ struct InternetProxy: Codable, Sendable, Equatable {
     }
 }
 
+struct InternetDialPath: Codable, Sendable, Equatable {
+    let apn: String
+    let interfaceName: String
+    let connected: Bool
+    let ipv4Addresses: [String]
+    let ipv6Addresses: [String]
+    let rxBytes: UInt64
+    let txBytes: UInt64
+}
+
+enum InternetDialPolicy: String, Codable, Sendable {
+    case active, unavailable, defaultConflict, routeConflict, hashConflict, unknown
+
+    var conflictMessageKey: String? {
+        switch self {
+        case .defaultConflict, .routeConflict, .hashConflict: "connection.dual." + rawValue
+        case .active, .unavailable, .unknown: nil
+        }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: value) ?? .unknown
+    }
+}
+
+struct InternetDualDial: Codable, Sendable, Equatable {
+    let primary: InternetDialPath
+    let secondary: InternetDialPath
+    let ipv4: InternetDialPolicy
+    let ipv6: InternetDialPolicy
+
+    var connectedPaths: [InternetDialPath] { [primary, secondary].filter(\.connected) }
+}
+
 struct DetailInternet: Decodable, Sendable, Equatable {
+    let dualDialSupported: Bool
+    let dualDial: InternetDualDial?
     let status: String
     let preferences: InternetPreferences
     let sessionID: String?
@@ -131,6 +225,7 @@ struct DetailInternet: Decodable, Sendable, Equatable {
     var knownStatus: Bool { ["connected", "disconnected"].contains(status) }
 
     private enum CodingKeys: String, CodingKey {
+        case dualDialSupported, dualDial
         case status, proxy, interfaceName, ipv4Addresses, ipv6Addresses, dns
         case durationSeconds, txBytes, rxBytes, routeMetric
         case sessionID = "sessionId"
@@ -148,6 +243,8 @@ struct DetailInternet: Decodable, Sendable, Equatable {
             sessionID = nil
         }
         preferences = try InternetPreferences(from: decoder)
+        dualDialSupported = try values.decodeIfPresent(Bool.self, forKey: .dualDialSupported) ?? false
+        dualDial = try values.decodeIfPresent(InternetDualDial.self, forKey: .dualDial)
         proxy = try values.decodeIfPresent(InternetProxy.self, forKey: .proxy)
         interfaceName = try values.decodeIfPresent(String.self, forKey: .interfaceName)
         ipv4Addresses = try values.decodeIfPresent([String].self, forKey: .ipv4Addresses) ?? []
@@ -167,6 +264,10 @@ struct InternetPublicInfo: Codable, Sendable, Equatable {
     let isp: String?
 }
 
+enum InternetSpeedTestMode: String, Codable, Sendable {
+    case single, multi
+}
+
 enum InternetSpeedTestSize: Int, CaseIterable, Sendable {
     case mb10 = 10, mb25 = 25, mb50 = 50, mb100 = 100
 }
@@ -174,12 +275,14 @@ enum InternetSpeedTestSize: Int, CaseIterable, Sendable {
 struct InternetSpeedTestRequest: Codable {
     let iccid: String
     let sizeMB: Int?
+    var mode: InternetSpeedTestMode?
 }
 
 struct InternetSpeedTestResult: Codable, Sendable, Equatable {
     let downloadBps: Int64
     let uploadBps: Int64
     let testedAt: Date
+    var mode: InternetSpeedTestMode?
 }
 
 struct InternetSpeedTestStatus: Codable, Sendable {

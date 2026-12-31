@@ -84,8 +84,8 @@ func (m *Modem) ReadSIMInBackground(ctx context.Context, read func(context.Conte
 	}()
 	err := read(ctx)
 	// Optional USIM file reads may have swallowed an interruption.
-	if ctx.Err() != nil {
-		return errors.Join(ctx.Err(), err)
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return errors.Join(ctxErr, err)
 	}
 	return err
 }

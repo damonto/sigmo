@@ -132,7 +132,22 @@ func (c *coordinator) syncRegistration(modemID string, sessionID uint64, client 
 	if session == nil || session.id != sessionID || session.client != client {
 		return
 	}
-	c.publishRegistrationLocked(session, client.Registration())
+	c.applyRegistrationLocked(session, client.Registration())
+}
+
+func (c *coordinator) applyRegistrationLocked(session *sessionState, info imsgo.RegistrationInfo) {
+	if info.Registered {
+		if session.connectedAt.IsZero() {
+			session.connectedAt = time.Now()
+		}
+		session.phase = sessionPhaseConnected
+		session.lastError = ""
+		session.websheet = nil
+	} else {
+		session.phase = sessionPhaseConnecting
+		session.connectedAt = time.Time{}
+	}
+	c.publishRegistrationLocked(session, info)
 }
 
 func (c *coordinator) publishRegistrationLocked(session *sessionState, info imsgo.RegistrationInfo) {

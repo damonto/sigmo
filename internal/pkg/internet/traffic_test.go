@@ -2,9 +2,11 @@ package internet
 
 import (
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
+	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 )
 
@@ -23,14 +25,13 @@ func TestConnectionTrafficCountsBytesAfterBaseline(t *testing.T) {
 		{name: "count after reset", current: netlink.LinkBytes{Index: 1, RXBytes: 160, TXBytes: 480}, rx: 460, tx: 180},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := meter.sample(tc.current)
-			if got == nil || got.RXBytes != tc.rx || got.TXBytes != tc.tx {
-				t.Fatalf("sample() = %+v; want RX %d, TX %d", got, tc.rx, tc.tx)
+			if !meter.record(tc.current) || meter.rx != tc.rx || meter.tx != tc.tx {
+				t.Fatalf("record() totals = %d/%d, want %d/%d", meter.rx, meter.tx, tc.rx, tc.tx)
 			}
 		})
 	}
-	if got := meter.sample(netlink.LinkBytes{Index: 2, RXBytes: 4000}); got != nil {
-		t.Fatalf("sample() after interface replacement = %+v; want unavailable", got)
+	if meter.record(netlink.LinkBytes{Index: 2, RXBytes: 4000}) {
+		t.Fatal("accepted counters for a replacement interface")
 	}
 }
 
@@ -53,7 +54,7 @@ func TestSampleTrafficDistinguishesMissingLinkFromUnavailableCounters(t *testing
 				interfaceName: "wwan0",
 				traffic:       &connectionTraffic{id: "session-1", last: netlink.LinkBytes{Index: 1}},
 			}
-			status := connector.sampleTraffic(tracked)
+			status := connector.readTraffic(tracked).status()
 			if status.Connected != tc.connected || status.Sample != nil {
 				t.Fatalf("sampleTraffic() = %+v, want connected=%t and no sample", status, tc.connected)
 			}
@@ -66,4 +67,66 @@ func TestSampleTrafficDistinguishesMissingLinkFromUnavailableCounters(t *testing
 			}
 		})
 	}
+}
+
+func TestDualDialTrafficDuringCounterLoss(t *testing.T) {
+	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
+	counts := map[string]netlink.LinkBytes{"primary": {Index: 1}, "secondary": {Index: 2}}
+	var readErr error
+	c := &Connector{readLinkBytes: func(name string) (netlink.LinkBytes, error) {
+		if name == "secondary" && readErr != nil {
+			return netlink.LinkBytes{}, readErr
+		}
+		return counts[name], nil
+	}}
+	pdn := func(name, addr string) qmapPDN {
+		monitor := &pdnMonitor{}
+		monitor.ipv4.Store(pdnOnline)
+		return qmapPDN{monitor: monitor, tracked: trackedConnection{
+			interfaceName: name, traffic: c.startConnectionTraffic(name),
+			addresses: []netip.Prefix{netip.MustParsePrefix(addr)},
+		}}
+	}
+	q := &qmapConnection{modem: modem, primary: pdn("primary", "10.0.0.1/32"), dual: &dualConnection{
+		secondary: pdn("secondary", "10.0.0.2/32"), ipv4: ecmpPolicy{status: DialActive},
+	}}
+	q.primary.tracked.traffic.started = time.Now().Add(-time.Minute)
+	c.modemStateLocked(modem.EquipmentIdentifier).qmap = q
+	counts["primary"] = netlink.LinkBytes{Index: 1, RXBytes: 100, TXBytes: 20}
+	counts["secondary"] = netlink.LinkBytes{Index: 2, RXBytes: 200, TXBytes: 40}
+	sessionID := q.primary.tracked.sessionID()
+
+	check := func(rx, tx uint64, fresh, secondaryOnline bool) {
+		t.Helper()
+		current, err := c.Current(t.Context(), modem)
+		if err != nil || current.SessionID != sessionID || current.RXBytes != rx || current.TXBytes != tx || current.DurationSeconds < 60 {
+			t.Fatalf("connection = %+v, %v; want session totals %d/%d and at least one minute", current, err, rx, tx)
+		}
+		traffic, err := c.Traffic(t.Context(), modem)
+		if err != nil || !traffic.Connected || traffic.SessionID != sessionID || (traffic.Sample != nil) != fresh {
+			t.Fatalf("traffic = %+v, %v; want fresh=%t in the original session", traffic, err, fresh)
+		}
+		if s := traffic.Sample; s != nil && (s.RXBytes != rx || s.TXBytes != tx) {
+			t.Fatalf("fresh sample = %+v, want %d/%d", s, rx, tx)
+		}
+		for _, dual := range []*DualDialStatus{current.DualDial, traffic.DualDial} {
+			if dual == nil || dual.Secondary.Connected != secondaryOnline || (len(dual.Secondary.IPv4Addresses) > 0) != secondaryOnline ||
+				(dual.IPv4 == DialActive) != secondaryOnline {
+				t.Fatalf("dual dial = %+v, want secondary online=%t", dual, secondaryOnline)
+			}
+		}
+	}
+	check(300, 60, true, true)
+	readErr = errors.New("temporarily unavailable")
+	counts["primary"] = netlink.LinkBytes{Index: 1, RXBytes: 150, TXBytes: 25}
+	check(350, 65, false, true)
+	readErr = nil
+	counts["secondary"] = netlink.LinkBytes{Index: 2, RXBytes: 230, TXBytes: 50}
+	check(380, 75, true, true)
+	// The host may lose or replace the mux before the modem reports it offline.
+	readErr = netlink.ErrInterfaceNotFound
+	check(380, 75, true, false)
+	readErr = nil
+	counts["secondary"] = netlink.LinkBytes{Index: 3, RXBytes: 10_000, TXBytes: 5_000}
+	check(380, 75, true, false)
 }

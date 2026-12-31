@@ -139,6 +139,9 @@ func TestEnableError(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
 				t.Fatalf("invalid problem response: %s, %v", rec.Body.String(), err)
 			}
+			if tt.wantBody == "modem_not_found" && problem.Detail != mmodem.ErrNotFound.Error() {
+				t.Fatalf("removal detail = %q", problem.Detail)
+			}
 		})
 	}
 }

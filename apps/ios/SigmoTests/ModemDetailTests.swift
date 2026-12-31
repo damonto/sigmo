@@ -68,6 +68,9 @@ final class ModemDetailTests: XCTestCase {
 
         history.missSample()
         XCTAssertNil(history.rates)
+        history.append(nil, sessionID: "first")
+        XCTAssertEqual(history.usedBytes, 3_700)
+        XCTAssertEqual(history.points.count, 1)
         history.append(trafficSample(at: 30_000, received: 3_000, sent: 700), sessionID: "first")
         XCTAssertEqual(history.rates, .init(download: 0, upload: 0))
         history.append(trafficSample(at: 33_000, received: 6_000, sent: 700), sessionID: "first")
@@ -103,16 +106,23 @@ final class ModemDetailTests: XCTestCase {
         fixture.internet.trafficEnabled = true
         let server = DetailFixtureServer(initialConnection: fixture)
         let detail = try await make(server)
+        let internet = InternetState(detail: detail, profileID: "se-a:8986000000000000001")
+        await internet.load()
         let traffic = InternetTrafficState()
-        let task = Task { await traffic.observe(detail, target: detail.simTarget) }
+        let task = Task {
+            await traffic.observe(detail, target: detail.simTarget, reconcileSession: internet.reconcileTrafficSession)
+        }
 
         do {
             try await wait { traffic.history.rates?.upload == 200_000 }
             XCTAssertEqual(traffic.connectedTarget, detail.simTarget)
             XCTAssertNotNil(traffic.history.usedBytes)
+            fixture.internet.bearer += 1
+            await server.setConnectionFixture(fixture)
+            try await wait { internet.connection?.sessionID == String(fixture.internet.bearer) }
             fixture.internet.connected = false
             await server.setConnectionFixture(fixture)
-            try await wait { traffic.connectedTarget == nil }
+            try await wait { traffic.connectedTarget == nil && internet.connection?.status == "disconnected" }
             XCTAssertNil(traffic.history.usedBytes)
             XCTAssertTrue(traffic.history.points.isEmpty)
             let requests = await server.allRequests().filter {

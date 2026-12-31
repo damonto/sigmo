@@ -277,13 +277,13 @@ func callActionError(c *echo.Context, err error, fallback string) error {
 	case errors.Is(err, ErrInvalidRoute):
 		return httpapi.BadRequest(c, "invalid_call_route", err)
 	case errors.Is(err, ErrNoRouteAvailable):
-		return httpapi.Error(c, http.StatusServiceUnavailable, "no_call_route_available", err.Error())
+		return httpapi.Error(c, http.StatusServiceUnavailable, "no_call_route_available", ErrNoRouteAvailable.Error())
 	case errors.Is(err, ErrWiFiCallingNotConnected):
-		return httpapi.Error(c, http.StatusServiceUnavailable, "wifi_calling_not_connected", err.Error())
+		return httpapi.Error(c, http.StatusServiceUnavailable, "wifi_calling_not_connected", ErrWiFiCallingNotConnected.Error())
 	case errors.Is(err, ErrVoLTENotConnected):
-		return httpapi.Error(c, http.StatusServiceUnavailable, "volte_not_connected", err.Error())
+		return httpapi.Error(c, http.StatusServiceUnavailable, "volte_not_connected", ErrVoLTENotConnected.Error())
 	case errors.Is(err, ErrModemCallingUnavailable):
-		return httpapi.Error(c, http.StatusNotImplemented, "modem_calling_unavailable", err.Error())
+		return httpapi.Error(c, http.StatusNotImplemented, "modem_calling_unavailable", ErrModemCallingUnavailable.Error())
 	case errors.Is(err, ErrCallNotFound), errors.Is(err, storage.ErrNotFound):
 		return httpapi.NotFound(c, "call_not_found", err)
 	case errors.Is(err, ErrInvalidCallState):
@@ -313,8 +313,6 @@ func callActionError(c *echo.Context, err error, fallback string) error {
 
 func callActionMessage(err error) string {
 	message := strings.TrimSpace(err.Error())
-	message = strings.TrimPrefix(message, "dial Wi-Fi Calling: ")
-	message = strings.TrimPrefix(message, "dial VoLTE: ")
 	if message == "" {
 		return "call failed"
 	}

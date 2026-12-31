@@ -34,6 +34,7 @@ struct CallDialpad: View {
                         Text(line.label).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
                     }
+                    IncomingUSSDNotices(session: session, line: line).id(line.id)
                     if ussd.opened { CallServiceView(ussd: ussd) }
                     else {
                         CallDialpadSurface(number: $number, canDial: canDial, dial: dialNumber)
@@ -92,6 +93,71 @@ struct CallDialpad: View {
         }
     }
 
+}
+
+private struct IncomingUSSDNotices: View {
+    let session: BackendSession
+    let line: CallLine
+    @State private var notices: [IncomingUSSDNotice] = []
+    @State private var drafts: [String: String] = [:]
+    @State private var answered: Set<String> = []
+    @State private var sending: String?
+    @State private var failure: BackendFailure?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !notices.isEmpty { Text("calls.ussd").font(.headline) }
+            ForEach(notices) { notice in
+                Text(notice.text).textSelection(.enabled)
+                if notice.replyAllowed && !answered.contains(notice.id) {
+                    TextField("calls.ussdReply", text: Binding(get: { drafts[notice.id] ?? "" }, set: { drafts[notice.id] = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("incomingUSSDReply-\(notice.id)")
+                    Button("calls.sendReply") {
+                        Task { await respond(to: notice) }
+                    }.disabled(sending != nil || (drafts[notice.id] ?? "").isEmpty)
+                }
+            }
+        }
+        .detailErrorAlert($failure)
+        .task(id: session.accessRevision) {
+            notices = []
+            drafts = [:]
+            answered = []
+            while !Task.isCancelled {
+                do {
+                    let modemID = line.modemID
+                    let items = try await session.protectedRequest { api, token in
+                        try await api.incomingUSSD(modemID: modemID, token: token)
+                    }
+                    try Task.checkCancellation()
+                    notices = items.filter { $0.profileId == line.profileID }
+                    answered.formIntersection(notices.filter(\.replyAllowed).map(\.id))
+                    drafts = drafts.filter { entry in notices.contains { $0.id == entry.key && $0.replyAllowed } }
+                } catch {
+                    if Task.isCancelled { return }
+                    notices = []
+                    let status = BackendFailure.wrapping(error).status
+                    if status == 403 || status == 404 { return }
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+
+    private func respond(to notice: IncomingUSSDNotice) async {
+        guard sending == nil, let code = drafts[notice.id], !code.isEmpty else { return }
+        sending = notice.id
+        defer { sending = nil }
+        do {
+            let modemID = line.modemID
+            try await session.protectedRequest { api, token in
+                try await api.respondUSSD(modemID: modemID, prompt: notice.id, code: code, token: token)
+            }
+            answered.insert(notice.id)
+            drafts.removeValue(forKey: notice.id)
+        } catch { failure = .wrapping(error) }
+    }
 }
 
 struct CallServiceView: View {

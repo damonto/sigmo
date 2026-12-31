@@ -267,12 +267,8 @@ func (e *Execution) prepareESIM(ctx context.Context, task storage.SIMAutomation,
 			return err
 		}
 		if currentInternet.Status == internet.StatusConnected {
-			state.Internet = &internet.Preferences{
-				APN: currentInternet.APN, IPType: currentInternet.IPType, APNUsername: currentInternet.APNUsername,
-				APNPassword: currentInternet.APNPassword, APNAuth: currentInternet.APNAuth, DefaultRoute: currentInternet.DefaultRoute,
-				ProxyEnabled: currentInternet.ProxyEnabled, AlwaysOn: currentInternet.AlwaysOn,
-				CustomDNS: currentInternet.CustomDNS,
-			}
+			prefs := currentInternet.ReconnectPreferences()
+			state.Internet = &prefs
 		}
 		return journal(ctx, state)
 	})

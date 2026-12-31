@@ -496,7 +496,7 @@ func TestDialPersistsSelectedRouteFailure(t *testing.T) {
 				UpdatedAt: time.Date(2026, 5, 27, 12, 0, 1, 0, time.UTC),
 			},
 			dialErr: errors.New("sip rejected"),
-			wantErr: "dial Wi-Fi Calling: sip rejected",
+			wantErr: "sip rejected",
 		},
 	}
 	for _, tt := range tests {
@@ -533,6 +533,20 @@ func TestDialPersistsSelectedRouteFailure(t *testing.T) {
 				t.Fatal("timed out waiting for failed dial event")
 			}
 		})
+	}
+}
+
+func TestDialReportsRejectionWhenSavingFailedCallFails(t *testing.T) {
+	rejection := errors.New("carrier declined the call")
+	// An incomplete record fails storage validation.
+	service := New(testStore(t), fakeIMSVoice{
+		status:    pims.VoiceStatus{Connected: true},
+		voiceCall: pims.VoiceCall{ID: "failed-call"},
+		dialErr:   rejection,
+	})
+	_, err := service.Dial(t.Context(), nil, "+12242255559", RouteAuto)
+	if !errors.Is(err, rejection) || err.Error() != rejection.Error() {
+		t.Fatalf("Dial() error = %v, want %v", err, rejection)
 	}
 }
 

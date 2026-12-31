@@ -198,10 +198,14 @@ func (c *coordinator) connectedClient(modemID string, profileID string) (*imsgo.
 
 func (c *coordinator) connectedClientLocked(modemID, profileID string) (*imsgo.Client, error) {
 	session := c.sessions[modemID]
-	if session == nil || !session.connected || session.client == nil || session.profileID != profileID {
+	if session == nil || session.profileID != profileID || !session.registered() {
 		return nil, ErrNotConnected
 	}
 	return session.client, nil
+}
+
+func (s *sessionState) registered() bool {
+	return s.client != nil && s.client.Registration().Registered
 }
 
 // A session can survive multiple IMS clients. Events and dial results belong
@@ -224,37 +228,22 @@ func (c *coordinator) attachClient(modemID string, sessionID uint64, client *ims
 	}
 	session.client = client
 	session.reconnect = make(chan struct{})
-	c.markConnectedLocked(session)
+	c.applyRegistrationLocked(session, client.Registration())
 }
 
-func (c *coordinator) markConnected(modemID string, sessionID uint64, client *imsgo.Client) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	session := c.sessions[modemID]
-	if session != nil && session.id == sessionID && session.client == client {
-		c.markConnectedLocked(session)
-	}
-}
-
-func (c *coordinator) markConnectedLocked(session *sessionState) {
-	session.connected = true
-	session.connectedAt = time.Now()
-	session.lastError = ""
-	session.phase = sessionPhaseConnected
-	session.websheet = nil
-	if session.client != nil {
-		c.publishRegistrationLocked(session, session.client.Registration())
-	}
+func (s *sessionState) clearUSSD() {
+	s.ussd = nil
+	s.networkUSSD = nil
+	s.notices = nil
 }
 
 func (c *coordinator) markClientReconnecting(modemID string, sessionID uint64, client *imsgo.Client) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if session := c.sessions[modemID]; session != nil && session.id == sessionID && session.client == client {
-		c.publishRegistrationLocked(session, client.Registration())
-		session.connected = false
-		session.connectedAt = time.Time{}
-		session.phase = sessionPhaseConnecting
+		session.clearUSSD()
+		// A queued reconnect event can arrive after registration has recovered.
+		c.applyRegistrationLocked(session, client.Registration())
 	}
 }
 
@@ -272,7 +261,7 @@ func (c *coordinator) setConnectingPhase(modemID string, sessionID uint64, phase
 	if session := c.sessions[modemID]; session != nil && session.id == sessionID {
 		c.publishRegistrationLocked(session, imsgo.RegistrationInfo{})
 		session.client = nil
-		session.connected = false
+		session.clearUSSD()
 		session.connectedAt = time.Time{}
 		session.phase = phase
 	}
@@ -325,7 +314,7 @@ func (c *coordinator) disconnectLocked(session *sessionState) []VoiceCall {
 	}
 	c.publishRegistrationLocked(session, imsgo.RegistrationInfo{})
 	session.client = nil
-	session.connected = false
+	session.clearUSSD()
 	session.connectedAt = time.Time{}
 	session.phase = sessionPhaseDisconnected
 	session.pendingDial = nil

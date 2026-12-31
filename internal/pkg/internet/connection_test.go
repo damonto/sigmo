@@ -702,14 +702,14 @@ func TestSyncDefaultRouteTakeoverTransfersDemotedConnectionState(t *testing.T) {
 			}
 			old := &modemState{preferences: profilePreferences{profileID: oldProfileID, prefs: oldTracked.prefs}}
 			if tt.qmap {
-				old.qmap = &qmapConnection{tracked: oldTracked}
+				old.qmap = &qmapConnection{primary: qmapPDN{tracked: oldTracked}}
 			} else {
 				old.bearer = &oldTracked
 			}
 			c := &Connector{modems: map[string]*modemState{"old-modem": old}, state: store, persistence: state}
 			storedTracked := func() trackedConnection {
 				if tt.qmap {
-					return old.qmap.tracked
+					return old.qmap.primary.tracked
 				}
 				return *old.bearer
 			}
@@ -849,7 +849,7 @@ func TestSyncDefaultRouteRemovalTransfersOriginalRouteState(t *testing.T) {
 			}
 			next := &modemState{preferences: profilePreferences{prefs: newTracked.prefs}}
 			if tt.qmap {
-				next.qmap = &qmapConnection{tracked: newTracked}
+				next.qmap = &qmapConnection{primary: qmapPDN{tracked: newTracked}}
 			} else {
 				next.bearer = &newTracked
 			}
@@ -863,7 +863,7 @@ func TestSyncDefaultRouteRemovalTransfersOriginalRouteState(t *testing.T) {
 
 			gotTracked, _ := c.connection("new-modem")
 			if tt.qmap {
-				gotTracked = next.qmap.tracked
+				gotTracked = next.qmap.primary.tracked
 			}
 			if !slices.Equal(gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange}) {
 				t.Fatalf("new tracked routeChanges = %#v, want %#v", gotTracked.routeChanges, []defaultRouteChange{oldGatewayChange})
@@ -1921,20 +1921,29 @@ func TestConnectRejectsInvalidPreferencesBeforeReadingBearers(t *testing.T) {
 }
 
 func TestConnectPreparesBearerDataPath(t *testing.T) {
+	errList := errors.New("modem unavailable")
 	errPrepare := errors.New("prepare data format")
 	errConnect := errors.New("connect bearer")
 
 	tests := []struct {
 		name             string
 		qualcomm410      bool
+		listErr          error
 		prepareErr       error
 		leaseErr         error
 		wantErr          error
+		wantDetail       string
 		wantPrepareCalls int
 		wantLeaseCalls   int
 		wantLeaseHeld    bool
 		wantConnect      bool
 	}{
+		{
+			name:       "previous bearer lookup failure stops preparation",
+			listErr:    errList,
+			wantErr:    errList,
+			wantDetail: "disconnect bearer: list bearers: modem unavailable",
+		},
 		{
 			name:             "preparation failure stops normal bearer",
 			prepareErr:       errPrepare,
@@ -1991,6 +2000,7 @@ func TestConnectPreparesBearerDataPath(t *testing.T) {
 			}
 			modem := fakeInternetModem{
 				modemID:      "modem-1",
+				listErr:      tt.listErr,
 				prepareErr:   tt.prepareErr,
 				prepareCalls: &prepareCalls,
 				connectErr:   errConnect,
@@ -1999,6 +2009,9 @@ func TestConnectPreparesBearerDataPath(t *testing.T) {
 			_, err = connector.connectBearerLocked(t.Context(), modem, modem.simIdentity(), Preferences{APN: "internet", IPType: "ipv4"}, connectPersistent)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("connectBearerLocked() error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantDetail != "" && err.Error() != tt.wantDetail {
+				t.Errorf("connectBearerLocked() detail = %q, want %q", err, tt.wantDetail)
 			}
 			if prepareCalls != tt.wantPrepareCalls {
 				t.Fatalf("prepareBearerDataFormat() calls = %d, want %d", prepareCalls, tt.wantPrepareCalls)
@@ -2053,6 +2066,7 @@ type fakeInternetModem struct {
 	iccidValue   string
 	imsiValue    string
 	bearerList   []*mmodem.Bearer
+	listErr      error
 	bearerReads  *int
 	prepareErr   error
 	prepareCalls *int
@@ -2105,7 +2119,7 @@ func (m fakeInternetModem) bearers(context.Context) ([]*mmodem.Bearer, error) {
 	if m.bearerReads != nil {
 		(*m.bearerReads)++
 	}
-	return m.bearerList, nil
+	return m.bearerList, m.listErr
 }
 
 func (m fakeInternetModem) connectBearer(context.Context, mmodem.BearerProperties) (*mmodem.Bearer, error) {
