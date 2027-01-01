@@ -154,6 +154,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
+      - name: Test update manifest generator
+        if: matrix.target == 'linux-amd64'
+        run: python3 -B -m unittest discover -s scripts -p test_update_manifest.py
       - uses: actions/download-artifact@v8
         with: { name: web-dist, path: apps/web/dist }
       - uses: actions/setup-go@v7
@@ -192,8 +195,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/setup-go@v7
-        with: { go-version-file: go.mod }
       - uses: actions/download-artifact@v8
         with:
           pattern: sigmo-*
@@ -227,7 +228,7 @@ jobs:
             target="${artifact#sigmo-}"
             args+=(-artifact "${target%.gz}=${artifact}")
           done
-          go run ./cmd/updatemanifest \
+          python3 scripts/update-manifest.py \
             -channel "${CHANNEL}" -version "${VERSION}" -commit "${GITHUB_SHA}" \
             -notes-file release-notes.txt -output sigmo-update.json -compression gzip \
             -public-key-env SIGMO_RELEASE_PUBLIC_KEY "${args[@]}"
