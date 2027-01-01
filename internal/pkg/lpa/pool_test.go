@@ -54,7 +54,7 @@ func TestLeaseSerializesAPDUOperations(t *testing.T) {
 
 func TestLeaseReservesSIMSlotUntilClose(t *testing.T) {
 	m := new(modem.Modem)
-	entry := &poolEntry{modem: m, client: &Client{}, gate: make(chan struct{}, 1)}
+	entry := &poolEntry{key: currentPoolSlot(m, 1).elementKey(SEIDDefault), client: &Client{}, gate: make(chan struct{}, 1)}
 	entry.gate <- struct{}{}
 
 	client, err := lease(t.Context(), entry)
@@ -91,7 +91,7 @@ func TestLeaseCancellationReleasesGateAndSIMReservation(t *testing.T) {
 		}
 	})
 	entry := &poolEntry{
-		modem:   m,
+		key:     currentPoolSlot(m, 1).elementKey(SEIDDefault),
 		client:  &Client{},
 		gate:    make(chan struct{}, 1),
 		lockKey: key,
@@ -220,13 +220,12 @@ func TestLeaseInvalidateRetiresAndClosesPersistentClient(t *testing.T) {
 func TestLeaseInvalidateReleasesResourcesAfterDisconnectError(t *testing.T) {
 	disconnectErr := errors.New("disconnect pooled client")
 	m := new(modem.Modem)
-	key := poolKey{}
+	key := currentPoolSlot(m, 1).elementKey(SEIDDefault)
 	lockKey := "test:lease-invalidate-error"
 	pool := &Pool{entries: make(map[poolKey]*poolEntry)}
 	entry := &poolEntry{
 		pool:    pool,
 		key:     key,
-		modem:   m,
 		client:  &Client{shutdown: func() error { return disconnectErr }},
 		gate:    make(chan struct{}, 1),
 		done:    make(chan struct{}),
@@ -289,10 +288,10 @@ func TestRetireWakesOnlyWaitersForTheOldModem(t *testing.T) {
 	newCreate, newDiscover := make(chan struct{}), make(chan struct{})
 	p := &Pool{
 		creating: map[poolKey]chan struct{}{
-			{modem: old}:         oldCreate,
-			{modem: replacement}: newCreate,
+			currentPoolSlot(old, 1).elementKey(SEIDDefault):         oldCreate,
+			currentPoolSlot(replacement, 1).elementKey(SEIDDefault): newCreate,
 		},
-		discovering: map[poolSEKey]chan struct{}{
+		discovering: map[poolSlot]chan struct{}{
 			{modem: old}:         oldDiscover,
 			{modem: replacement}: newDiscover,
 		},
@@ -329,7 +328,7 @@ func TestPoolCloseClosesPersistentClientOnce(t *testing.T) {
 		entries:     map[poolKey]*poolEntry{{}: entry},
 		creating:    make(map[poolKey]chan struct{}),
 		failures:    make(map[poolKey]error),
-		secureElems: make(map[poolSEKey][]SE),
+		secureElems: make(map[poolSlot][]SE),
 	}
 
 	if err := p.Close(t.Context()); err != nil {
@@ -467,21 +466,20 @@ func TestPoolRoutesDefaultSEOnlyToActiveSlot(t *testing.T) {
 		SIMSlots:            []uint32{1, 2},
 	}
 	wantClient := &Client{clientView: &clientView{client: &euicclpa.Client{}}}
-	key := poolKey{modem: m, slot: 2, seID: SEIDDefault}
-	entry := &poolEntry{client: wantClient, gate: make(chan struct{}, 1), done: make(chan struct{})}
+	key := currentPoolSlot(m, 2).elementKey(SEIDDefault)
+	entry := &poolEntry{key: key, client: wantClient, gate: make(chan struct{}, 1), done: make(chan struct{})}
 	entry.gate <- struct{}{}
 	p := &Pool{
 		entries:  map[poolKey]*poolEntry{key: entry},
 		creating: make(map[poolKey]chan struct{}),
 		failures: map[poolKey]error{
-			{modem: m, slot: 1, seID: SEIDDefault}: ErrNoSupportedAID,
+			currentPoolSlot(m, 1).elementKey(SEIDDefault): ErrNoSupportedAID,
 		},
-		discovering: make(map[poolSEKey]chan struct{}),
-		secureElems: map[poolSEKey][]SE{
-			{modem: m, slot: 1}: {defaultSE},
-			{modem: m, slot: 2}: {defaultSE},
+		discovering: make(map[poolSlot]chan struct{}),
+		secureElems: map[poolSlot][]SE{
+			currentPoolSlot(m, 1): {defaultSE},
+			currentPoolSlot(m, 2): {defaultSE},
 		},
-		retired: make(map[*modem.Modem]struct{}),
 	}
 
 	ses, err := p.SecureElements(t.Context(), m)
@@ -506,8 +504,8 @@ func TestPoolRoutesDefaultSEOnlyToActiveSlot(t *testing.T) {
 
 func TestExposeTargetsDisambiguatesDuplicateSEIDs(t *testing.T) {
 	targets := exposeTargets([]poolTarget{
-		{se: defaultSE, slot: 1},
-		{se: defaultSE, slot: 2},
+		{se: defaultSE, poolSlot: poolSlot{slot: 1}},
+		{se: defaultSE, poolSlot: poolSlot{slot: 2}},
 	})
 
 	if got := targets[0].se.ID; got != SEIDDefault {
@@ -557,7 +555,7 @@ func TestWarmableEUICCState(t *testing.T) {
 	}
 }
 
-func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
+func TestInvalidateSIMSlotClosesOnlyAffectedEntries(t *testing.T) {
 	m := &modem.Modem{EquipmentIdentifier: "test-modem"}
 	var slot1Closes atomic.Int32
 	var slot2Closes atomic.Int32
@@ -573,8 +571,8 @@ func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
 		entry.gate <- struct{}{}
 		return entry
 	}
-	key1 := poolKey{modem: m, slot: 1, seID: SEIDDefault}
-	key2 := poolKey{modem: m, slot: 2, seID: SEIDDefault}
+	key1 := currentPoolSlot(m, 1).elementKey(SEIDDefault)
+	key2 := currentPoolSlot(m, 2).elementKey(SEIDDefault)
 	p := &Pool{
 		entries: map[poolKey]*poolEntry{
 			key1: newEntry(&slot1Closes),
@@ -584,22 +582,21 @@ func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
 			key1: ErrNoSupportedAID,
 			key2: ErrNoSupportedAID,
 		},
-		secureElems: map[poolSEKey][]SE{
-			{modem: m, slot: 1}: {defaultSE},
-			{modem: m, slot: 2}: {defaultSE},
+		secureElems: map[poolSlot][]SE{
+			currentPoolSlot(m, 1): {defaultSE},
+			currentPoolSlot(m, 2): {defaultSE},
 		},
-		retired: make(map[*modem.Modem]struct{}),
 	}
 
 	p.mu.Lock()
-	slot1, finish1 := p.beginOperationLocked(t.Context(), poolSEKey{modem: m, slot: 1})
-	slot2, finish2 := p.beginOperationLocked(t.Context(), poolSEKey{modem: m, slot: 2})
+	slot1, finish1 := p.beginOperationLocked(t.Context(), currentPoolSlot(m, 1))
+	slot2, finish2 := p.beginOperationLocked(t.Context(), currentPoolSlot(m, 2))
 	p.mu.Unlock()
 	defer finish1()
 	defer finish2()
 
-	if err := p.invalidateSIMSlots(t.Context(), m, 1); err != nil {
-		t.Fatalf("invalidateSIMSlots() error = %v", err)
+	if err := p.invalidateSIMSlot(t.Context(), m, 1); err != nil {
+		t.Fatalf("invalidateSIMSlot() error = %v", err)
 	}
 	if !errors.Is(context.Cause(slot1), errSIMSlotChanged) || slot2.Err() != nil {
 		t.Fatalf("slot 1 cause = %v, slot 2 cause = %v", context.Cause(slot1), context.Cause(slot2))
@@ -613,10 +610,10 @@ func TestInvalidateSIMSlotsClosesOnlyAffectedEntries(t *testing.T) {
 	if p.entries[key1] != nil || p.entries[key2] == nil {
 		t.Fatalf("entries after invalidation = %#v, want only slot 2", p.entries)
 	}
-	if _, ok := p.secureElems[poolSEKey{modem: m, slot: 1}]; ok {
+	if _, ok := p.secureElems[currentPoolSlot(m, 1)]; ok {
 		t.Fatal("slot 1 secure element cache was not cleared")
 	}
-	if _, ok := p.secureElems[poolSEKey{modem: m, slot: 2}]; !ok {
+	if _, ok := p.secureElems[currentPoolSlot(m, 2)]; !ok {
 		t.Fatal("slot 2 secure element cache was cleared")
 	}
 	if _, ok := p.failures[key1]; ok {
@@ -631,7 +628,7 @@ func TestSIMChangeDiscardsIdleClientWhileReplacementUsesSlot(t *testing.T) {
 	m := &modem.Modem{PrimarySIMSlot: 1}
 	p := newInventoryPool()
 	p.addInventoryCard(m, 1, SEIDDefault, &inventoryCard{})
-	entry := p.entries[poolKey{modem: m, slot: 1, seID: SEIDDefault}]
+	entry := p.entries[currentPoolSlot(m, 1).elementKey(SEIDDefault)]
 	entry.lockKey = t.Name()
 
 	// Another channel can own the same modem and slot after detachment.
@@ -639,7 +636,7 @@ func TestSIMChangeDiscardsIdleClientWhileReplacementUsesSlot(t *testing.T) {
 	defer operationLocks.Unlock(entry.lockKey)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := p.invalidateSIMSlots(ctx, m, 1); err != nil {
+	if err := p.invalidateSIMSlot(ctx, m, 1); err != nil {
 		t.Fatalf("discarding old client blocked on the replacement lock: %v", err)
 	}
 }

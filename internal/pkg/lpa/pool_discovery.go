@@ -8,18 +8,22 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
-type poolSEKey struct {
-	modem *modem.Modem
-	slot  uint8
+// poolSlot pins discovery, AID failures and channels to one SIM activation.
+type poolSlot struct {
+	modem      *modem.Modem
+	slot       uint8
+	activation modem.SIMIdentity
+}
+
+func (s poolSlot) elementKey(id string) poolKey {
+	return poolKey{poolSlot: s, seID: id}
 }
 
 type poolTarget struct {
-	se   SE
-	slot uint8
-	// A replacement SIM can expose the same SE ID. Pin the local
-	// activation or the pooled entry until the caller takes the lease.
-	activation *modem.SIMIdentity
-	entry      *poolEntry
+	poolSlot
+	se SE
+	// Managed channels are always opened fresh, so have no pooled entry.
+	entry *poolEntry
 }
 
 // SecureElements returns usable eUICC targets from the active SIM slot.
@@ -44,12 +48,19 @@ func (p *Pool) SecureElements(ctx context.Context, m *modem.Modem) ([]SE, error)
 }
 
 func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error) {
+	p.mu.Lock()
+	err := p.admissionErrorLocked(m)
+	p.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	var (
 		targets []poolTarget
 		errs    error
 	)
+	identity := m.SIMIdentity()
 	for _, slot := range poolSlots(m) {
-		identity := m.SIMIdentity()
+		source := poolSlot{modem: m, slot: slot, activation: identity}
 		reader, err := m.CardReader(ctx, slot)
 		if err != nil {
 			return nil, fmt.Errorf("check local eUICC ownership: %w", err)
@@ -57,38 +68,35 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 		if reader.Managed {
 			// The former physical SIM may still have a cached client or a
 			// negative AID result. Never lend either to a local reader.
-			if err := p.invalidateSIMSlots(ctx, m, uint32(slot)); err != nil {
+			if err := p.invalidateSIMSlot(ctx, m, slot); err != nil {
 				return nil, fmt.Errorf("retire previous SIM clients: %w", err)
 			}
 			p.mu.Lock()
-			closed, retired := p.closeDone != nil, p.isRetiredLocked(m)
+			err := p.admissionErrorLocked(m)
 			p.mu.Unlock()
-			if closed {
-				return nil, errPoolClosed
-			}
-			if retired {
-				return nil, errPoolModemRetired
+			if err != nil {
+				return nil, err
 			}
 			if m.SIMIdentity() != identity {
 				return nil, errSIMSlotChanged
 			}
-			targets = append(targets, poolTarget{se: defaultSE, slot: slot, activation: &identity})
+			targets = append(targets, poolTarget{poolSlot: source, se: defaultSE})
 			continue
 		}
 		// Keep the whole lookup on one activation. Waiters share another
 		// caller's discovery or creation, but must never retry its AID on
 		// the next SIM after that caller releases them.
 		p.mu.Lock()
-		slotCtx, finish := p.beginOperationLocked(ctx, poolSEKey{modem: m, slot: slot})
+		slotCtx, finish := p.beginOperationLocked(ctx, source)
 		p.mu.Unlock()
 		defer finish()
-		ses, err := p.secureElementsForSlot(slotCtx, m, slot)
+		ses, err := p.secureElementsForSlot(slotCtx, source)
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("discover eUICC in SIM slot %d: %w", slot, operationError(slotCtx, err)))
 			continue
 		}
 		for _, se := range ses {
-			key := poolKey{modem: m, slot: slot, seID: se.ID}
+			key := source.elementKey(se.ID)
 			entry := p.entry(key)
 			if entry == nil {
 				client, err := p.createAndLease(slotCtx, key, se.AID)
@@ -106,10 +114,13 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 					continue
 				}
 			}
-			targets = append(targets, poolTarget{se: se, slot: slot, entry: entry})
+			targets = append(targets, poolTarget{poolSlot: source, se: se, entry: entry})
 		}
 		if cause := context.Cause(slotCtx); cause != nil {
 			return nil, errors.Join(cause, errs)
+		}
+		if m.SIMIdentity() != identity {
+			return nil, errSIMSlotChanged
 		}
 	}
 	if len(targets) == 0 {
@@ -142,24 +153,32 @@ func exposeTargets(targets []poolTarget) []poolTarget {
 	return targets
 }
 
-func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot uint8) ([]SE, error) {
-	key := poolSEKey{modem: m, slot: slot}
+func (p *Pool) secureElementsForSlot(ctx context.Context, key poolSlot) ([]SE, error) {
 	p.mu.Lock()
-	if p.closeDone != nil {
+	if err := p.admissionErrorLocked(key.modem); err != nil {
 		p.mu.Unlock()
-		return nil, errPoolClosed
+		return nil, err
 	}
-	if p.isRetiredLocked(m) {
+	if key.modem.SIMIdentity() != key.activation {
 		p.mu.Unlock()
-		return nil, errPoolModemRetired
+		return nil, errSIMSlotChanged
 	}
 	if cached, ok := p.secureElems[key]; ok {
 		out := cloneSEs(cached)
 		p.mu.Unlock()
 		return out, nil
 	}
+	// Activation may change before the registry delivers its event. Retire
+	// cached channels, allowing an in-flight profile switch to finish.
+	for previous := range p.secureElems {
+		if previous.modem == key.modem && previous.slot == key.slot {
+			p.detachEntriesLocked(func(slot poolSlot) bool { return slot == previous }, errPoolSIMChanged)
+			p.mu.Unlock()
+			return nil, errSIMSlotChanged
+		}
+	}
 	if p.discovering == nil {
-		p.discovering = make(map[poolSEKey]chan struct{})
+		p.discovering = make(map[poolSlot]chan struct{})
 	}
 	if ready := p.discovering[key]; ready != nil {
 		p.mu.Unlock()
@@ -167,7 +186,7 @@ func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot u
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-ready:
-			return p.secureElementsForSlot(ctx, m, slot)
+			return p.secureElementsForSlot(ctx, key)
 		}
 	}
 	ready := make(chan struct{})
@@ -177,7 +196,7 @@ func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot u
 	ctx, finish := p.beginOperationLocked(ctx, key)
 	defer finish()
 	p.mu.Unlock()
-	current, err := discoverSEsForSlot(ctx, m, slot)
+	current, err := discoverSEsForSlot(ctx, key)
 	p.mu.Lock()
 	if p.discovering[key] == ready {
 		delete(p.discovering, key)
@@ -186,6 +205,10 @@ func (p *Pool) secureElementsForSlot(ctx context.Context, m *modem.Modem, slot u
 	if cause := context.Cause(ctx); cause != nil {
 		p.mu.Unlock()
 		return nil, cause
+	}
+	if key.modem.SIMIdentity() != key.activation {
+		p.mu.Unlock()
+		return nil, errSIMSlotChanged
 	}
 	if err != nil {
 		p.mu.Unlock()

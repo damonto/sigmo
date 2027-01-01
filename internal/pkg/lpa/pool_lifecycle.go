@@ -3,12 +3,12 @@ package lpa
 import (
 	"context"
 	"errors"
-	"math"
-	"slices"
 	"time"
 
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
+
+var errPoolSIMChanged = errors.Join(errSIMSlotChanged, modem.ErrSIMActivationChanged)
 
 func (p *Pool) handleModemEvent(ctx context.Context, event modem.ModemEvent) {
 	if p == nil {
@@ -23,68 +23,63 @@ func (p *Pool) handleModemEvent(ctx context.Context, event modem.ModemEvent) {
 	case modem.ModemEventRemoved:
 		p.retire(ctx, event.Modem)
 	case modem.ModemEventSIMChanged:
-		if err := p.invalidateSIMSlots(ctx, event.Modem, event.PreviousSIMSlot, event.SIMSlot); err != nil && event.Modem != nil {
+		// A caller may already hold a lease on the next activation when this
+		// notification arrives. Only the previous activation has ended.
+		err := p.invalidateSIM(ctx, event.Modem, 0, &event.PreviousSIM)
+		if err != nil && event.Modem != nil {
 			event.Modem.Logger().Debug("refresh LPA clients after SIM change", "error", err)
 		}
 		p.warm(ctx, event.Modem)
 	}
 }
 
+// admissionErrorLocked checks the pool and generation before registering work
+// under p.mu. A device may have retired before its event reaches this pool.
+func (p *Pool) admissionErrorLocked(m *modem.Modem) error {
+	if p.closeDone != nil {
+		return errPoolClosed
+	}
+	if m.Retired() || m.SIMReloadPending() {
+		return ErrModemRetired
+	}
+	return nil
+}
+
 // Track work before releasing the pool lock, including discovery and channel
 // creation, which do not have a pool entry yet. A successful acquisition keeps
 // its cancellation registered until the borrower returns the lease.
-type poolOperation struct {
-	key    poolSEKey
-	cancel context.CancelCauseFunc
-	local  bool
-}
-
-func (p *Pool) beginOperationLocked(ctx context.Context, key poolSEKey) (context.Context, func()) {
+func (p *Pool) beginOperationLocked(ctx context.Context, key poolSlot) (context.Context, func()) {
 	return p.trackOperationLocked(ctx, key, false)
 }
 
-func (p *Pool) trackOperationLocked(ctx context.Context, key poolSEKey, local bool) (context.Context, func()) {
-	ctx, cancel := modem.WithSIMOperation(ctx)
-	op := &poolOperation{key: key, cancel: cancel, local: local}
+func (p *Pool) trackOperationLocked(ctx context.Context, key poolSlot, local bool) (context.Context, func()) {
+	ctx, op := key.modem.BeginSIMOperation(ctx, modem.CardReader{Slot: key.slot, Managed: local})
 	if p.operations == nil {
-		p.operations = make(map[*poolOperation]struct{})
+		p.operations = make(map[*modem.SIMOperation]poolSlot)
 	}
-	p.operations[op] = struct{}{}
+	p.operations[op] = key
 	return ctx, func() {
 		p.mu.Lock()
 		delete(p.operations, op)
 		p.mu.Unlock()
-		cancel(nil)
+		op.Finish()
 	}
 }
 
-// detachEntriesLocked invalidates the affected clients and their discovery
-// results together. A nil slot list retires the whole modem generation.
-// Register each closer before unlocking so shutdown also joins clients
-// detached by an earlier SIM or modem event. A nil modem selects all clients.
-func (p *Pool) detachEntriesLocked(m *modem.Modem, slots []uint8, reason error) []<-chan error {
-	matches := func(device *modem.Modem, slot uint8) bool {
-		return m == nil || device == m && (slots == nil || slices.Contains(slots, slot))
-	}
-	// The card driver must distinguish removal from caller cancellation.
-	// Only a still-current activation can receive a logical channel close.
-	cause := reason
-	if reason == errPoolModemRetired || reason == errSIMSlotChanged {
-		cause = errors.Join(reason, modem.ErrSIMActivationChanged)
-	}
-	for op := range p.operations {
-		// Local management deliberately withdraws the offered SIM. A
-		// retired modem generation must still stop its local operations.
-		if op.local && reason == errSIMSlotChanged {
-			continue
-		}
-		if matches(op.key.modem, op.key.slot) {
-			op.cancel(cause)
+func (p *Pool) cancelAndDetachLocked(matches func(poolSlot) bool, cause error) []<-chan error {
+	for op, key := range p.operations {
+		if matches(key) {
+			op.Cancel(cause)
 		}
 	}
+	return p.detachEntriesLocked(matches, cause)
+}
+
+// Register closers before unlocking so shutdown joins clients detached earlier.
+func (p *Pool) detachEntriesLocked(matches func(poolSlot) bool, cause error) []<-chan error {
 	var results []<-chan error
 	for key, entry := range p.entries {
-		if matches(key.modem, key.slot) {
+		if matches(key.poolSlot) {
 			closePoolEntryLocked(entry, cause)
 			delete(p.entries, key)
 			done := make(chan error, 1)
@@ -93,52 +88,40 @@ func (p *Pool) detachEntriesLocked(m *modem.Modem, slots []uint8, reason error) 
 		}
 	}
 	for key := range p.secureElems {
-		if matches(key.modem, key.slot) {
+		if matches(key) {
 			delete(p.secureElems, key)
 		}
 	}
 	for key := range p.failures {
-		if matches(key.modem, key.slot) {
+		if matches(key.poolSlot) {
 			delete(p.failures, key)
 		}
 	}
 	return results
 }
 
-func normalizedPoolSlots(values ...uint32) []uint8 {
-	slots := make(map[uint8]struct{}, len(values))
-	for _, current := range values {
-		if current <= math.MaxUint8 {
-			// Match ActiveSIMSlot's fallback when the modem omits the slot.
-			slots[uint8(max(current, 1))] = struct{}{}
-		}
-	}
-	result := make([]uint8, 0, len(slots))
-	for slot := range slots {
-		result = append(result, slot)
-	}
-	slices.Sort(result)
-	return result
+func (p *Pool) invalidateSIMSlot(ctx context.Context, m *modem.Modem, slot uint8) error {
+	return p.invalidateSIM(ctx, m, max(slot, 1), nil)
 }
 
-func (p *Pool) invalidateSIMSlots(ctx context.Context, m *modem.Modem, values ...uint32) error {
+// Reader takeover affects every activation in the slot. A registry event
+// identifies its previous activation even when the slot number is unchanged.
+func (p *Pool) invalidateSIM(ctx context.Context, m *modem.Modem, slot uint8, previous *modem.SIMIdentity) error {
 	if p == nil || m == nil {
 		return nil
 	}
-	slots := normalizedPoolSlots(values...)
-	if len(slots) == 0 {
-		return nil
-	}
-
 	p.mu.Lock()
-	if p.closeDone != nil || p.isRetiredLocked(m) {
+	if p.closeDone != nil || m.Retired() {
 		p.mu.Unlock()
 		return nil
 	}
-	// An in-flight discovery belongs to the previous SIM identity. Its
-	// replacement is warmed after the invalidated entries have been released.
-	results := p.detachEntriesLocked(m, slots, errSIMSlotChanged)
-	p.cancelWarmupLocked(m)
+	matchesActivation := func(id modem.SIMIdentity) bool { return previous == nil || id == *previous }
+	results := p.cancelAndDetachLocked(func(key poolSlot) bool {
+		return key.modem == m && (slot == 0 || key.slot == slot) && matchesActivation(key.activation)
+	}, errPoolSIMChanged)
+	if job := p.warming[m]; job != nil && matchesActivation(job.activation) {
+		p.cancelWarmupLocked(m)
+	}
 	p.mu.Unlock()
 	return waitForEntryCleanup(ctx, results)
 }
@@ -152,11 +135,8 @@ func (p *Pool) retire(ctx context.Context, m *modem.Modem) {
 		p.mu.Unlock()
 		return
 	}
-	if p.retired == nil {
-		p.retired = make(map[*modem.Modem]struct{})
-	}
-	p.retired[m] = struct{}{}
-	results := p.detachEntriesLocked(m, nil, errPoolModemRetired)
+	cause := errors.Join(ErrModemRetired, modem.ErrSIMActivationChanged)
+	results := p.cancelAndDetachLocked(func(key poolSlot) bool { return key.modem == m }, cause)
 	p.cancelWarmupLocked(m)
 	p.wakeWaitersLocked(m)
 	p.mu.Unlock()
@@ -201,7 +181,7 @@ func (p *Pool) startShutdownLocked() {
 	for m := range p.warming {
 		p.cancelWarmupLocked(m)
 	}
-	results := p.detachEntriesLocked(nil, nil, errPoolClosed)
+	results := p.cancelAndDetachLocked(func(poolSlot) bool { return true }, errPoolClosed)
 	p.wakeWaitersLocked(nil)
 	unsubscribe := p.unsubscribe
 	p.unsubscribe = nil
@@ -210,9 +190,6 @@ func (p *Pool) startShutdownLocked() {
 			unsubscribe()
 		}
 		p.wg.Wait()
-		p.mu.Lock()
-		p.retired = nil
-		p.mu.Unlock()
 		p.closeErr = waitForEntryCleanup(context.Background(), results)
 		close(p.closeDone)
 	}()
@@ -234,11 +211,6 @@ func (p *Pool) wakeWaitersLocked(m *modem.Modem) {
 			close(ready)
 		}
 	}
-}
-
-func (p *Pool) isRetiredLocked(m *modem.Modem) bool {
-	_, ok := p.retired[m]
-	return ok
 }
 
 func closePoolEntryLocked(entry *poolEntry, err error) {
@@ -272,15 +244,30 @@ func waitForEntryCleanup(ctx context.Context, results []<-chan error) error {
 
 func (entry *poolEntry) closeAfterLease() error {
 	<-entry.gate
-	// Discard only releases this transport. The replacement may already
-	// own the slot lock, which is needed only for a logical channel close.
 	if errors.Is(entry.err, modem.ErrSIMActivationChanged) {
 		return entry.client.discard()
 	}
+	// Shutdown can overlap retirement after the last borrower has returned.
+	// Bind the final logical close to the activation that opened the channel.
+	ctx, operation := entry.key.modem.BeginSIMOperation(context.Background(), modem.CardReader{Slot: entry.key.slot})
+	defer operation.Finish()
+	if entry.key.modem != nil {
+		release, err := entry.key.modem.ReserveSIMSlot(ctx)
+		if err != nil {
+			return entry.client.discard()
+		}
+		defer release()
+	}
 	if entry.lockKey != "" {
-		operationLocks.Lock(entry.lockKey)
+		if err := operationLocks.LockContext(ctx, entry.lockKey); err != nil {
+			return entry.client.discard()
+		}
 		defer operationLocks.Unlock(entry.lockKey)
 	}
+	if entry.key.modem.SIMIdentity() != entry.key.activation || entry.checkPhysicalOwner(ctx) != nil {
+		return entry.client.discard()
+	}
+	entry.client.operation.use(ctx)
 	return entry.client.Close()
 }
 

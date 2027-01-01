@@ -330,7 +330,7 @@ func (m *Modem) applySIMSlotsLocked(slots []wwanmodem.SIMSlot) {
 
 type runtimeCallbacks struct {
 	onFailure      func(error)
-	onSIMChange    func(uint32, string)
+	onSIMChange    func(SIMIdentity)
 	onNumberChange func()
 }
 
@@ -421,11 +421,8 @@ func (m *Modem) applySIMObservation(info wwanmodem.SIMInfo, slots []wwanmodem.SI
 }
 
 func (m *Modem) notifySIMChanged(previous SIMIdentity) {
-	if currentSIMIdentity(m) == previous {
-		return
-	}
-	if m.onSIMChange != nil {
-		m.onSIMChange(previous.Slot, previous.ICCID)
+	if m.onSIMChange != nil && m.SIMIdentity() != previous {
+		m.onSIMChange(previous)
 	}
 }
 

@@ -100,8 +100,8 @@ func (r *Registry) watchModem(ctx context.Context, modem *Modem) {
 			case <-ctx.Done():
 			}
 		},
-		onSIMChange: func(previousSlot uint32, previousIdentifier string) {
-			r.publishSIMChanged(modem, previousSlot, previousIdentifier)
+		onSIMChange: func(previous SIMIdentity) {
+			r.publishSIMChanged(modem, previous)
 		},
 		onNumberChange: func() {
 			r.publishNumberChanged(modem)

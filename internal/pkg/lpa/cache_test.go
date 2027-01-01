@@ -85,6 +85,10 @@ func TestCachedInventoryDuringSlotReservation(t *testing.T) {
 		t.Fatalf("cached inventory with slot reserved = %v, %v", got, err)
 	}
 	device.InvalidateSIMActivation()
+	if got, err := pool.ProfileInventories(ctx, device); got != nil || !errors.Is(err, errSIMSlotChanged) {
+		t.Fatalf("stale inventory = %v, %v", got, err)
+	}
+	// After retiring the stale cache, fresh discovery must wait for the slot.
 	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if got, err := pool.ProfileInventories(ctx, device); got != nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -187,7 +191,7 @@ func TestCardReadRetiresInterruptedChannel(t *testing.T) {
 			device := &modem.Modem{PrimarySIMSlot: 1}
 			pool := newInventoryPool()
 			pool.addInventoryCard(device, 1, SEIDDefault, &inventoryCard{readErr: cause})
-			key := poolKey{modem: device, slot: 1, seID: SEIDDefault}
+			key := currentPoolSlot(device, 1).elementKey(SEIDDefault)
 			entry := pool.entry(key)
 			closed := 0
 			entry.client.shutdown = func() error { closed++; return nil }
@@ -227,6 +231,11 @@ func TestCardCacheRetriesFailedAndInterruptedReads(t *testing.T) {
 	}
 	card.afterProfileRead = nil
 	card.eid = 0x90
+	// The refreshed activation opens a new logical channel to this card.
+	if err := pool.invalidateSIMSlot(t.Context(), device, 1); err != nil {
+		t.Fatal(err)
+	}
+	pool.addInventoryCard(device, 1, SEIDDefault, card)
 	for range 2 {
 		inventory := readInventory(t, pool, device)
 		if inventory.EID != strings.Repeat("90", 16) || len(inventory.Profiles) != 0 {
@@ -244,7 +253,6 @@ func TestCardCacheIsScopedToModemSlotAndSecureElement(t *testing.T) {
 	pool := newInventoryPool()
 	pool.addInventoryCard(device, 1, SEID0, &inventoryCard{eid: 0x89})
 	pool.addInventoryCard(device, 1, SEID1, &inventoryCard{eid: 0x90})
-	pool.addInventoryCard(device, 2, SEID0, &inventoryCard{eid: 0x91})
 
 	assertEIDs := func(want ...string) {
 		t.Helper()
@@ -259,15 +267,20 @@ func TestCardCacheIsScopedToModemSlotAndSecureElement(t *testing.T) {
 		}
 	}
 	assertEIDs(strings.Repeat("89", 16), strings.Repeat("90", 16))
-	if err := pool.invalidateSIMSlots(t.Context(), device, 0, 0); err != nil {
+	if err := pool.invalidateSIMSlot(t.Context(), device, 0); err != nil {
 		t.Fatal(err)
 	}
 	device.PrimarySIMSlot = 2
+	pool.addInventoryCard(device, 2, SEID0, &inventoryCard{eid: 0x91})
 	assertEIDs(strings.Repeat("91", 16))
 	device.PrimarySIMSlot = 1
 	pool.addInventoryCard(device, 1, SEID0, &inventoryCard{eid: 0x92})
 	assertEIDs(strings.Repeat("92", 16))
 
+	// Registry retires the generation before publishing the removal event.
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
 	pool.retire(t.Context(), device)
 	if _, err := pool.Acquire(t.Context(), device, SEID0); !errors.Is(err, ErrModemRetired) {
 		t.Fatalf("Acquire() on retired modem error = %v, want %v", err, ErrModemRetired)
@@ -292,6 +305,11 @@ func TestProfileInventoriesRejectsPartialResultAfterSIMChange(t *testing.T) {
 	assertCardReads(t, second, cardReads{eid: 1, profiles: 1})
 
 	second.afterProfileRead = nil
+	if err := pool.invalidateSIMSlot(t.Context(), device, 1); err != nil {
+		t.Fatal(err)
+	}
+	pool.addInventoryCard(device, 1, SEID0, first)
+	pool.addInventoryCard(device, 1, SEID1, second)
 	inventories, err := pool.ProfileInventories(t.Context(), device)
 	if err != nil || len(inventories) != 2 {
 		t.Fatalf("ProfileInventories() after SIM change = %v, %v", inventories, err)
@@ -398,12 +416,16 @@ func (*inventoryCard) TransmitRaw([]byte) ([]byte, error) {
 	return nil, errors.New("unexpected raw APDU")
 }
 
+func currentPoolSlot(m *modem.Modem, slot uint8) poolSlot {
+	return poolSlot{modem: m, slot: slot, activation: m.SIMIdentity()}
+}
+
 func newInventoryPool() *Pool {
-	return &Pool{entries: make(map[poolKey]*poolEntry), secureElems: make(map[poolSEKey][]SE)}
+	return &Pool{entries: make(map[poolKey]*poolEntry), secureElems: make(map[poolSlot][]SE)}
 }
 
 func (p *Pool) addInventoryCard(device *modem.Modem, slot uint8, seID string, card *inventoryCard) {
-	key := poolKey{modem: device, slot: slot, seID: seID}
+	key := currentPoolSlot(device, slot).elementKey(seID)
 	entry := newPoolEntry(p, key, &Client{
 		clientView: &clientView{client: &euicclpa.Client{APDU: card, HTTP: &euicchttp.Client{Client: &http.Client{}}}},
 		logger:     slog.Default(),
@@ -411,7 +433,7 @@ func (p *Pool) addInventoryCard(device *modem.Modem, slot uint8, seID string, ca
 	}, "")
 	entry.gate <- struct{}{}
 	p.entries[key] = entry
-	seKey := poolSEKey{modem: device, slot: slot}
+	seKey := key.poolSlot
 	p.secureElems[seKey] = append(p.secureElems[seKey], SE{ID: seID})
 }
 

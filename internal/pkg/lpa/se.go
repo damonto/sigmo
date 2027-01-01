@@ -59,25 +59,22 @@ func discoverSEs(ctx context.Context, m *modem.Modem, openChannel seChannelOpene
 	return discoverSEsAtSlot(ctx, m, slot, openChannel)
 }
 
-func discoverSEsForSlot(ctx context.Context, m *modem.Modem, slot uint8) ([]SE, error) {
-	if m == nil {
-		return nil, errors.New("modem is required")
-	}
-	releaseSIMSlot, err := m.ReserveSIMSlot(ctx)
+func discoverSEsForSlot(ctx context.Context, key poolSlot) ([]SE, error) {
+	releaseSIMSlot, err := key.modem.ReserveSIMSlot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reserve SIM slot for eUICC SE detection: %w", err)
 	}
 	defer releaseSIMSlot()
 
-	activeSlot, err := modem.ActiveSIMSlot(m)
+	activeSlot, err := modem.ActiveSIMSlot(key.modem)
 	if err != nil {
 		return nil, err
 	}
-	if activeSlot != slot {
+	if activeSlot != key.slot || key.modem.SIMIdentity() != key.activation {
 		return nil, errSIMSlotChanged
 	}
-	return discoverSEsAtSlot(ctx, m, slot, func(ctx context.Context, m *modem.Modem) (driver.SmartCardChannel, error) {
-		return m.OpenAPDUChannel(ctx, slot)
+	return discoverSEsAtSlot(ctx, key.modem, key.slot, func(ctx context.Context, m *modem.Modem) (driver.SmartCardChannel, error) {
+		return m.OpenAPDUChannel(ctx, key.slot)
 	})
 }
 

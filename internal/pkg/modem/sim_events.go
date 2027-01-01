@@ -1,13 +1,6 @@
 package modem
 
-import (
-	"log/slog"
-	"strings"
-)
-
-func currentSIMIdentity(m *Modem) SIMIdentity {
-	return m.Snapshot().SIMIdentity
-}
+import "log/slog"
 
 func (r *Registry) trackSIMIdentity(current *Modem) {
 	if r == nil || current == nil {
@@ -17,11 +10,11 @@ func (r *Registry) trackSIMIdentity(current *Modem) {
 	if r.simIdentities == nil {
 		r.simIdentities = make(map[*Modem]SIMIdentity)
 	}
-	r.simIdentities[current] = currentSIMIdentity(current)
+	r.simIdentities[current] = current.SIMIdentity()
 	r.mu.Unlock()
 }
 
-func (r *Registry) publishSIMChanged(current *Modem, previousSlot uint32, previous string) {
+func (r *Registry) publishSIMChanged(current *Modem, previous SIMIdentity) {
 	if r == nil || current == nil {
 		return
 	}
@@ -36,20 +29,15 @@ func (r *Registry) publishSIMChanged(current *Modem, previousSlot uint32, previo
 	}
 	// Read under the registry lock so concurrent watcher notifications cannot
 	// overwrite a newer activation with an older snapshot.
-	next := currentSIMIdentity(current)
-	providedPrevious := next
-	providedPrevious.Slot = previousSlot
-	providedPrevious.ICCID = strings.TrimSpace(previous)
-	trackedPrevious, tracked := r.simIdentities[current]
-	if tracked {
-		providedPrevious = trackedPrevious
+	next := current.SIMIdentity()
+	if tracked, ok := r.simIdentities[current]; ok {
+		previous = tracked
 	}
-	if providedPrevious == next {
-		r.simIdentities[current] = next
+	r.simIdentities[current] = next
+	if previous == next {
 		r.mu.Unlock()
 		return
 	}
-	r.simIdentities[current] = next
 	current.markNetworkStateChanged()
 	snapshot := r.copyModemsLocked()
 	subscribers := append([]subscription(nil), r.subs...)
@@ -58,20 +46,18 @@ func (r *Registry) publishSIMChanged(current *Modem, previousSlot uint32, previo
 		"SIM profile changed",
 		"imei", current.EquipmentIdentifier,
 		"generation", current.Generation(),
-		"previous_slot", providedPrevious.Slot,
+		"previous_slot", previous.Slot,
 		"slot", next.Slot,
-		"previous_iccid", providedPrevious.ICCID,
+		"previous_iccid", previous.ICCID,
 		"iccid", next.ICCID,
 	)
 	r.publish(subscribers, ModemEvent{
-		Type:                  ModemEventSIMChanged,
-		Modem:                 current,
-		Path:                  path,
-		Generation:            current.Generation(),
-		PreviousSIMSlot:       providedPrevious.Slot,
-		SIMSlot:               next.Slot,
-		PreviousSIMIdentifier: providedPrevious.ICCID,
-		SIMIdentifier:         next.ICCID,
-		Snapshot:              snapshot,
+		Type:        ModemEventSIMChanged,
+		Modem:       current,
+		Path:        path,
+		Generation:  current.Generation(),
+		PreviousSIM: previous,
+		CurrentSIM:  next,
+		Snapshot:    snapshot,
 	})
 }

@@ -53,7 +53,7 @@ func (m *Modem) SetIMSNumber(target SIMIdentity, number string) bool {
 		return false
 	}
 	m.runtimeMu.Lock()
-	if target != m.simIdentityLocked() {
+	if target != m.simIdentityLocked() || m.Retired() {
 		m.runtimeMu.Unlock()
 		return false
 	}
@@ -146,11 +146,14 @@ func (m *Modem) invalidateSIMIdentityLocked(previous SIMIdentity) {
 	m.simRevision++
 	m.imsNumber = ""
 	m.storedNumber = ""
+	m.simSlot.interruptOperations(ErrSIMActivationChanged)
 }
 
 // InvalidateSIMActivation retires observations before a slot or profile refresh.
 // Callers must hold ReserveSIMSlot. Even a timed-out switch may change the SIM
 // before firmware exposes its new ICCID, so invalidate before sending it.
+// The owner still needs its lease to send that command. Only a hardware
+// observation or generation retirement interrupts the active channel.
 func (m *Modem) InvalidateSIMActivation() {
 	if m == nil {
 		return

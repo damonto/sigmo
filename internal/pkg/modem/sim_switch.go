@@ -19,9 +19,21 @@ func (r *Registry) SwitchSIMSlot(ctx context.Context, current *Modem, slot uint3
 	if err := current.validatePrimarySIMSlot(slot); err != nil {
 		return nil, fmt.Errorf("set primary SIM slot: %w", err)
 	}
+	target := current.SIMIdentity()
 	var result *Modem
-	err := current.withReservedSIMSlot(ctx, func() error {
+	err := r.WithSIMChange(ctx, current, func(ctx context.Context, active *Modem) error {
+		if active != current {
+			return ErrSIMChanged
+		}
+		release, err := active.ReserveSIMSlot(ctx)
+		if err != nil {
+			return fmt.Errorf("reserve SIM slot: %w", err)
+		}
+		defer release()
 		snapshot := current.Snapshot()
+		if snapshot.SIMIdentity != target || current.SIMReloadPending() {
+			return ErrSIMChanged
+		}
 		previousICCID := ""
 		if snapshot.SIM != nil {
 			previousICCID = snapshot.SIM.Identifier
@@ -32,7 +44,6 @@ func (r *Registry) SwitchSIMSlot(ctx context.Context, current *Modem, slot uint3
 				return err
 			}
 		}
-		var err error
 		result, err = r.EnsureSIMVisible(ctx, current, SIMTarget{
 			Slot:              slot,
 			PreviousSlot:      snapshot.PrimarySIMSlot,
@@ -53,23 +64,19 @@ func (r *Registry) EnsureSIMVisible(ctx context.Context, current *Modem, target 
 	if current == nil {
 		return nil, errModemRequired
 	}
-	previousSlot := target.PreviousSlot
-	previousSIM := strings.TrimSpace(target.PreviousICCID)
-	if previousSlot == 0 || previousSIM == "" {
-		snapshot := current.Snapshot()
-		if previousSlot == 0 {
-			previousSlot = snapshot.PrimarySIMSlot
-		}
-		if previousSIM == "" && snapshot.SIM != nil {
-			previousSIM = strings.TrimSpace(snapshot.SIM.Identifier)
-		}
+	previous := current.SIMIdentity()
+	if target.PreviousSlot != 0 {
+		previous.Slot = target.PreviousSlot
+	}
+	if iccid := strings.TrimSpace(target.PreviousICCID); iccid != "" {
+		previous.ICCID = iccid
 	}
 	result, err := r.ensureSIMVisible(ctx, current, target)
 	if err != nil {
 		return nil, err
 	}
 	if !result.ReloadObserved {
-		r.publishSIMChanged(result.Modem, previousSlot, previousSIM)
+		r.publishSIMChanged(result.Modem, previous)
 	}
 	return result.Modem, nil
 }

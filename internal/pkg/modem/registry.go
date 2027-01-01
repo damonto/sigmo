@@ -110,17 +110,15 @@ func (t ModemEventType) String() string {
 }
 
 type ModemEvent struct {
-	Type                  ModemEventType
-	Modem                 *Modem
-	Previous              *Modem
-	Path                  string
-	PreviousPath          string
-	Generation            uint64
-	PreviousSIMSlot       uint32
-	SIMSlot               uint32
-	PreviousSIMIdentifier string
-	SIMIdentifier         string
-	Snapshot              map[string]*Modem
+	Type         ModemEventType
+	Modem        *Modem
+	Previous     *Modem
+	Path         string
+	PreviousPath string
+	Generation   uint64
+	PreviousSIM  SIMIdentity
+	CurrentSIM   SIMIdentity
+	Snapshot     map[string]*Modem
 }
 
 type subscription struct {
@@ -262,6 +260,9 @@ func (r *Registry) Close() error {
 		return nil
 	}
 	r.closed = true
+	for _, m := range r.modems {
+		m.retire()
+	}
 	for id := range r.simChanges {
 		r.abortSIMChangeLocked(id, errRegistryClosed)
 	}

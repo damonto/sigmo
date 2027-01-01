@@ -77,18 +77,67 @@ func CheckProvisioning(ctx context.Context, channel driver.SmartCardChannel) err
 
 type simCleanupKey struct{}
 
-// WithSIMOperation ties a request to a SIM activation. A request timeout
-// must allow channel cleanup, but a subsequent SIM change must still stop it.
-// The request context alone records only the first cancellation.
-func WithSIMOperation(parent context.Context) (context.Context, context.CancelCauseFunc) {
+// SIMOperation binds both an APDU request and its cleanup to a modem
+// generation. A managed reader can withdraw the SIM during its own operation.
+type SIMOperation struct {
+	slot       *simSlot
+	managed    bool
+	cancel     context.CancelCauseFunc
+	invalidate context.CancelCauseFunc
+}
+
+// BeginSIMOperation registers cancellation before the caller waits for a slot
+// or channel. Call Finish after releasing the channel, even on setup failure.
+func (m *Modem) BeginSIMOperation(parent context.Context, reader CardReader) (context.Context, *SIMOperation) {
 	cleanup, invalidate := context.WithCancelCause(context.WithoutCancel(parent))
 	ctx, cancel := context.WithCancelCause(context.WithValue(parent, simCleanupKey{}, cleanup))
-	return ctx, func(cause error) {
-		if errors.Is(cause, ErrSIMActivationChanged) {
-			invalidate(cause)
-		}
-		cancel(cause)
+	op := &SIMOperation{managed: reader.Managed, cancel: cancel, invalidate: invalidate}
+	if m == nil {
+		return ctx, op
 	}
+	s := &m.simSlot
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.Retired() || m.SIMReloadPending() {
+		op.Cancel(ErrModemRetired)
+		return ctx, op
+	}
+	if s.operations == nil {
+		s.operations = make(map[*SIMOperation]struct{})
+	}
+	op.slot = s
+	s.operations[op] = struct{}{}
+	return ctx, op
+}
+
+// Cancel interrupts the request. Caller cancellation permits cleanup, but a
+// later SIM or modem change must still stop it before it touches another card.
+func (op *SIMOperation) Cancel(cause error) {
+	switch {
+	case errors.Is(cause, ErrModemRetired):
+		if !errors.Is(cause, ErrSIMActivationChanged) {
+			cause = errors.Join(cause, ErrSIMActivationChanged)
+		}
+		op.invalidate(cause)
+	case errors.Is(cause, ErrSIMActivationChanged):
+		if op.managed {
+			return
+		}
+		op.invalidate(cause)
+	}
+	op.cancel(cause)
+}
+
+// Finish stops tracking this operation once all channel cleanup has finished.
+func (op *SIMOperation) Finish() {
+	if s := op.slot; s != nil {
+		s.mu.Lock()
+		delete(s.operations, op)
+		s.mu.Unlock()
+	}
+	// The first lease can return a reusable channel to the pool. Preserve
+	// cleanup for an orderly shutdown while the generation is still valid.
+	op.cancel(nil)
 }
 
 // SIMCleanupContext ignores caller cancellation while retaining SIM removal.

@@ -125,12 +125,13 @@ func (r *Registry) installReplacement(ctx context.Context, key string, replaceme
 	}
 	r.modems[key] = replacement
 	if previous != nil && previous != replacement {
+		previous.retire()
 		delete(r.simIdentities, previous)
 	}
 	if r.simIdentities == nil {
 		r.simIdentities = make(map[*Modem]SIMIdentity)
 	}
-	r.simIdentities[replacement] = currentSIMIdentity(replacement)
+	r.simIdentities[replacement] = replacement.SIMIdentity()
 	snapshot := r.copyModemsLocked()
 	subscribers := append([]subscription(nil), r.subs...)
 	r.mu.Unlock()
@@ -176,6 +177,7 @@ func (r *Registry) removeModemWithCause(key string, existing *Modem, cause error
 	}
 	delete(r.modems, key)
 	delete(r.simIdentities, existing)
+	existing.retire()
 	if cause != nil {
 		r.abortSIMChangeLocked(existing.EquipmentIdentifier, cause)
 	}

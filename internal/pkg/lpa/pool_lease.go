@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	euicchttp "github.com/damonto/euicc-go/http"
@@ -23,9 +24,14 @@ func lease(ctx context.Context, entry *poolEntry) (*Lease, error) {
 		return nil, entry.err
 	default:
 	}
-	ctx, finish := p.beginOperationLocked(ctx, poolSEKey{modem: entry.key.modem, slot: entry.key.slot})
+	ctx, finish := p.beginOperationLocked(ctx, entry.key.poolSlot)
 	p.mu.Unlock()
 	client, err := reserveLease(ctx, entry)
+	// The channel may have been idle across a reactivation of the same ICCID.
+	if err == nil && entry.key.modem.SIMIdentity() != entry.key.activation {
+		err = errors.Join(errSIMSlotChanged, client.Invalidate())
+		client = nil
+	}
 	return finishAcquisition(ctx, client, err, finish)
 }
 
@@ -46,8 +52,8 @@ func reserveLease(ctx context.Context, entry *poolEntry) (_ *Lease, err error) {
 	default:
 	}
 	var releaseSIMSlot func()
-	if entry.modem != nil {
-		releaseSIMSlot, err = entry.modem.ReserveSIMSlot(ctx)
+	if entry.key.modem != nil {
+		releaseSIMSlot, err = entry.key.modem.ReserveSIMSlot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("reserve pooled LPA SIM slot: %w", err)
 		}
@@ -98,10 +104,10 @@ func reserveLease(ctx context.Context, entry *poolEntry) (_ *Lease, err error) {
 // An external reader can take ownership while a caller waits for the SIM slot, entry
 // gate or operation lock, without changing the modem's SIM identity.
 func (entry *poolEntry) checkPhysicalOwner(ctx context.Context) error {
-	if entry.modem == nil {
+	if entry.key.modem == nil {
 		return ctx.Err()
 	}
-	reader, err := entry.modem.CardReader(ctx, entry.key.slot)
+	reader, err := entry.key.modem.CardReader(ctx, entry.key.slot)
 	if err != nil {
 		return fmt.Errorf("check pooled eUICC ownership: %w", err)
 	}

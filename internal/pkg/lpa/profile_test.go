@@ -122,15 +122,15 @@ func TestPoolActiveProfile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			device := &modem.Modem{PrimarySIMSlot: 1, SIM: &modem.SIM{Slot: 1, Active: true, Identifier: iccid.String() + tt.padding}}
-			pool := &Pool{entries: make(map[poolKey]*poolEntry), secureElems: make(map[poolSEKey][]SE)}
-			seKey := poolSEKey{modem: device, slot: 1}
+			pool := &Pool{entries: make(map[poolKey]*poolEntry), secureElems: make(map[poolSlot][]SE)}
+			seKey := currentPoolSlot(device, 1)
 			for i, card := range tt.cards {
 				card.iccid = iccid
 				se := SE{ID: fmt.Sprintf("se-%d", i)}
 				pool.secureElems[seKey] = append(pool.secureElems[seKey], se)
-				key := poolKey{modem: device, slot: 1, seID: se.ID}
+				key := seKey.elementKey(se.ID)
 				entry := &poolEntry{
-					modem:  device,
+					key:    key,
 					client: &Client{clientView: &clientView{client: &euicclpa.Client{APDU: card}}},
 					gate:   make(chan struct{}, 1),
 				}

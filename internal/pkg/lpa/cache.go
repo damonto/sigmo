@@ -115,7 +115,7 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if m.SIMReloadPending() {
+	if m.Retired() || m.SIMReloadPending() {
 		return nil, ErrModemRetired
 	}
 	identity := m.SIMIdentity()
@@ -131,7 +131,7 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 		}
 		results = append(results, item)
 	}
-	if m.SIMReloadPending() {
+	if m.Retired() || m.SIMReloadPending() {
 		return nil, ErrModemRetired
 	}
 	if m.SIMIdentity() != identity {
@@ -141,12 +141,12 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 }
 
 func readTarget[T any](ctx context.Context, p *Pool, m *modem.Modem, target poolTarget, identity modem.SIMIdentity, cached func(SE, *cardReadCache) (T, bool), load func(*clientView, *cardReadCache) error) (result T, err error) {
-	if target.activation == nil {
+	if target.entry != nil {
 		return readCard(ctx, target.entry, identity, target.se, cached, load)
 	}
 	// A managed reader can update its directory independently of a SIM change. Use
 	// the current snapshot without retaining it beyond this operation.
-	client, err := p.acquireTarget(ctx, m, target)
+	client, err := p.acquireTarget(ctx, target)
 	if err != nil {
 		return result, err
 	}
@@ -172,7 +172,7 @@ func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMId
 		return result, entry.err
 	case <-entry.gate:
 	}
-	if entry.cache.identity == identity && entry.modem.MatchesSIMActivation(identity) {
+	if entry.cache.identity == identity && entry.key.modem.MatchesSIMActivation(identity) {
 		item, ok := cached(se, &entry.cache)
 		entry.gate <- struct{}{}
 		if ok {
@@ -229,14 +229,14 @@ func (entry *poolEntry) checkCardIdentity(ctx context.Context, identity modem.SI
 	select {
 	case <-entry.done:
 		return entry.err
-	case <-entry.modem.Done():
+	case <-entry.key.modem.Done():
 		return ErrModemRetired
 	default:
 	}
-	if entry.modem.SIMReloadPending() {
+	if entry.key.modem.SIMReloadPending() {
 		return ErrModemRetired
 	}
-	if entry.modem.SIMIdentity() != identity || max(identity.Slot, 1) != uint32(entry.key.slot) {
+	if entry.key.modem.SIMIdentity() != identity || max(identity.Slot, 1) != uint32(entry.key.slot) {
 		return errSIMSlotChanged
 	}
 	return nil

@@ -198,6 +198,9 @@ func (m *Modem) publishSIMRefresh(event devicewwan.SIMRefreshEvent) {
 	m.simRefresh.reloadPending = m.simRefresh.reloadPending || reload
 	m.simRefresh.notify = make(chan struct{})
 	m.simRefreshMu.Unlock()
+	if reload {
+		m.simSlot.interruptOperations(ErrModemRetired)
+	}
 	if previous != nil {
 		close(previous)
 	}

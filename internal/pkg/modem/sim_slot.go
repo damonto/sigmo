@@ -9,10 +9,26 @@ import (
 // The token protects the card until the owner returns it, including after
 // cancellation. The mutex only protects admission and never covers card I/O.
 type simSlot struct {
-	mu        sync.Mutex
-	token     chan struct{}
-	waiters   int
-	interrupt context.CancelFunc
+	mu         sync.Mutex
+	token      chan struct{}
+	waiters    int
+	interrupt  context.CancelFunc
+	operations map[*SIMOperation]struct{}
+}
+
+func (s *simSlot) interruptOperations(reason error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.interruptOperationsLocked(reason)
+}
+
+func (s *simSlot) interruptOperationsLocked(reason error) {
+	if s.interrupt != nil {
+		s.interrupt()
+	}
+	for op := range s.operations {
+		op.Cancel(reason)
+	}
 }
 
 // ReserveSIMSlot prevents the active SIM slot from changing until the
@@ -26,6 +42,10 @@ func (m *Modem) ReserveSIMSlot(ctx context.Context) (func(), error) {
 	}
 	s := &m.simSlot
 	s.mu.Lock()
+	if m.Retired() {
+		s.mu.Unlock()
+		return nil, ErrModemRetired
+	}
 	if s.token == nil {
 		s.token = make(chan struct{}, 1)
 	}
@@ -42,7 +62,13 @@ func (m *Modem) ReserveSIMSlot(ctx context.Context) (func(), error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-m.Done():
+		return nil, ErrModemRetired
 	case s.token <- struct{}{}:
+		if m.Retired() {
+			<-s.token
+			return nil, ErrModemRetired
+		}
 		if err := ctx.Err(); err != nil {
 			<-s.token
 			return nil, err
@@ -64,6 +90,10 @@ func (m *Modem) ReadSIMInBackground(ctx context.Context, read func(context.Conte
 	}
 	s := &m.simSlot
 	s.mu.Lock()
+	if m.Retired() || m.SIMReloadPending() {
+		s.mu.Unlock()
+		return ErrModemRetired
+	}
 	if s.token == nil {
 		s.token = make(chan struct{}, 1)
 	}

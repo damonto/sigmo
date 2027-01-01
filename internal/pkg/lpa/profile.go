@@ -11,7 +11,7 @@ import (
 )
 
 // ActiveProfile reads only the snapshot's ICCID from each secure element. A SIM
-// change or ambiguous enabled profiles returns nil rather than another SIM's data.
+// change, managed reader or ambiguous enabled profiles yields no cached branding.
 func (p *Pool) ActiveProfile(ctx context.Context, m *modem.Modem, identity modem.SIMIdentity) (*sgp22.ProfileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -28,7 +28,7 @@ func (p *Pool) ActiveProfile(ctx context.Context, m *modem.Modem, identity modem
 	}
 	var active *sgp22.ProfileInfo
 	for _, target := range targets {
-		if m.Snapshot().SIMIdentity != identity {
+		if target.entry == nil || !m.MatchesSIMActivation(identity) {
 			return nil, nil
 		}
 		profiles, err := p.profileInfo(ctx, m, target, identity)
@@ -61,7 +61,7 @@ func (p *Pool) profileInfo(ctx context.Context, m *modem.Modem, target poolTarge
 	if err != nil {
 		return nil, fmt.Errorf("parse active ICCID: %w", err)
 	}
-	client, err := p.acquireTarget(ctx, m, target)
+	client, err := p.acquireTarget(ctx, target)
 	if err != nil {
 		return nil, fmt.Errorf("acquire client: %w", err)
 	}

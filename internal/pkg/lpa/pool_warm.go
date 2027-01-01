@@ -13,7 +13,8 @@ import (
 // poolWarmup identifies one attempt so its cleanup cannot remove a replacement
 // started after a SIM change canceled the original attempt.
 type poolWarmup struct {
-	cancel context.CancelFunc
+	activation modem.SIMIdentity
+	cancel     context.CancelFunc
 }
 
 func (p *Pool) warm(ctx context.Context, m *modem.Modem) {
@@ -21,18 +22,17 @@ func (p *Pool) warm(ctx context.Context, m *modem.Modem) {
 		return
 	}
 	p.mu.Lock()
-	if p.closeDone != nil || p.isRetiredLocked(m) || p.warming[m] != nil {
+	activation := m.SIMIdentity()
+	previous := p.warming[m]
+	if p.admissionErrorLocked(m) != nil || previous != nil && previous.activation == activation {
 		p.mu.Unlock()
 		return
 	}
-	select {
-	case <-m.Done():
-		p.mu.Unlock()
-		return
-	default:
+	if previous != nil {
+		previous.cancel()
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	job := &poolWarmup{cancel: cancel}
+	job := &poolWarmup{activation: activation, cancel: cancel}
 	if p.warming == nil {
 		p.warming = make(map[*modem.Modem]*poolWarmup)
 	}
@@ -53,7 +53,7 @@ func (p *Pool) warm(ctx context.Context, m *modem.Modem) {
 			}
 			p.mu.Unlock()
 		}()
-		p.warmModem(ctx, m)
+		p.warmModem(ctx, m, job.activation)
 	})
 	p.mu.Unlock()
 }
@@ -65,26 +65,24 @@ func (p *Pool) cancelWarmupLocked(m *modem.Modem) {
 	}
 }
 
-func (p *Pool) warmModem(ctx context.Context, m *modem.Modem) {
-	if err := ctx.Err(); err != nil {
-		return
-	}
-	if !waitForWarmableEUICC(ctx, m) {
+func (p *Pool) warmModem(ctx context.Context, m *modem.Modem, activation modem.SIMIdentity) {
+	if !waitForWarmableEUICC(ctx, m, activation) {
 		return
 	}
 	for _, slot := range poolSlots(m) {
+		source := poolSlot{modem: m, slot: slot, activation: activation}
 		// A local reader has no modem channel to keep warm. A discovery
 		// failure must not trigger a probe against a fallback SIM.
 		if reader, err := m.CardReader(ctx, slot); reader.Managed || err != nil {
 			continue
 		}
-		se, err := p.secureElementsForSlot(ctx, m, slot)
+		se, err := p.secureElementsForSlot(ctx, source)
 		if err != nil {
 			m.Logger().Debug("discover eUICC secure elements for LPA pool", "slot", slot, "error", err)
 			continue
 		}
 		for _, currentSE := range se {
-			key := poolKey{modem: m, slot: slot, seID: currentSE.ID}
+			key := source.elementKey(currentSE.ID)
 			client, err := p.createAndLease(ctx, key, currentSE.AID)
 			if err != nil {
 				if !errors.Is(err, ErrNoSupportedAID) && ctx.Err() == nil {
@@ -100,13 +98,17 @@ func (p *Pool) warmModem(ctx context.Context, m *modem.Modem) {
 	}
 }
 
-func waitForWarmableEUICC(ctx context.Context, m *modem.Modem) bool {
+func waitForWarmableEUICC(ctx context.Context, m *modem.Modem, activation modem.SIMIdentity) bool {
 	const pollInterval = 100 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
 			return false
 		}
-		ready, settled := warmableEUICCState(m.Snapshot())
+		snapshot := m.Snapshot()
+		if snapshot.SIMIdentity != activation {
+			return false
+		}
+		ready, settled := warmableEUICCState(snapshot)
 		if settled {
 			return ready
 		}

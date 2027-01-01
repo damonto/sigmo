@@ -117,8 +117,8 @@ func TestEnsureSIMVisiblePublishesSIMProfileChange(t *testing.T) {
 	if event.Type != ModemEventSIMChanged || event.Modem != current || event.Path != path || event.Generation != 7 {
 		t.Fatalf("event = %+v, want SIM change for current modem", event)
 	}
-	if event.PreviousSIMIdentifier != previous || event.SIMIdentifier != next {
-		t.Fatalf("event SIM transition = %q -> %q, want %q -> %q", event.PreviousSIMIdentifier, event.SIMIdentifier, previous, next)
+	if event.PreviousSIM.ICCID != previous || event.CurrentSIM.ICCID != next {
+		t.Fatalf("event SIM transition = %q -> %q, want %q -> %q", event.PreviousSIM.ICCID, event.CurrentSIM.ICCID, previous, next)
 	}
 }
 
@@ -681,6 +681,8 @@ func TestPublishSIMChangedForDuplicateICCIDInDifferentSlot(t *testing.T) {
 		iccid = "8901000000000000001"
 	)
 	current := simRefreshTestModem(path, 7, true)
+	current.applyActiveSIMIdentity(1, iccid)
+	previous := current.SIMIdentity()
 	current.applyActiveSIMIdentity(2, iccid)
 	registry := &Registry{modems: map[string]*Modem{path: current}, started: true}
 	var events []ModemEvent
@@ -689,16 +691,16 @@ func TestPublishSIMChangedForDuplicateICCIDInDifferentSlot(t *testing.T) {
 		return nil
 	}}}
 
-	registry.publishSIMChanged(current, 1, iccid)
+	registry.publishSIMChanged(current, previous)
 
 	if len(events) != 1 {
 		t.Fatalf("published events = %d, want 1", len(events))
 	}
-	if events[0].PreviousSIMSlot != 1 || events[0].SIMSlot != 2 {
-		t.Fatalf("event slot transition = %d -> %d, want 1 -> 2", events[0].PreviousSIMSlot, events[0].SIMSlot)
+	if events[0].PreviousSIM != previous || events[0].CurrentSIM != current.SIMIdentity() {
+		t.Fatalf("incorrect SIM activation in slot transition: %+v", events[0])
 	}
 
-	registry.publishSIMChanged(current, 1, iccid)
+	registry.publishSIMChanged(current, previous)
 	if len(events) != 1 {
 		t.Fatalf("duplicate published events = %d, want 1", len(events))
 	}
@@ -718,19 +720,19 @@ func TestRuntimeSIMChangePublishesFromTrackedIdentity(t *testing.T) {
 		events = append(events, event)
 		return nil
 	}}}
-	current.onSIMChange = func(previousSlot uint32, previousIdentifier string) {
-		registry.publishSIMChanged(current, previousSlot, previousIdentifier)
+	current.onSIMChange = func(previous SIMIdentity) {
+		registry.publishSIMChanged(current, previous)
 	}
 
-	previousIdentity := currentSIMIdentity(current)
+	previousIdentity := current.SIMIdentity()
 	current.applyActiveSIMIdentity(1, next)
 	current.notifySIMChanged(previousIdentity)
 
 	if len(events) != 1 {
 		t.Fatalf("published events = %d, want 1", len(events))
 	}
-	if events[0].PreviousSIMIdentifier != previous || events[0].SIMIdentifier != next {
-		t.Fatalf("event SIM transition = %q -> %q, want %q -> %q", events[0].PreviousSIMIdentifier, events[0].SIMIdentifier, previous, next)
+	if events[0].PreviousSIM.ICCID != previous || events[0].CurrentSIM.ICCID != next {
+		t.Fatalf("event SIM transition = %q -> %q, want %q -> %q", events[0].PreviousSIM.ICCID, events[0].CurrentSIM.ICCID, previous, next)
 	}
 }
 
@@ -747,11 +749,11 @@ func TestRuntimeSIMRemovalPublishesFromTrackedIdentity(t *testing.T) {
 		events = append(events, event)
 		return nil
 	}}}
-	current.onSIMChange = func(previousSlot uint32, previousIdentifier string) {
-		registry.publishSIMChanged(current, previousSlot, previousIdentifier)
+	current.onSIMChange = func(previous SIMIdentity) {
+		registry.publishSIMChanged(current, previous)
 	}
 
-	previousIdentity := currentSIMIdentity(current)
+	previousIdentity := current.SIMIdentity()
 	current.applySIMInfo(wwanmodem.SIMInfo{})
 	current.notifySIMChanged(previousIdentity)
 
@@ -759,11 +761,11 @@ func TestRuntimeSIMRemovalPublishesFromTrackedIdentity(t *testing.T) {
 		t.Fatalf("published events = %d, want 1", len(events))
 	}
 	event := events[0]
-	if event.PreviousSIMSlot != 1 || event.SIMSlot != 0 {
-		t.Fatalf("event slot transition = %d -> %d, want 1 -> 0", event.PreviousSIMSlot, event.SIMSlot)
+	if event.PreviousSIM.Slot != 1 || event.CurrentSIM.Slot != 0 {
+		t.Fatalf("event slot transition = %d -> %d, want 1 -> 0", event.PreviousSIM.Slot, event.CurrentSIM.Slot)
 	}
-	if event.PreviousSIMIdentifier != previous || event.SIMIdentifier != "" {
-		t.Fatalf("event SIM transition = %q -> %q, want %q -> empty", event.PreviousSIMIdentifier, event.SIMIdentifier, previous)
+	if event.PreviousSIM.ICCID != previous || event.CurrentSIM.ICCID != "" {
+		t.Fatalf("event SIM transition = %q -> %q, want %q -> empty", event.PreviousSIM.ICCID, event.CurrentSIM.ICCID, previous)
 	}
 }
 
@@ -786,7 +788,7 @@ func TestRuntimeSIMRoundTripPublishesNewActivation(t *testing.T) {
 			const path = "/sys/devices/modem-1"
 			m := simRefreshTestModem(path, 1, false)
 			m.applySIMInfo(wwanmodem.SIMInfo{Slot: 1, ICCID: "profile-a", State: wwanmodem.SIMStateReady})
-			previous := currentSIMIdentity(m)
+			previous := m.SIMIdentity()
 			registry := &Registry{modems: map[string]*Modem{path: m}}
 			registry.trackSIMIdentity(m)
 			var events []ModemEvent
@@ -794,7 +796,7 @@ func TestRuntimeSIMRoundTripPublishesNewActivation(t *testing.T) {
 				events = append(events, event)
 				return nil
 			}}}
-			m.onSIMChange = func(slot uint32, iccid string) { registry.publishSIMChanged(m, slot, iccid) }
+			m.onSIMChange = func(previous SIMIdentity) { registry.publishSIMChanged(m, previous) }
 
 			// A watcher can publish after both transitions have already occurred.
 			tt.change(m)
@@ -802,13 +804,13 @@ func TestRuntimeSIMRoundTripPublishesNewActivation(t *testing.T) {
 			if len(events) != 1 {
 				t.Fatalf("published events = %d, want 1 for the new activation", len(events))
 			}
-			if events[0].PreviousSIMIdentifier != "profile-a" || events[0].SIMIdentifier != "profile-a" {
+			if events[0].PreviousSIM.ICCID != "profile-a" || events[0].CurrentSIM.ICCID != "profile-a" {
 				t.Fatalf("SIM round-trip event = %+v", events[0])
 			}
 			if m.SetIMSNumber(previous, "+15551234567") {
 				t.Fatal("accepted an observation from the previous activation")
 			}
-			if !m.SetIMSNumber(currentSIMIdentity(m), "+15557654321") {
+			if !m.SetIMSNumber(m.SIMIdentity(), "+15557654321") {
 				t.Fatal("rejected an observation from the new activation")
 			}
 			m.notifySIMChanged(previous)

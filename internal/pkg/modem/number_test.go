@@ -149,10 +149,10 @@ func TestIMSNumberRecoversAfterSIMReactivation(t *testing.T) {
 				events = append(events, event)
 				return nil
 			}}}
-			m.onSIMChange = func(slot uint32, iccid string) { registry.publishSIMChanged(m, slot, iccid) }
+			m.onSIMChange = func(previous SIMIdentity) { registry.publishSIMChanged(m, previous) }
 
 			tt.update(m, wwanmodem.SIMStateAbsent)
-			if len(events) != 1 || events[0].SIMIdentifier != "" {
+			if len(events) != 1 || events[0].CurrentSIM.ICCID != "" || events[0].PreviousSIM != old {
 				t.Fatalf("removal events = %+v, want one event with no active ICCID", events)
 			}
 			if m.SetIMSNumber(old, "+15551234567") || m.Snapshot().Number != "" {
@@ -160,7 +160,7 @@ func TestIMSNumberRecoversAfterSIMReactivation(t *testing.T) {
 			}
 
 			tt.update(m, wwanmodem.SIMStateReady)
-			if len(events) != 2 || events[1].SIMIdentifier != "profile-a" {
+			if len(events) != 2 || events[1].CurrentSIM.ICCID != "profile-a" {
 				t.Fatalf("reactivation events = %+v, want a second event for profile-a", events)
 			}
 			current := events[1].Modem.Snapshot().SIMIdentity
@@ -189,7 +189,7 @@ func TestSIMPresenceWithoutICCIDPublishesChanges(t *testing.T) {
 		events = append(events, event)
 		return nil
 	}}}
-	m.onSIMChange = func(slot uint32, iccid string) { registry.publishSIMChanged(m, slot, iccid) }
+	m.onSIMChange = func(previous SIMIdentity) { registry.publishSIMChanged(m, previous) }
 
 	original := m.SIMIdentity()
 	m.applyStatus(wwanmodem.Status{SIM: wwanmodem.SIMStateAbsent})
@@ -201,7 +201,7 @@ func TestSIMPresenceWithoutICCIDPublishesChanges(t *testing.T) {
 		t.Fatalf("SIM events = %+v, want one event per presence change", events)
 	}
 	for _, event := range events {
-		if event.Type != ModemEventSIMChanged || event.PreviousSIMSlot != 0 || event.SIMSlot != 0 || event.SIMIdentifier != "" {
+		if event.Type != ModemEventSIMChanged || event.PreviousSIM.Slot != 0 || event.CurrentSIM.Slot != 0 || event.CurrentSIM.ICCID != "" {
 			t.Fatalf("SIM presence event = %+v, want unspecified slot and empty ICCID", event)
 		}
 	}

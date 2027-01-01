@@ -35,7 +35,7 @@ func TestPoolStopsWarmupBeforeSIMBecomesReady(t *testing.T) {
 		{
 			name: "SIM changed during warmup",
 			stop: func(ctx context.Context, p *Pool, m *modem.Modem) error {
-				return p.invalidateSIMSlots(ctx, m, 1)
+				return p.invalidateSIMSlot(ctx, m, 1)
 			},
 		},
 	}

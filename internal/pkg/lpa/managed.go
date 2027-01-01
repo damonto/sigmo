@@ -26,33 +26,29 @@ func (l *Lease) Reader() modem.CardReader {
 	return l.reader
 }
 
-func (p *Pool) acquireTarget(ctx context.Context, m *modem.Modem, target poolTarget) (*Lease, error) {
-	if target.activation == nil {
-		return lease(ctx, target.entry)
+func (p *Pool) acquireTarget(ctx context.Context, target poolTarget) (*Lease, error) {
+	if target.entry == nil {
+		return p.acquireManaged(ctx, target, nil)
 	}
-	return p.acquireManaged(ctx, m, target, nil)
+	return lease(ctx, target.entry)
 }
 
 // Managed channels are scoped to one activation. Close the channel when
 // the borrower returns it instead of pooling it across activations.
-func (p *Pool) acquireManaged(ctx context.Context, m *modem.Modem, target poolTarget, open ChannelFactory) (*Lease, error) {
+func (p *Pool) acquireManaged(ctx context.Context, target poolTarget, open ChannelFactory) (*Lease, error) {
 	p.mu.Lock()
-	if p.closeDone != nil {
+	if err := p.admissionErrorLocked(target.modem); err != nil {
 		p.mu.Unlock()
-		return nil, errPoolClosed
+		return nil, err
 	}
-	if p.isRetiredLocked(m) {
-		p.mu.Unlock()
-		return nil, errPoolModemRetired
-	}
-	ctx, finish := p.trackOperationLocked(ctx, poolSEKey{modem: m, slot: target.slot}, true)
+	ctx, finish := p.trackOperationLocked(ctx, target.poolSlot, true)
 	p.wg.Add(1)
 	p.mu.Unlock()
 
 	current := p.store.Snapshot()
 	reader := modem.CardReader{Slot: target.slot, Managed: true}
 	client, err := newModemClient(ctx, modemClientConfig{
-		modem: m, settings: &current, reader: reader, activation: target.activation, open: open,
+		modem: target.modem, settings: &current, reader: reader, activation: &target.activation, open: open,
 	})
 	var session *Lease
 	if err == nil {

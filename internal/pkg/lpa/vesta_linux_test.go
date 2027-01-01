@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/damonto/euicc-go/driver"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"golang.org/x/sys/unix"
 )
@@ -39,7 +40,7 @@ func TestVestaTakesOverPooledCard(t *testing.T) {
 	// Simulate a reader starting between discovery and acquisition. Even
 	// before it accepts connections, the physical lease must be unusable.
 	staleVestaSocket(t, dir, port)
-	if l, err := p.acquireTarget(ctx, m, target); l != nil || !errors.Is(err, modem.ErrReaderNotReady) {
+	if l, err := p.acquireTarget(ctx, target); l != nil || !errors.Is(err, modem.ErrReaderNotReady) {
 		t.Fatalf("leased previous card: %v, %v", l, err)
 	}
 	got, err := readTarget(ctx, p, m, target, identity, func(_ SE, cache *cardReadCache) (string, bool) {
@@ -63,6 +64,35 @@ func TestVestaTakesOverPooledCard(t *testing.T) {
 	operationLocks.Unlock(target.entry.lockKey)
 	if err := p.Close(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShutdownAfterReaderTakesOverPooledCard(t *testing.T) {
+	dir := t.TempDir()
+	const port = "/dev/null"
+	m := &modem.Modem{
+		PrimaryPort: port, PrimarySIMSlot: 1,
+		Ports: []modem.ModemPort{modem.NewTestQMIPort(port, dir)},
+	}
+	card := new(recordingAPDUChannel)
+	client, err := NewWithChannelFactory(t.Context(), ChannelConfig{}, func(context.Context) (driver.SmartCardChannel, error) {
+		return card, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newInventoryPool()
+	key := currentPoolSlot(m, 1).elementKey(SEIDDefault)
+	entry := newPoolEntry(p, key, client, "")
+	p.entries[key] = entry
+	entry.gate <- struct{}{}
+	staleVestaSocket(t, dir, port)
+
+	if err := p.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if card.closeLogicalChannels != 0 || card.disconnects != 1 {
+		t.Fatalf("cleanup after takeover: logical closes=%d disconnects=%d", card.closeLogicalChannels, card.disconnects)
 	}
 }
 

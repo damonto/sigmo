@@ -12,11 +12,10 @@ import (
 )
 
 // ErrModemRetired means the caller must acquire a lease on the replacement generation.
-var ErrModemRetired = errors.New("modem generation is retired")
+var ErrModemRetired = modem.ErrModemRetired
 
 var (
 	errPoolClosed       = errors.New("LPA client pool is closed")
-	errPoolModemRetired = ErrModemRetired
 	errPoolRequired     = errors.New("LPA client pool is required")
 	errPoolEntryRetired = errors.New("LPA client entry is retired")
 )
@@ -38,24 +37,21 @@ type Pool struct {
 	entries     map[poolKey]*poolEntry
 	creating    map[poolKey]chan struct{}
 	failures    map[poolKey]error
-	discovering map[poolSEKey]chan struct{}
-	secureElems map[poolSEKey][]SE
-	operations  map[*poolOperation]struct{}
-	retired     map[*modem.Modem]struct{}
+	discovering map[poolSlot]chan struct{}
+	secureElems map[poolSlot][]SE
+	operations  map[*modem.SIMOperation]poolSlot
 	warming     map[*modem.Modem]*poolWarmup
 	unsubscribe func()
 }
 
 type poolKey struct {
-	modem *modem.Modem
-	slot  uint8
-	seID  string
+	poolSlot
+	seID string
 }
 
 type poolEntry struct {
 	pool    *Pool
 	key     poolKey
-	modem   *modem.Modem
 	client  *Client
 	gate    chan struct{}
 	done    chan struct{}
@@ -68,7 +64,6 @@ func newPoolEntry(pool *Pool, key poolKey, client *Client, lockKey string) *pool
 	entry := &poolEntry{
 		pool:    pool,
 		key:     key,
-		modem:   key.modem,
 		client:  client,
 		gate:    make(chan struct{}, 1),
 		done:    make(chan struct{}),
@@ -96,9 +91,8 @@ func NewPool(ctx context.Context, store *settings.Store, registry *modem.Registr
 		entries:     make(map[poolKey]*poolEntry),
 		creating:    make(map[poolKey]chan struct{}),
 		failures:    make(map[poolKey]error),
-		discovering: make(map[poolSEKey]chan struct{}),
-		secureElems: make(map[poolSEKey][]SE),
-		retired:     make(map[*modem.Modem]struct{}),
+		discovering: make(map[poolSlot]chan struct{}),
+		secureElems: make(map[poolSlot][]SE),
 	}
 	unsubscribe, err := registry.Subscribe(ctx, func(event modem.ModemEvent) error {
 		pool.handleModemEvent(ctx, event)
@@ -139,16 +133,6 @@ func (p *Pool) Acquire(ctx context.Context, m *modem.Modem, seID string) (*Lease
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	p.mu.Lock()
-	if p.closeDone != nil {
-		p.mu.Unlock()
-		return nil, errPoolClosed
-	}
-	if p.isRetiredLocked(m) {
-		p.mu.Unlock()
-		return nil, errPoolModemRetired
-	}
-	p.mu.Unlock()
 	seID = strings.TrimSpace(seID)
 	if seID == "" {
 		return nil, ErrSERequired
@@ -159,7 +143,7 @@ func (p *Pool) Acquire(ctx context.Context, m *modem.Modem, seID string) (*Lease
 	}
 	for _, target := range targets {
 		if target.se.ID == seID {
-			client, err := p.acquireTarget(ctx, m, target)
+			client, err := p.acquireTarget(ctx, target)
 			if err != nil {
 				return nil, err
 			}
@@ -183,13 +167,13 @@ func (p *Pool) entry(key poolKey) *poolEntry {
 
 func (p *Pool) createAndLease(ctx context.Context, key poolKey, aid []byte) (*Lease, error) {
 	p.mu.Lock()
-	if p.closeDone != nil {
+	if err := p.admissionErrorLocked(key.modem); err != nil {
 		p.mu.Unlock()
-		return nil, errPoolClosed
+		return nil, err
 	}
-	if p.isRetiredLocked(key.modem) {
+	if key.modem.SIMIdentity() != key.activation {
 		p.mu.Unlock()
-		return nil, errPoolModemRetired
+		return nil, errSIMSlotChanged
 	}
 	if err := p.failures[key]; err != nil {
 		p.mu.Unlock()
@@ -217,8 +201,7 @@ func (p *Pool) createAndLease(ctx context.Context, key poolKey, aid []byte) (*Le
 	p.wg.Add(1)
 	defer p.wg.Done()
 	defer p.finishCreation(key, ready)
-	seKey := poolSEKey{modem: key.modem, slot: key.slot}
-	ctx, finish := p.beginOperationLocked(ctx, seKey)
+	ctx, finish := p.beginOperationLocked(ctx, key.poolSlot)
 	p.mu.Unlock()
 
 	client, err := p.openAndLease(ctx, key, aid)
@@ -229,24 +212,13 @@ func (p *Pool) createAndLease(ctx context.Context, key poolKey, aid []byte) (*Le
 // reservations only after the pool accepts the client for this SIM activation.
 func (p *Pool) openAndLease(ctx context.Context, key poolKey, aid []byte) (*Lease, error) {
 	current := p.store.Snapshot()
-	releaseSIMSlot, err := key.modem.ReserveSIMSlot(ctx)
+	reservation, err := reserveChannel(ctx, key.modem)
 	if err != nil {
-		return nil, fmt.Errorf("reserve pooled LPA SIM slot: %w", err)
-	}
-	activeSlot, err := modem.ActiveSIMSlot(key.modem)
-	if err != nil {
-		releaseSIMSlot()
 		return nil, err
 	}
-	if activeSlot != key.slot {
-		releaseSIMSlot()
+	if reservation.slot != key.slot || key.modem.SIMIdentity() != key.activation {
+		reservation.release()
 		return nil, errSIMSlotChanged
-	}
-
-	lockKey := lpaLockKey(key.modem, key.slot)
-	if err := operationLocks.LockContext(ctx, lockKey); err != nil {
-		releaseSIMSlot()
-		return nil, fmt.Errorf("reserve LPA client: %w", err)
 	}
 	client, err := newClientForSlot(ctx, modemClientConfig{
 		modem:    key.modem,
@@ -258,17 +230,19 @@ func (p *Pool) openAndLease(ctx context.Context, key poolKey, aid []byte) (*Leas
 	abortCreation := func(cause error) (*Lease, error) {
 		p.mu.Unlock()
 		var closeErr error
-		if modem.SIMCleanupContext(ctx).Err() != nil {
+		if modem.SIMCleanupContext(ctx).Err() != nil || errors.Is(cause, errSIMSlotChanged) {
 			closeErr = client.discard()
 		} else {
 			closeErr = client.Close()
 		}
-		operationLocks.Unlock(lockKey)
-		releaseSIMSlot()
+		reservation.release()
 		return nil, errors.Join(cause, closeErr)
 	}
 	if cause := context.Cause(ctx); cause != nil {
 		return abortCreation(errors.Join(cause, err))
+	}
+	if key.modem.SIMIdentity() != key.activation {
+		return abortCreation(errors.Join(errSIMSlotChanged, err))
 	}
 	if err != nil {
 		if errors.Is(err, errCacheableNoSupportedAID) {
@@ -279,10 +253,10 @@ func (p *Pool) openAndLease(ctx context.Context, key poolKey, aid []byte) (*Leas
 		}
 		return abortCreation(err)
 	}
-	entry := newPoolEntry(p, key, client, lockKey)
+	entry := newPoolEntry(p, key, client, reservation.key)
 	p.entries[key] = entry
 	p.mu.Unlock()
-	return newPoolLease(ctx, entry, releaseSIMSlot), nil
+	return newPoolLease(ctx, entry, reservation.releaseSIMSlot), nil
 }
 
 func (p *Pool) finishCreation(key poolKey, ready chan<- struct{}) {

@@ -14,6 +14,9 @@ import (
 
 var ErrProfileIDMissing = errors.New("profile id is missing")
 
+// ErrModemRetired indicates that an operation needs a replacement generation.
+var ErrModemRetired = errors.New("modem generation is retired")
+
 // Modem is Sigmo's API adapter around one process-owned wwan-go modem.
 type Modem struct {
 	// Only the registry device loop retries these ports after startup.
@@ -33,7 +36,7 @@ type Modem struct {
 	failureOnce    sync.Once
 	networkState   atomic.Uint64
 	onFailure      func(error)
-	onSIMChange    func(uint32, string)
+	onSIMChange    func(SIMIdentity)
 	onNumberChange func()
 	numberNotifyMu sync.Mutex
 	notifiedSIM    SIMIdentity
@@ -209,6 +212,30 @@ func (m *Modem) Done() <-chan struct{} {
 	return m.done
 }
 
+// Retired reports whether this generation has stopped admitting work.
+// Its transports remain open until lifecycle subscribers release their clients.
+func (m *Modem) Retired() bool {
+	select {
+	case <-m.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// retire invalidates the generation before any subscriber can observe its
+// replacement. Closing the transports is a separate, potentially blocking step.
+func (m *Modem) retire() {
+	s := &m.simSlot
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.Retired() {
+		return
+	}
+	close(m.done)
+	s.interruptOperationsLocked(ErrModemRetired)
+}
+
 // NetworkStateVersion changes after a successful radio, SIM, or registration
 // mutation. Consumers can bind short-lived cached observations to the modem
 // state which produced them without reading radio settings on every request.
@@ -239,11 +266,8 @@ func (m *Modem) Close() error {
 	if m == nil {
 		return nil
 	}
-	m.doneOnce.Do(func() {
-		m.done = make(chan struct{})
-	})
+	m.retire()
 	m.closeOnce.Do(func() {
-		close(m.done)
 		m.runtimeMu.Lock()
 		m.simRevision++
 		m.imsNumber = ""

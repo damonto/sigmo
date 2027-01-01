@@ -28,8 +28,7 @@ func (c *localCard) OpenLogicalChannel(aid []byte) (byte, error) {
 }
 
 func localTarget(m *modem.Modem) poolTarget {
-	identity := m.SIMIdentity()
-	return poolTarget{se: defaultSE, slot: 1, activation: &identity}
+	return poolTarget{se: defaultSE, poolSlot: currentPoolSlot(m, 1)}
 }
 
 func TestManagedLeaseFollowsSocketLifetime(t *testing.T) {
@@ -39,7 +38,7 @@ func TestManagedLeaseFollowsSocketLifetime(t *testing.T) {
 	p := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	for _, invalidate := range []bool{false, true} {
 		card := &localCard{}
-		lease, err := p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+		lease, err := p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 			return card, nil
 		})
 		if err != nil {
@@ -48,7 +47,7 @@ func TestManagedLeaseFollowsSocketLifetime(t *testing.T) {
 		if lease.Reader() != (modem.CardReader{Slot: 1, Managed: true}) || !bytes.Equal(card.aid, euicclpa.GSMAISDRApplicationAID) {
 			t.Fatal("local lease did not select the standard ISD-R on the reserved slot")
 		}
-		if err := p.invalidateSIMSlots(ctx, m, 1); err != nil {
+		if err := p.invalidateSIMSlot(ctx, m, 1); err != nil {
 			t.Fatal(err)
 		}
 		if err := lease.owner.operation.context().Err(); err != nil {
@@ -77,7 +76,7 @@ func TestManagedLeaseRejectsChangedOwnershipAndNeverProbesOtherAIDs(t *testing.T
 	m := &modem.Modem{EquipmentIdentifier: t.Name()}
 	p := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	physical := &fakeSmartCardChannel{}
-	_, err := p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	_, err := p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		return physical, nil
 	})
 	if !errors.Is(err, errSIMSlotChanged) || physical.disconnects != 1 {
@@ -85,7 +84,7 @@ func TestManagedLeaseRejectsChangedOwnershipAndNeverProbesOtherAIDs(t *testing.T
 	}
 	opens := 0
 	card := &localCard{fakeSmartCardChannel: fakeSmartCardChannel{openLogicalChannelErr: modem.ErrAIDNotSupported}}
-	_, err = p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	_, err = p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		opens++
 		return card, nil
 	})
@@ -108,7 +107,7 @@ func TestManagedLeaseShutdownCancelsAndWaits(t *testing.T) {
 	m := &modem.Modem{EquipmentIdentifier: t.Name()}
 	p := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	card := &localCard{}
-	lease, err := p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) { return card, nil })
+	lease, err := p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) { return card, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +149,7 @@ func TestManagedLeaseRejectsReplacementActivation(t *testing.T) {
 	}
 	m.InvalidateSIMActivation()
 	release()
-	_, err = p.acquireManaged(ctx, m, stale, func(context.Context) (driver.SmartCardChannel, error) {
+	_, err = p.acquireManaged(ctx, stale, func(context.Context) (driver.SmartCardChannel, error) {
 		t.Fatal("opened a channel for a stale target")
 		return nil, nil
 	})
@@ -158,14 +157,14 @@ func TestManagedLeaseRejectsReplacementActivation(t *testing.T) {
 		t.Fatalf("stale discovery: %v", err)
 	}
 	card := &localCard{}
-	_, err = p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	_, err = p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		m.InvalidateSIMActivation()
 		return card, nil
 	})
 	if !errors.Is(err, errSIMSlotChanged) || card.disconnects != 1 || len(p.operations) != 0 {
 		t.Fatalf("stale open: err=%v disconnects=%d operations=%d", err, card.disconnects, len(p.operations))
 	}
-	lease, err := p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	lease, err := p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		return &localCard{}, nil
 	})
 	if err != nil {
@@ -185,7 +184,7 @@ func TestManagedLeaseStopsOnModemRetirement(t *testing.T) {
 	m := &modem.Modem{EquipmentIdentifier: t.Name()}
 	p := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	card := &localCard{}
-	lease, err := p.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	lease, err := p.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		return card, nil
 	})
 	if err != nil {
@@ -236,7 +235,7 @@ func TestManagedDisableApprovedSource(t *testing.T) {
 	m := &modem.Modem{EquipmentIdentifier: t.Name()}
 	pool := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	card := &provisioningCard{}
-	lease, err := pool.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	lease, err := pool.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		return card, nil
 	})
 	if err != nil {
@@ -276,7 +275,7 @@ func TestManagedProvisioningOnLeasedChannel(t *testing.T) {
 	m := &modem.Modem{EquipmentIdentifier: t.Name()}
 	pool := &Pool{store: settings.NewMemoryStore(settings.Default())}
 	card := &provisioningCard{}
-	lease, err := pool.acquireManaged(ctx, m, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
+	lease, err := pool.acquireManaged(ctx, localTarget(m), func(context.Context) (driver.SmartCardChannel, error) {
 		return card, nil
 	})
 	if err != nil {

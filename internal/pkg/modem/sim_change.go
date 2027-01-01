@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -17,6 +18,94 @@ type simChange struct {
 	refs   int
 	cancel context.CancelCauseFunc
 	modem  *Modem
+	stable ModemSnapshot
+}
+
+// InventoryEntry is a read-only display observation. While Switching is true
+// both fields describe the generation before the change, which may already
+// have retired. Resolve the current modem with Find before any operation.
+type InventoryEntry struct {
+	Modem     *Modem
+	Snapshot  ModemSnapshot
+	Switching bool
+}
+
+// Inventory returns cached observations without waiting for any SIM change.
+// Preserve the last stable entry even in the gap between two generations.
+func (r *Registry) Inventory(ctx context.Context) ([]InventoryEntry, error) {
+	if err := r.ensureStarted(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return nil, errRegistryClosed
+	}
+	entries := make([]InventoryEntry, 0, len(r.modems))
+	for _, m := range r.modems {
+		if r.simChanges[strings.TrimSpace(m.EquipmentIdentifier)] == nil {
+			entries = append(entries, InventoryEntry{Modem: m, Snapshot: m.Snapshot()})
+		}
+	}
+	for _, change := range r.simChanges {
+		entries = append(entries, change.inventoryEntry())
+	}
+	return entries, ctx.Err()
+}
+
+// InventoryByID returns the same observation as Inventory for one modem.
+// A pending switch can outlive the original generation's registry membership.
+func (r *Registry) InventoryByID(ctx context.Context, id string) (InventoryEntry, error) {
+	if err := r.ensureStarted(ctx); err != nil {
+		return InventoryEntry{}, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return InventoryEntry{}, errRegistryClosed
+	}
+	id = strings.TrimSpace(id)
+	if change := r.simChanges[id]; change != nil {
+		return change.inventoryEntry(), ctx.Err()
+	}
+	m, err := r.findModemLocked(id)
+	if err != nil {
+		return InventoryEntry{}, err
+	}
+	return InventoryEntry{Modem: m, Snapshot: m.Snapshot()}, ctx.Err()
+}
+
+func (change *simChange) inventoryEntry() InventoryEntry {
+	// Callers may enrich the snapshot independently throughout the switch.
+	snapshot := change.stable
+	snapshot.SIM = cloneSIM(change.modem, snapshot.SIM)
+	snapshot.SIMSlots = slices.Clone(snapshot.SIMSlots)
+	snapshot.Slots = slices.Clone(snapshot.Slots)
+	for i, slot := range snapshot.Slots {
+		snapshot.Slots[i] = cloneSIM(change.modem, slot)
+	}
+	return InventoryEntry{Modem: change.modem, Snapshot: snapshot, Switching: true}
+}
+
+// Models returns display model names by equipment ID, including devices being
+// re-enumerated. It reads only immutable fields and never acquires a SIM lock.
+func (r *Registry) Models(ctx context.Context) (map[string]string, error) {
+	if err := r.ensureStarted(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return nil, errRegistryClosed
+	}
+	models := make(map[string]string, len(r.modems))
+	for _, m := range r.modems {
+		models[m.EquipmentIdentifier] = m.Model
+	}
+	for _, change := range r.simChanges {
+		models[change.modem.EquipmentIdentifier] = change.modem.Model
+	}
+	return models, ctx.Err()
 }
 
 // WithSIMChange serializes SIM changes for one device across modem generations.
@@ -137,7 +226,7 @@ func (r *Registry) holdSIMChangeLocked(current *Modem) *simChange {
 	}
 	change := r.simChanges[id]
 	if change == nil {
-		change = &simChange{done: make(chan struct{}), modem: current}
+		change = &simChange{done: make(chan struct{}), modem: current, stable: current.Snapshot()}
 		r.simChanges[id] = change
 	}
 	change.refs++
