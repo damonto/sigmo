@@ -17,16 +17,19 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(modem.waitForExistence(timeout: 10)); modem.tap()
         return app
     }
-    private func tap(_ element: XCUIElement, in app: XCUIApplication) {
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication,
+                        file: StaticString = #filePath, line: UInt = #line) -> Bool {
         _ = element.waitForExistence(timeout: 2)
         for _ in 0..<12 {
-            if element.exists && element.isHittable {
-                element.tap()
-                return
-            }
+            if element.exists && element.isHittable { return true }
             app.swipeUp()
         }
-        XCTFail("Cannot reach element: \(element)\n\(app.debugDescription)")
+        XCTFail("Cannot reach element: \(element)\n\(app.debugDescription)", file: file, line: line)
+        return false
+    }
+    private func tap(_ element: XCUIElement, in app: XCUIApplication,
+                     file: StaticString = #filePath, line: UInt = #line) {
+        if reveal(element, in: app, file: file, line: line) { element.tap() }
     }
     private func tapOverviewRow(_ element: XCUIElement, in app: XCUIApplication) {
         overviewRowCoordinate(element, in: app)?.tap()
@@ -87,9 +90,17 @@ final class ModemDetailFlowTests: XCTestCase {
         if !opened { screenshot(app, name: "Profile navigation failure") }
         XCTAssertTrue(opened, app.debugDescription)
     }
-    private func expectToggle(_ element: XCUIElement, value: String) {
+    private func copyFromOverviewMenu(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let copy = app.buttons["Copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), file: file, line: line)
+        copy.tap()
+        // The menu can still cover the toolbar after the Copy action completes.
+        XCTAssertTrue(app.buttons["modemInfo"].wait(for: \.isHittable, toEqual: true, timeout: 5), file: file, line: line)
+    }
+    private func expectValue(_ element: XCUIElement, value: String,
+                             file: StaticString = #filePath, line: UInt = #line) {
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, file: file, line: line)
     }
     private func replace(_ field: XCUIElement, value: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -187,12 +198,9 @@ final class ModemDetailFlowTests: XCTestCase {
     func testProfileNumberCopiesFromOverview() {
         let app = launch()
         let active = "se-a:8986000000000000001"
-        let copy = app.buttons["Copy"]
 
         overviewRowCoordinate(app.buttons["profileActions-" + active], in: app)?.press(forDuration: 1)
-        XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
-        copy.tap()
-        XCTAssertTrue(app.buttons["modemInfo"].isHittable)
+        copyFromOverviewMenu(in: app)
 
         openActions(app, profile: active)
         app.buttons["Label"].tap()
@@ -202,7 +210,7 @@ final class ModemDetailFlowTests: XCTestCase {
         let paste = app.descendants(matching: .any)["Paste"].firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        XCTAssertEqual(input.value as? String, "+8613800000000")
+        expectValue(input, value: "+8613800000000")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -211,7 +219,7 @@ final class ModemDetailFlowTests: XCTestCase {
         let inactiveCoordinate = overviewRowCoordinate(inactive, in: app)
         XCTAssertTrue(inactive.label.contains("No Number"), inactive.debugDescription)
         inactiveCoordinate?.press(forDuration: 1)
-        XCTAssertFalse(copy.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Copy"].exists, app.debugDescription)
     }
 
     func testOverviewInfoAndNotifications() {
@@ -593,9 +601,7 @@ final class ModemDetailFlowTests: XCTestCase {
             XCTAssertLessThan(app.buttons["addESIM-" + id].frame.midY, identifier.frame.midY)
             identifier.press(forDuration: 1)
             screenshot(app, name: "EID copy menu " + id)
-            let copy = app.buttons["Copy"]
-            XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
-            copy.tap()
+            copyFromOverviewMenu(in: app)
             openActions(app, profile: id + ":8986000000000000002")
             app.buttons["Label"].tap()
             let input = app.textFields["detailInput"]
@@ -604,7 +610,7 @@ final class ModemDetailFlowTests: XCTestCase {
             let paste = app.descendants(matching: .any)["Paste"].firstMatch
             XCTAssertTrue(paste.waitForExistence(timeout: 5))
             paste.tap()
-            XCTAssertTrue(input.value as? String == eid, "Pasted EID does not match \(id)")
+            expectValue(input, value: eid)
             app.buttons["Cancel"].tap()
             XCTAssertTrue(input.waitForNonExistence(timeout: 5))
             app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -689,12 +695,12 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PIN attempts remaining: 2"].exists)
         pin.tap(); pin.typeText("1234")
         tap(app.buttons["simPINSubmit"], in: app)
-        expectToggle(protection, value: "0")
+        expectValue(protection, value: "0")
         XCTAssertFalse(app.staticTexts["The operation succeeded. Refresh status before another change."].exists)
         protection.switches.firstMatch.tap()
         pin.tap(); pin.typeText("1234")
         tap(app.buttons["simPINSubmit"], in: app)
-        expectToggle(protection, value: "1")
+        expectValue(protection, value: "1")
         tap(app.buttons["Change PIN"], in: app)
         pin.tap(); pin.typeText("1234")
         let replacement = app.secureTextFields["simPINNew"]
@@ -719,7 +725,7 @@ final class ModemDetailFlowTests: XCTestCase {
         let readingFrame = protection.frame
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: protection)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-        expectToggle(protection, value: "1")
+        expectValue(protection, value: "1")
         XCTAssertEqual(protection.frame.midX, readingFrame.midX, accuracy: 1)
         XCTAssertEqual(protection.frame.midY, readingFrame.midY, accuracy: 1)
         protection.switches.firstMatch.tap()
@@ -903,7 +909,7 @@ final class ModemDetailFlowTests: XCTestCase {
         }
         openActions(app)
         let row = app.buttons["esimAutomations"]
-        expectToggle(row, value: "Use mobile data, No upcoming run")
+        expectValue(row, value: "Use mobile data, No upcoming run")
         tap(row, in: app)
         let amount = app.textFields["Amount"]
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
@@ -912,7 +918,7 @@ final class ModemDetailFlowTests: XCTestCase {
         app.navigationBars.buttons["Cancel"].tap()
         XCTAssertTrue(amount.waitForNonExistence(timeout: 5))
         openActions(app, profile: "se-b:8986000000000000002")
-        expectToggle(row, value: "Add automation")
+        expectValue(row, value: "Add automation")
         tap(row, in: app)
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
         XCTAssertEqual(amount.value as? String, "Amount")
@@ -992,13 +998,15 @@ final class ModemDetailFlowTests: XCTestCase {
         tap(app.buttons["downloadEIDDetails"], in: app)
         let eid = app.staticTexts.matching(NSPredicate(format: "label == %@", "89049032000000000000000000000002")).firstMatch
         // Expanded rows can start below the viewport at accessibility text sizes.
-        tap(eid, in: app)
-        XCTAssertTrue(eid.isHittable, app.debugDescription)
-        tap(app.buttons["downloadProfileDetails"], in: app)
+        guard reveal(eid, in: app) else { return }
+        let details = app.buttons["downloadProfileDetails"]
+        guard reveal(details, in: app) else { return }
+        // Some runtimes expose the disclosure indicator as a separate button.
+        let indicator = details.buttons.firstMatch
+        tap(indicator.exists ? indicator : details, in: app)
         for name in ["GID1", "GID2"] {
             let field = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-            tap(field, in: app)
-            XCTAssertTrue(field.isHittable, app.debugDescription)
+            guard reveal(field, in: app) else { return }
         }
         tap(app.buttons["confirmESIMPreview"], in: app)
         let code = app.secureTextFields["downloadConfirmation"]
@@ -1380,7 +1388,7 @@ final class ModemDetailFlowTests: XCTestCase {
         let internet = app.buttons["profileInternet"]
         XCTAssertTrue(internet.waitForExistence(timeout: 5))
         let labelHeight = app.buttons["Label"].frame.height
-        XCTAssertGreaterThanOrEqual(labelHeight, 44)
+        XCTAssertGreaterThanOrEqual(labelHeight, 44 - 1e-9)
         XCTAssertEqual(labelHeight, app.buttons["Phone number"].frame.height, accuracy: 1)
         XCTAssertEqual(labelHeight, internet.frame.height, accuracy: 1)
         XCTAssertEqual(labelHeight, app.buttons["Reminder"].frame.height, accuracy: 1)

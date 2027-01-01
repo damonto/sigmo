@@ -170,27 +170,30 @@ private struct ESIMNotificationRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             Image(systemName: operation.symbol)
                 .font(.system(size: iconSize)).foregroundStyle(operation.color)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        sequence
-                        iccid
-                    }.fixedSize()
-                    VStack(alignment: .leading, spacing: 4) {
-                        sequence
-                        iccid
-                    }
-                }
                 if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 6) {
-                        operationTag
-                        smdp
-                    }
+                    sequence
+                    iccid
+                    operationTag
+                    smdp
                 } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            sequence
+                            iccid
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            sequence
+                            iccid
+                        }
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         operationTag.fixedSize()
                         smdp

@@ -5,6 +5,7 @@ struct ESIMSetupPage<Content: View>: View {
     let title: String
     var description = ""
     @ViewBuilder var content: () -> Content
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         GeometryReader { geometry in
@@ -20,7 +21,7 @@ struct ESIMSetupPage<Content: View>: View {
                         Text(detailText(title)).font(.title3.bold())
                             .accessibilityAddTraits(.isHeader)
                         if !description.isEmpty {
-                            Text(description).font(.title3).foregroundStyle(.secondary)
+                            Text(description).font(.body).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -30,7 +31,8 @@ struct ESIMSetupPage<Content: View>: View {
                 }
                 // The native header moves up when the keyboard reduces the available height.
                 .padding(.top, symbol == nil ? max(112, geometry.size.height * 0.28) : (geometry.size.height > 600 ? 96 : 24))
-                .padding(.horizontal, 38).padding(.bottom, 24)
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 38)
+                .padding(.bottom, 24)
                 .frame(maxWidth: 560).frame(maxWidth: .infinity, alignment: .top)
             }
             .scrollDismissesKeyboard(.interactively)

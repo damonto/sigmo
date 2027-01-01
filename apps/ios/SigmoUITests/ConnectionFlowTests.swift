@@ -82,6 +82,11 @@ final class ConnectionFlowTests: XCTestCase {
 
     private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
 
+    private func openInternetDetails(in app: XCUIApplication) {
+        tap(app.buttons["openInternetDetails"], in: app)
+        XCTAssertTrue(app.buttons["closeInternetDetails"].waitForExistence(timeout: 5))
+    }
+
     private func replace(_ field: XCUIElement, with text: String, in app: XCUIApplication) {
         tap(field, in: app)
         // Trailing-aligned fields can put the caret before the text on a center tap.
@@ -161,7 +166,7 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["internetTrafficHeading"].firstMatch.waitForExistence(timeout: 10))
         toggle("internetConnected", in: app)
         expectToggle("internetConnected", value: "0", in: app)
-        XCTAssertFalse(app.descendants(matching: .any)["internetInterface"].exists)
+        XCTAssertFalse(app.buttons["openInternetDetails"].exists)
         let apn = app.buttons["internetAPN"]
         tap(apn, in: app)
         XCTAssertTrue(app.navigationBars["APN"].exists)
@@ -187,9 +192,9 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertTrue(app.textFields["internetAPNField"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.textFields["internetAPNField"].isEnabled)
         back(app)
-        reveal(app.descendants(matching: .any)["internetInterface"].firstMatch, in: app)
+        openInternetDetails(in: app)
         XCTAssertEqual(app.descendants(matching: .any)["internetInterface"].firstMatch.value as? String, "wwan0")
-        capture(app, name: "Internet main page connection details")
+        capture(app, name: "Internet connection details")
         reveal(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "IP Information")).firstMatch, in: app)
         reveal(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Public Network")).firstMatch, in: app)
         let publicIP = app.descendants(matching: .any)["internetPublicIP"].firstMatch
@@ -248,6 +253,7 @@ final class ConnectionFlowTests: XCTestCase {
         toggle("internetConnected", in: app)
         expectToggle("internetConnected", value: "1", in: app)
 
+        openInternetDetails(in: app)
         let rows = app.descendants(matching: .any)
         for id in ["internetInterface", "internetIPInterface"] {
             let interfaces = rows[id].firstMatch
@@ -599,7 +605,8 @@ final class ConnectionFlowTests: XCTestCase {
                                  ("profileWiFiCalling", "wifiCallingEnabled"), ("profileVoLTE", "volteEnabled")] {
             tap(app.buttons[entry], in: app)
             reveal(app.switches[control], in: app)
-            XCTAssertGreaterThanOrEqual(app.switches[control].frame.height, 44)
+            // Accessibility coordinate conversion can round a 44-point row slightly below 44.
+            XCTAssertGreaterThanOrEqual(app.switches[control].frame.height, 44 - 1e-9)
             if entry == "profileWiFiCalling" {
                 toggle(control, in: app)
                 tap(app.alerts.buttons["confirmWiFiCalling"].firstMatch, in: app)
@@ -625,8 +632,14 @@ final class ConnectionFlowTests: XCTestCase {
                     reveal(app.switches["internetAlwaysOn"], in: app)
                     try audit(app, name: variant + " Internet options", types: types)
                 }
-                reveal(app.descendants(matching: .any)["internetInterface"].firstMatch, in: app)
-                try audit(app, name: variant + " Internet details", types: types)
+                openInternetDetails(in: app)
+                let interface = app.descendants(matching: .any)["internetInterface"].firstMatch
+                XCTAssertTrue(interface.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertEqual(interface.value as? String, "wwan0")
+                try audit(app, name: variant + " Internet details")
+                let done = app.buttons["closeInternetDetails"]
+                done.tap()
+                XCTAssertTrue(done.waitForNonExistence(timeout: 5))
             }
             back(app)
         }

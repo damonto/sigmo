@@ -12,6 +12,7 @@ struct InternetView: View {
     @State private var state: InternetState
     @State private var traffic = InternetTrafficState()
     @State private var action: ConnectionAction<Action>?
+    @State private var showsConnectionDetails = false
     @State private var publicRetry = 0
     @State private var dnsFieldFrame = CGRect.zero
     @FocusState private var dnsFocused: Bool
@@ -26,10 +27,14 @@ struct InternetView: View {
         return state.scope.detail.simTarget
     }
 
+    private var liveTraffic: InternetTrafficState? {
+        guard let target = trafficTarget, traffic.connectedTarget == target,
+              traffic.sessionID == state.connection?.sessionID else { return nil }
+        return traffic
+    }
+
     var body: some View {
         let target = trafficTarget
-        let liveTraffic = target != nil && traffic.connectedTarget == target
-            && traffic.sessionID == state.connection?.sessionID ? traffic : nil
         let lookup = state.connection.flatMap(\.sessionID).map { PublicLookup(sessionID: $0, retry: publicRetry) }
         let action = action
         // Reopening the page can overlap a DNS save started by the previous page.
@@ -46,10 +51,20 @@ struct InternetView: View {
                 dualSettings(connection)
                 dnsSetting
                 configuration
-                if connection.connected { connectionDetails(connection, liveTraffic: liveTraffic) }
             }
         }
         .navigationTitle("connection.internet")
+        .toolbar {
+            if state.connected {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("connection.details", systemImage: "info.circle") {
+                        dnsFocused = false
+                        showsConnectionDetails = true
+                    }
+                    .accessibilityIdentifier("openInternetDetails")
+                }
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
             if !dnsFieldFrame.contains(tap.location) { dnsFocused = false }
@@ -78,8 +93,32 @@ struct InternetView: View {
         .onChange(of: dnsFocused) { _, focused in
             if !focused { state.commitDNSEdit() }
         }
+        .onChange(of: state.connected) { _, connected in
+            if !connected { showsConnectionDetails = false }
+        }
         .onDisappear { state.commitDNSEdit() }
-        .detailErrorAlert($state.failure)
+        .detailErrorAlert(Binding(get: { showsConnectionDetails ? nil : state.failure }, set: { state.failure = $0 }))
+        .sheet(isPresented: $showsConnectionDetails) { detailsSheet }
+    }
+
+    private var detailsSheet: some View {
+        NavigationStack {
+            Form {
+                if let connection = state.connection, connection.connected {
+                    connectionDetails(connection, liveTraffic: liveTraffic)
+                }
+            }
+            .navigationTitle("connection.details")
+            .navigationBarTitleDisplayMode(.inline)
+            .refreshable { await state.reload() }
+            .detailErrorAlert($state.failure)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("common.done") { showsConnectionDetails = false }
+                        .accessibilityIdentifier("closeInternetDetails")
+                }
+            }
+        }
     }
 
     @ViewBuilder private var connectionOptions: some View {
@@ -197,7 +236,7 @@ struct InternetView: View {
         let sample = dual == nil ? nil : liveTraffic?.history.latest
         let paths = dual?.connectedPaths
         let interfaces = paths?.map(\.interfaceName).filter { !$0.isEmpty }.joined(separator: ", ") ?? connection.interfaceName
-        Section("connection.details") {
+        Section {
             valueRow(title: "connection.interface", value: interfaces, copyable: true)
                 .accessibilityIdentifier("internetInterface")
             ConnectionDuration(seconds: connection.durationSeconds, observedAt: state.observedAt) { value in

@@ -41,7 +41,9 @@ struct DetailEditRow: View {
             HStack(spacing: 8) {
                 LabeledContent {
                     if !value.isEmpty {
-                        Text(value).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Text(value)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 } label: {
                     Text(detailText(title))
