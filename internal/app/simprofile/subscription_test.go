@@ -1,4 +1,4 @@
-package server
+package simprofile
 
 import (
 	"context"
@@ -23,7 +23,7 @@ func TestSIMProfileSubscription(t *testing.T) {
 	})
 	current := &modem.Modem{EquipmentIdentifier: "modem", SIM: &modem.SIM{Identifier: "sim-a"}, Number: "+100"}
 	registry := &profileRegistry{present: map[string]*modem.Modem{"modem": current}}
-	unsubscribe, err := subscribeSIMProfiles(ctx, registry, store)
+	unsubscribe, err := Subscribe(ctx, registry, store)
 	if err != nil {
 		t.Fatal(err)
 	}

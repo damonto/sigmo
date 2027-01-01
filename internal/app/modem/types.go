@@ -46,6 +46,7 @@ type ModemSettingsResponse struct {
 
 type ModemResponse struct {
 	modemstatus.Fields
+	Switching bool `json:"switching,omitempty" jsonschema:"the displayed SIM is the last stable observation during a SIM change"`
 
 	Manufacturer       string                     `json:"manufacturer" jsonschema:"modem manufacturer reported by the device"`
 	ID                 string                     `json:"id" jsonschema:"modem IMEI; use this exact value as modemId in other tools"`

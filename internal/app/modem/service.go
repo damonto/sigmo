@@ -8,9 +8,7 @@ import (
 
 	"github.com/damonto/sigmo/internal/app/modemstatus"
 	"github.com/damonto/sigmo/internal/pkg/internet"
-	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
-	"github.com/damonto/sigmo/internal/pkg/reminder"
 	"github.com/damonto/sigmo/internal/pkg/settings"
 	"github.com/damonto/sigmo/internal/pkg/storage"
 )
@@ -21,8 +19,6 @@ type Config struct {
 	Store              *settings.Store
 	Registry           *mmodem.Registry
 	Internet           *internet.Connector
-	Reminders          *reminder.Scheduler
-	LPA                *lpa.Pool
 	OverviewExtensions []modemstatus.Extension
 }
 
@@ -51,10 +47,6 @@ func New(cfg Config) *Service {
 	catalog := newCatalog(cfg.Store, cfg.Registry, cfg.OverviewExtensions...)
 	catalog.storage = cfg.Storage
 	catalog.internet = cfg.Internet
-	catalog.reminders = cfg.Reminders
-	if cfg.LPA != nil {
-		catalog.profiles = cfg.LPA
-	}
 	return &Service{
 		registry: cfg.Registry,
 		catalog:  catalog,

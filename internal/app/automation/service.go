@@ -112,7 +112,7 @@ func (s *Service) Update(ctx context.Context, profileID, id string, schedule Sch
 	if err != nil {
 		return Task{}, err
 	}
-	if line.ModemID == record.ModemID && line.SEID == record.SEID && line.DeletionState != "" {
+	if line.ModemID == record.ModemID && line.SEID == record.SEID && line.DeletionState != storage.ProfileDeletionNone {
 		return Task{}, ErrLineUnavailable
 	}
 	if err := setSchedule(&record, schedule, s.now()); err != nil {

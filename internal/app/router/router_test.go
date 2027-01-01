@@ -14,16 +14,19 @@ import (
 
 	"github.com/damonto/sigmo/internal/app/call"
 	"github.com/damonto/sigmo/internal/app/esimtransfer"
+	"github.com/damonto/sigmo/internal/app/euicc"
 	"github.com/damonto/sigmo/internal/app/feature"
 	"github.com/damonto/sigmo/internal/app/httpapi"
 	appmodem "github.com/damonto/sigmo/internal/app/modem"
 	"github.com/damonto/sigmo/internal/app/network"
 	"github.com/damonto/sigmo/internal/app/websheet"
 	"github.com/damonto/sigmo/internal/pkg/license"
+	"github.com/damonto/sigmo/internal/pkg/message"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/networkprefs"
 	"github.com/damonto/sigmo/internal/pkg/settings"
 	"github.com/damonto/sigmo/internal/pkg/storage"
+	"github.com/damonto/sigmo/internal/pkg/ussd"
 )
 
 func TestCapabilitiesContainOnlyLicensedFeatures(t *testing.T) {
@@ -203,10 +206,13 @@ func newTestConfig(t *testing.T) RegisterConfig {
 	t.Cleanup(networkHandler.Close)
 	store := settings.NewMemoryStore(settings.Default())
 	return RegisterConfig{
-		Modems:  appmodem.New(appmodem.Config{Store: store, Storage: db}),
-		Store:   store,
-		Storage: db,
-		Network: networkHandler,
+		Modems:   appmodem.New(appmodem.Config{Store: store, Storage: db}),
+		EUICC:    euicc.New(nil, nil),
+		Messages: message.New(db, nil),
+		USSD:     ussd.New(nil),
+		Store:    store,
+		Storage:  db,
+		Network:  networkHandler,
 	}
 }
 
@@ -239,6 +245,7 @@ func TestRESTResourceBindingsKeepAuthentication(t *testing.T) {
 		{http.MethodPost, "/network-scans", "/network-scans"},
 		{http.MethodGet, "/network-scans/scan", "/network-scans/:scanID"},
 		{http.MethodPost, "/messages", "/messages"},
+		{http.MethodPost, "/ussd", "/ussd"},
 	} {
 		t.Run(resource.method+" "+resource.path, func(t *testing.T) {
 			rec := httptest.NewRecorder()

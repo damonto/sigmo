@@ -114,6 +114,83 @@ func TestRecordSIMProfile(t *testing.T) {
 	}
 }
 
+func TestRecordSIMProfilesRollsBackMetadataAndHistoryTogether(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	message := Message{ProfileID: "first", Source: MessageSourceModem, ExternalKey: "old", Sender: "sender", Incoming: true}
+	if _, err := s.InsertMessage(ctx, message); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.db.ExecContext(ctx, `CREATE TRIGGER fail_second_profile BEFORE INSERT ON sim_profiles
+		WHEN NEW.profile_id = 'second' BEGIN SELECT RAISE(ABORT, 'unavailable'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := []SIMProfile{
+		{ProfileID: "first", ModemID: "modem", Number: "+100", Label: "First", DisplayKnown: true},
+		{ProfileID: "second", ModemID: "modem", Number: "+200"},
+	}
+	check := func(committed bool) {
+		t.Helper()
+		profiles, err := s.SIMProfileSummaries(ctx, []string{"first", "second"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, firstExists := profiles["first"]
+		second, secondExists := profiles["second"]
+		if !firstExists || secondExists != committed {
+			t.Fatalf("committed=%v: profiles = %+v", committed, profiles)
+		}
+		var modemID string
+		if committed {
+			modemID = "modem"
+			if first.Number != "+100" || first.Display == nil || first.Display.Label != "First" || second.Number != "+200" {
+				t.Fatalf("incomplete batch: %+v", profiles)
+			}
+		} else if first != (SIMProfileSummary{}) {
+			t.Fatalf("partial profile survived rollback: %+v", first)
+		}
+		history, err := s.ListByParticipant(ctx, "first", "sender")
+		if err != nil || len(history) != 1 || history[0].ModemID != modemID {
+			t.Fatalf("committed=%v: history = %+v, %v", committed, history, err)
+		}
+	}
+	if err := s.RecordSIMProfiles(ctx, batch); err == nil {
+		t.Fatal("expected the second record to fail")
+	}
+	check(false)
+	if _, err := s.db.ExecContext(ctx, "DROP TRIGGER fail_second_profile"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.RecordSIMProfiles(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+	}
+}
+
+func TestSlotObservationPreservesConfirmedSIMDisplay(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	profile := SIMProfile{
+		ProfileID: "sim-a", ModemID: "modem", Label: "Travel", Icon: "travel-icon",
+		DisplayKnown: true, DisplayRevision: s.SIMDisplayRevision(),
+	}
+	if err := s.RecordSIMProfile(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordSIMProfile(ctx, SIMProfile{
+		ProfileID: profile.ProfileID, ModemID: profile.ModemID, Label: "Carrier", Kind: ProfileKindPhysical,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	display, known, err := s.ReadSIMDisplay(ctx, profile.ProfileID)
+	if err != nil || !known || display != (SIMDisplay{Label: profile.Label, Icon: profile.Icon}) {
+		t.Fatalf("display after slot observation = %+v, known %t, error %v", display, known, err)
+	}
+}
+
 func TestSIMDisplayRejectsReadsStartedBeforeInvalidation(t *testing.T) {
 	for _, refreshFirst := range []bool{false, true} {
 		name := "cache remains invalid"

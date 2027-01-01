@@ -40,6 +40,7 @@ type modemsOutput struct {
 }
 
 type modemStatus struct {
+	Switching        bool   `json:"switching,omitempty" jsonschema:"a SIM change is in progress and the fields describe the last stable state"`
 	ID               string `json:"id" jsonschema:"modem IMEI"`
 	Name             string `json:"name" jsonschema:"configured modem alias, or the modem model when no alias is set"`
 	Manufacturer     string `json:"manufacturer" jsonschema:"modem manufacturer reported by the device"`
@@ -69,11 +70,12 @@ func (t *coreTools) listAuthorizedModems(ctx context.Context, _ *mcp.CallToolReq
 }
 
 func (t *coreTools) getModemStatus(ctx context.Context, _ *mcp.CallToolRequest, _ mcpauth.Grant, input modemInput) (modemOutput, error) {
-	value, err := t.modems.Modem(ctx, input.ModemID)
+	value, err := t.modems.Snapshot(ctx, input.ModemID)
 	if err != nil {
 		return modemOutput{}, OperationError("get modem status", err)
 	}
 	return modemOutput{Modem: modemStatus{
+		Switching:        value.Switching,
 		ID:               value.ID,
 		Name:             value.Name,
 		Manufacturer:     value.Manufacturer,
@@ -86,7 +88,8 @@ func (t *coreTools) getModemStatus(ctx context.Context, _ *mcp.CallToolRequest, 
 }
 
 type simCardsOutput struct {
-	SIMs []appmodem.SlotResponse `json:"sims" jsonschema:"SIM cards reported by the modem"`
+	Switching bool                    `json:"switching,omitempty" jsonschema:"a SIM change is in progress and the slots describe the last stable state"`
+	SIMs      []appmodem.SlotResponse `json:"sims" jsonschema:"SIM cards reported by the modem"`
 }
 
 func (t *coreTools) listSIMCards(ctx context.Context, _ *mcp.CallToolRequest, _ mcpauth.Grant, input modemInput) (simCardsOutput, error) {
@@ -100,7 +103,7 @@ func (t *coreTools) listSIMCards(ctx context.Context, _ *mcp.CallToolRequest, _ 
 	} else if sims == nil {
 		sims = []appmodem.SlotResponse{}
 	}
-	return simCardsOutput{SIMs: sims}, nil
+	return simCardsOutput{SIMs: sims, Switching: value.Switching}, nil
 }
 
 func (t *coreTools) listSecureElements(ctx context.Context, _ *mcp.CallToolRequest, _ mcpauth.Grant, input modemInput) (*appeuicc.SEsResponse, error) {

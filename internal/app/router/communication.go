@@ -10,14 +10,14 @@ import (
 )
 
 func (deps *RegisterConfig) registerMessages(protected *echo.Group) {
-	messages := message.New(deps.Registry, deps.Storage, deps.MessageRoute)
+	messages := message.New(deps.Registry, deps.Storage, deps.Messages)
 	protected.GET("/conversations", messages.Conversations)
 	protected.GET("/conversations/:conversationId/messages", messages.ConversationMessages)
 	protected.PATCH("/conversations/:conversationId", messages.UpdateConversation)
 	protected.DELETE("/conversations/:conversationId", messages.DeleteConversation)
 	protected.POST("/modems/:id/messages", messages.Send)
 
-	sessions := ussd.New(deps.Registry, deps.USSDRoute)
+	sessions := ussd.New(deps.Registry, deps.USSD)
 	protected.POST("/modems/:id/ussd", sessions.Execute)
 }
 

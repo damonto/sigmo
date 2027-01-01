@@ -22,10 +22,11 @@ const executeTimeout = time.Minute
 
 var errExecuteTimeout = errors.New("ussd request timed out, please retry")
 
-func New(registry *mmodem.Registry, route pussd.Route) *Handler {
+// New uses the server's executor for USSD sessions.
+func New(registry *mmodem.Registry, executor *pussd.Executor) *Handler {
 	return &Handler{
 		registry: registry,
-		ussd:     pussd.New(route),
+		ussd:     executor,
 	}
 }
 

@@ -31,16 +31,28 @@ func profileIconDataURL(icon sgp22.ProfileIcon) string {
 	return fmt.Sprintf("data:%s;base64,%s", fileType, base64.StdEncoding.EncodeToString(icon))
 }
 
+// ProfileDisplay returns the user-facing name and embedded icon of a card profile.
+func ProfileDisplay(info *sgp22.ProfileInfo) (label, icon string) {
+	return profileDisplayName(info), profileIconDataURL(info.Icon)
+}
+
 func profileResponseFrom(info *sgp22.ProfileInfo, seID, seLabel, seEID string) Profile {
+	profile := DescribeProfile(info)
+	profile.SEID = seID
+	profile.SELabel = seLabel
+	profile.EID = seEID
+	return profile
+}
+
+// DescribeProfile returns the metadata reported by a card for inventory and provisioning.
+func DescribeProfile(info *sgp22.ProfileInfo) Profile {
+	label, icon := ProfileDisplay(info)
 	return Profile{
-		SEID:                seID,
-		SELabel:             seLabel,
-		EID:                 seEID,
-		Name:                profileDisplayName(info),
+		Name:                label,
 		ServiceProviderName: info.ServiceProviderName,
 		ICCID:               info.ICCID.String(),
 		ISDPAID:             info.ISDPAID.String(),
-		Icon:                profileIconDataURL(info.Icon),
+		Icon:                icon,
 		ProfileName:         info.ProfileName,
 		ProfileNickname:     info.ProfileNickname,
 		ProfileState:        uint8(info.ProfileState),
@@ -58,9 +70,4 @@ func profileOwnerResponse(owner sgp22.OperatorId) ProfileOwner {
 		GID1: strings.ToUpper(hex.EncodeToString(owner.GID1)),
 		GID2: strings.ToUpper(hex.EncodeToString(owner.GID2)),
 	}
-}
-
-// DescribeProfile returns carrier metadata for a provisioning preview.
-func DescribeProfile(info *sgp22.ProfileInfo) Profile {
-	return profileResponseFrom(info, "", "", "")
 }

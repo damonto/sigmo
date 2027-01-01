@@ -79,7 +79,7 @@ func (e *Execution) bind(ctx context.Context, task storage.SIMAutomation) (strin
 	if device.Snapshot().SIMKind() != mmodem.SIMKindPhysical || !matches(device.SIMIdentity(), task.ProfileID) {
 		return "", ErrLineUnavailable
 	}
-	if err := e.store.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: task.ProfileID, ModemID: task.ModemID, Kind: "physical"}); err != nil {
+	if err := e.store.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: task.ProfileID, ModemID: task.ModemID, Kind: storage.ProfileKindPhysical}); err != nil {
 		return "", err
 	}
 	return "", nil
@@ -153,7 +153,7 @@ type activeLine struct {
 
 func (e *Execution) resolveLine(ctx context.Context, task storage.SIMAutomation, journal func(context.Context, restoration) error) (activeLine, string) {
 	line, err := e.store.SIMAutomationLine(ctx, task.ProfileID)
-	if err != nil || line.ModemID != task.ModemID || line.SEID != task.SEID || line.DeletionState != "" {
+	if err != nil || line.ModemID != task.ModemID || line.SEID != task.SEID || line.DeletionState != storage.ProfileDeletionNone {
 		return activeLine{}, "line_unavailable"
 	}
 	device, err := e.findModem(ctx, task.ModemID)

@@ -4,16 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
-	"sync"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 
 	"github.com/damonto/sigmo/internal/app/modemstatus"
 	"github.com/damonto/sigmo/internal/pkg/carrier"
-	"github.com/damonto/sigmo/internal/pkg/internet"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/phonenumber"
 	"github.com/damonto/sigmo/internal/pkg/reminder"
@@ -27,12 +24,10 @@ type catalog struct {
 	registry           *mmodem.Registry
 	internet           internetStatusReader
 	overviewExtensions []modemstatus.Extension
-	reminders          *reminder.Scheduler
-	profiles           activeProfileReader
 }
 
 type internetStatusReader interface {
-	Current(context.Context, *mmodem.Modem) (*internet.Connection, error)
+	ConnectedSnapshot(*mmodem.Modem) bool
 }
 
 func newCatalog(store *settings.Store, registry *mmodem.Registry, overviewExtensions ...modemstatus.Extension) *catalog {
@@ -44,68 +39,101 @@ func newCatalog(store *settings.Store, registry *mmodem.Registry, overviewExtens
 }
 
 func (c *catalog) List(ctx context.Context) ([]*ModemResponse, error) {
-	modems, err := c.registry.ReadyModems(ctx)
+	entries, err := c.registry.Inventory(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list modems: %w", err)
 	}
-	return c.buildListResponse(ctx, slices.Collect(maps.Values(modems)))
+	return c.buildListResponse(ctx, entries)
 }
 
-func (c *catalog) buildListResponse(ctx context.Context, devices []*mmodem.Modem) ([]*ModemResponse, error) {
-	response := make([]*ModemResponse, len(devices))
-	var wg sync.WaitGroup
-	for i, device := range devices {
-		wg.Go(func() {
-			modemResp, err := c.buildResponse(ctx, device)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				slog.Warn("build degraded modem overview", "imei", device.EquipmentIdentifier, "path", device.Path(), "error", err)
-				modemResp = c.buildBasicResponse(device)
-			}
-			response[i] = modemResp
-		})
+type profileMetadata struct {
+	summaries map[string]storage.SIMProfileSummary
+	reminders map[string]storage.Reminder
+}
+
+func (c *catalog) metadata(ctx context.Context, entries []mmodem.InventoryEntry) (profileMetadata, error) {
+	var data profileMetadata
+	if c.storage == nil {
+		return data, nil
 	}
-	wg.Wait()
+	var active, slots []string
+	for _, entry := range entries {
+		snapshot := entry.Snapshot
+		if id := snapshot.SIMIdentity.ICCID; id != "" {
+			active = append(active, id)
+			slots = append(slots, id)
+		}
+		for _, slot := range snapshot.Slots {
+			if slot != nil && slot.Identifier != "" && slot.Identifier != snapshot.SIMIdentity.ICCID {
+				slots = append(slots, slot.Identifier)
+			}
+		}
+	}
+	var err error
+	data.summaries, err = c.storage.SIMProfileSummaries(ctx, active)
+	if err != nil {
+		return data, err
+	}
+	data.reminders, err = c.storage.ProfileReminders(ctx, string(reminder.ProfileTypePSIM), slots)
+	return data, err
+}
+
+func (data profileMetadata) applyReminder(slot *SlotResponse) {
+	if value, ok := data.reminders[slot.Identifier]; ok {
+		details := reminder.DetailsFrom(value)
+		slot.Reminder = &details
+	}
+}
+
+func (c *catalog) buildListResponse(ctx context.Context, entries []mmodem.InventoryEntry) ([]*ModemResponse, error) {
+	data, err := c.metadata(ctx, entries)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("read cached modem metadata", "error", err)
+	}
+	response := make([]*ModemResponse, 0, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err := c.overview(ctx, entry, data)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("build degraded modem overview", "imei", resp.ID, "error", err)
+		}
+		response = append(response, resp)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(response, func(a, b *ModemResponse) int {
-		return strings.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(response, func(a, b *ModemResponse) int { return strings.Compare(a.ID, b.ID) })
 	return response, nil
 }
 
-// buildBasicResponse keeps a physically present modem visible when an
-// optional overview extension cannot be rendered. Device presence is owned
-// by the Registry, while volatile modem data comes from its runtime snapshot.
-func (c *catalog) buildBasicResponse(device *mmodem.Modem) *ModemResponse {
-	snapshot := device.Snapshot()
-	currentSettings := c.store.Snapshot()
-	alias := currentSettings.FindModem(device.EquipmentIdentifier).Alias
-	name := device.Model
-	if alias != "" {
-		name = alias
-	}
+func (c *catalog) basic(entry mmodem.InventoryEntry) *ModemResponse {
+	device, snapshot := entry.Modem, entry.Snapshot
 	resp := &ModemResponse{
 		Manufacturer:     device.Manufacturer,
 		ID:               device.EquipmentIdentifier,
 		PrimaryPort:      device.PrimaryPort,
 		FirmwareRevision: device.FirmwareRevision,
 		HardwareRevision: device.HardwareRevision,
-		Name:             name,
+		Name:             c.modemName(device.EquipmentIdentifier, device.Model),
 		Number:           snapshot.Number,
 		State:            modemStateValue(snapshot),
 		UnlockRequired:   unlockRequired(snapshot),
-		UnlockSupported:  unlockSupported(device),
+		UnlockSupported:  snapshot.SIM != nil && snapshot.SIM.PINStatus.Lock == wwanmodem.SIMLockPIN,
 		SIM:              slotResponse(snapshot.SIM),
 		Slots:            slotResponses(snapshot.Slots),
 		AirplaneMode:     snapshot.AirplaneMode(),
-		SignalQuality:    uint32(snapshot.Status.SignalQuality),
+		Switching:        entry.Switching,
 		SIMKind:          snapshot.SIMKind(),
 	}
+	if snapshot.Locked() {
+		resp.SIM = SlotResponse{}
+		resp.Slots = []SlotResponse{}
+		return resp
+	}
 	if snapshot.StatusKnown && !snapshot.AirplaneMode() {
+		resp.SignalQuality = uint32(snapshot.Status.SignalQuality)
 		resp.AccessTechnology = accessTechnologyString(snapshot.Status.Technology)
 		resp.RegistrationState = registrationStateName(snapshot.Status.Registration)
 		resp.RegisteredOperator = registeredOperator(snapshot)
@@ -113,141 +141,53 @@ func (c *catalog) buildBasicResponse(device *mmodem.Modem) *ModemResponse {
 	return resp
 }
 
-func (c *catalog) Get(ctx context.Context, modem *mmodem.Modem) (*ModemResponse, error) {
-	resp, err := c.buildResponse(ctx, modem)
+func (c *catalog) Get(ctx context.Context, entry mmodem.InventoryEntry) (*ModemResponse, error) {
+	data, err := c.metadata(ctx, []mmodem.InventoryEntry{entry})
 	if err != nil {
 		return nil, err
 	}
-	return resp, nil
+	return c.overview(ctx, entry, data)
 }
 
-func (c *catalog) buildResponse(ctx context.Context, device *mmodem.Modem) (*ModemResponse, error) {
-	snapshot := device.Snapshot()
-	if c.storage != nil && snapshot.SIMIdentity.ICCID != "" {
-		numbers, err := c.storage.SIMProfileNumbers(ctx, []string{snapshot.SIMIdentity.ICCID})
-		if err != nil {
-			return nil, err
-		}
-		if number := numbers[snapshot.SIMIdentity.ICCID]; number != "" {
-			snapshot.Number = number
-		}
-		snapshot.Number = phonenumber.NormalizeOwnNumber(snapshot.Number, carrier.Lookup(snapshot.SIM.OperatorIdentifier).Region)
+func (c *catalog) overview(ctx context.Context, entry mmodem.InventoryEntry, data profileMetadata) (*ModemResponse, error) {
+	resp := c.basic(entry)
+	snapshot := entry.Snapshot
+	summary := data.summaries[snapshot.SIMIdentity.ICCID]
+	if summary.Number != "" {
+		resp.Number = summary.Number
+	}
+	if snapshot.SIM != nil && snapshot.SIMIdentity.ICCID != "" {
+		resp.Number = phonenumber.NormalizeOwnNumber(resp.Number, carrier.Lookup(snapshot.SIM.OperatorIdentifier).Region)
 	}
 	if snapshot.Locked() {
-		return c.buildLockedResponse(device, snapshot)
+		return resp, ctx.Err()
 	}
-
-	currentSettings := c.store.Snapshot()
-	simSlots, err := c.buildSlotsResponse(ctx, snapshot)
+	if display := summary.Display; display != nil && resp.SIMKind == mmodem.SIMKindEUICC {
+		if display.Label != "" {
+			resp.SIM.Label = display.Label
+		}
+		resp.SIM.Icon = display.Icon
+	}
+	data.applyReminder(&resp.SIM)
+	for i := range resp.Slots {
+		data.applyReminder(&resp.Slots[i])
+	}
+	// A switching entry may refer to a retired generation. Never enrich it
+	// with connection state from a replacement SIM.
+	if entry.Switching {
+		return resp, ctx.Err()
+	}
+	if c.internet != nil {
+		resp.InternetConnected = c.internet.ConnectedSnapshot(entry.Modem)
+	}
+	err := c.applyOverviewExtensions(ctx, entry.Modem, resp)
+	if entry.Modem.Retired() || entry.Modem.SIMIdentity() != snapshot.SIMIdentity {
+		resp.Fields = modemstatus.Fields{}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("fetch SIM slots: %w", err)
+		return resp, err
 	}
-
-	alias := currentSettings.FindModem(device.EquipmentIdentifier).Alias
-	name := device.Model
-	if alias != "" {
-		name = alias
-	}
-	sim := slotResponse(snapshot.SIM)
-	registrationState := ""
-	if snapshot.StatusKnown {
-		registrationState = registrationStateName(snapshot.Status.Registration)
-	}
-	resp := &ModemResponse{
-		Manufacturer:       device.Manufacturer,
-		ID:                 device.EquipmentIdentifier,
-		PrimaryPort:        device.PrimaryPort,
-		FirmwareRevision:   device.FirmwareRevision,
-		HardwareRevision:   device.HardwareRevision,
-		Name:               name,
-		Number:             snapshot.Number,
-		State:              modemStateValue(snapshot),
-		UnlockRequired:     unlockRequired(snapshot),
-		UnlockSupported:    unlockSupported(device),
-		SIM:                sim,
-		Slots:              simSlots,
-		AccessTechnology:   accessTechnologyString(snapshot.Status.Technology),
-		RegistrationState:  registrationState,
-		RegisteredOperator: registeredOperator(snapshot),
-		SignalQuality:      uint32(snapshot.Status.SignalQuality),
-		AirplaneMode:       snapshot.AirplaneMode(),
-		SIMKind:            snapshot.SIMKind(),
-	}
-	if snapshot.AirplaneMode() || !snapshot.StatusKnown {
-		resp.AccessTechnology = ""
-		if snapshot.AirplaneMode() {
-			resp.RegistrationState = ""
-		}
-		resp.RegisteredOperator = RegisteredOperatorResponse{}
-		resp.SignalQuality = 0
-	}
-	c.applyInternetStatus(ctx, device, resp)
-	if resp.SIM.Reminder, err = c.reminderDetails(ctx, resp.SIM.Identifier); err != nil {
-		return nil, fmt.Errorf("read primary SIM reminder: %w", err)
-	}
-	if err := c.applyOverviewExtensions(ctx, device, resp); err != nil {
-		return nil, err
-	}
-	var displayRevision uint64
-	if c.storage != nil {
-		displayRevision = c.storage.SIMDisplayRevision()
-	}
-	freshDisplay := c.applyProfileDisplay(ctx, device, snapshot, &resp.SIM)
-	if c.storage != nil && resp.SIM.Identifier != "" && device.Snapshot().SIMIdentity == snapshot.SIMIdentity {
-		label := resp.SIM.Label
-		if !freshDisplay && snapshot.SIMKind() != mmodem.SIMKindPhysical {
-			// Only fresh card branding can update saved eSIM labels.
-			label = ""
-		}
-		if err := c.storage.RecordSIMProfile(ctx, storage.SIMProfile{
-			ProfileID: resp.SIM.Identifier, ModemID: resp.ID, Label: label,
-			Region: resp.SIM.RegionCode, Icon: resp.SIM.Icon,
-			DisplayKnown: freshDisplay, DisplayRevision: displayRevision,
-		}); err != nil {
-			return nil, fmt.Errorf("cache active SIM label: %w", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
-func (c *catalog) applyInternetStatus(ctx context.Context, device *mmodem.Modem, resp *ModemResponse) {
-	if c.internet == nil {
-		return
-	}
-	connection, err := c.internet.Current(ctx, device)
-	if err != nil {
-		slog.Warn("read modem Internet status", "imei", device.EquipmentIdentifier, "error", err)
-		return
-	}
-	resp.InternetConnected = connection != nil && connection.Status == internet.StatusConnected
-}
-
-func (c *catalog) buildLockedResponse(device *mmodem.Modem, snapshot mmodem.ModemSnapshot) (*ModemResponse, error) {
-	currentSettings := c.store.Snapshot()
-	alias := currentSettings.FindModem(device.EquipmentIdentifier).Alias
-	name := device.Model
-	if alias != "" {
-		name = alias
-	}
-	resp := &ModemResponse{
-		Manufacturer:     device.Manufacturer,
-		ID:               device.EquipmentIdentifier,
-		PrimaryPort:      device.PrimaryPort,
-		FirmwareRevision: device.FirmwareRevision,
-		HardwareRevision: device.HardwareRevision,
-		Name:             name,
-		Number:           snapshot.Number,
-		State:            modemStateValue(snapshot),
-		UnlockRequired:   unlockRequired(snapshot),
-		UnlockSupported:  unlockSupported(device),
-		AirplaneMode:     snapshot.AirplaneMode(),
-		Slots:            []SlotResponse{},
-		SIMKind:          snapshot.SIMKind(),
-	}
-	return resp, nil
+	return resp, ctx.Err()
 }
 
 func modemStateValue(snapshot mmodem.ModemSnapshot) string {
@@ -291,29 +231,6 @@ func unlockRequired(snapshot mmodem.ModemSnapshot) string {
 	return "none"
 }
 
-func unlockSupported(device *mmodem.Modem) bool {
-	snapshot := device.Snapshot()
-	return snapshot.SIM != nil && snapshot.SIM.PINStatus.Lock == wwanmodem.SIMLockPIN
-}
-
-func (c *catalog) buildSlotsResponse(ctx context.Context, snapshot mmodem.ModemSnapshot) ([]SlotResponse, error) {
-	slots := snapshot.Slots
-	if len(slots) == 0 {
-		return []SlotResponse{}, nil
-	}
-	simSlots := make([]SlotResponse, 0, len(slots))
-	for _, sim := range slots {
-		simSlots = append(simSlots, slotResponse(sim))
-		current := &simSlots[len(simSlots)-1]
-		reminderDetails, err := c.reminderDetails(ctx, sim.Identifier)
-		if err != nil {
-			return nil, fmt.Errorf("read SIM reminder for slot %d: %w", sim.Slot, err)
-		}
-		current.Reminder = reminderDetails
-	}
-	return simSlots, nil
-}
-
 func slotResponses(sims []*mmodem.SIM) []SlotResponse {
 	if len(sims) == 0 {
 		return []SlotResponse{}
@@ -343,18 +260,6 @@ func slotResponse(sim *mmodem.SIM) SlotResponse {
 		RegionCode:         carrierInfo.Region,
 		Identifier:         sim.Identifier,
 	}
-}
-
-func (c *catalog) reminderDetails(ctx context.Context, profileID string) (*reminder.Details, error) {
-	if c.reminders == nil || strings.TrimSpace(profileID) == "" {
-		return nil, nil
-	}
-	value, ok, err := c.reminders.Get(ctx, reminder.ProfileTypePSIM, profileID)
-	if err != nil || !ok {
-		return nil, err
-	}
-	details := reminder.DetailsFrom(value)
-	return &details, nil
 }
 
 func (c *catalog) applyOverviewExtensions(ctx context.Context, device *mmodem.Modem, resp *ModemResponse) error {
@@ -422,25 +327,38 @@ func registeredOperator(snapshot mmodem.ModemSnapshot) RegisteredOperatorRespons
 	}
 }
 
+// Identity is the display name and equipment ID used to select a modem.
+type Identity struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (c *catalog) modemName(id, model string) string {
+	if alias := c.store.FindModem(id).Alias; alias != "" {
+		return alias
+	}
+	return model
+}
+
 // ListIdentities returns cached modem identities without reading SIMs or connections.
-func (s *Service) ListIdentities(ctx context.Context) ([]*ModemResponse, error) {
-	devices, err := s.registry.ReadyModems(ctx)
+func (s *Service) ListIdentities(ctx context.Context) ([]Identity, error) {
+	models, err := s.registry.Models(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list modems: %w", err)
 	}
-	response := make([]*ModemResponse, 0, len(devices))
-	for _, device := range devices {
-		response = append(response, s.catalog.buildBasicResponse(device))
+	response := make([]Identity, 0, len(models))
+	for id, model := range models {
+		response = append(response, Identity{ID: id, Name: s.catalog.modemName(id, model)})
 	}
-	slices.SortFunc(response, func(a, b *ModemResponse) int { return strings.Compare(a.ID, b.ID) })
-	return response, nil
+	slices.SortFunc(response, func(a, b Identity) int { return strings.Compare(a.ID, b.ID) })
+	return response, ctx.Err()
 }
 
 // Snapshot returns the cached modem status without performing device I/O.
 func (s *Service) Snapshot(ctx context.Context, id string) (*ModemResponse, error) {
-	device, err := s.registry.Find(ctx, id)
+	entry, err := s.registry.InventoryByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return s.catalog.buildBasicResponse(device), nil
+	return s.catalog.basic(entry), nil
 }

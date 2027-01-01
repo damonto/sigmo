@@ -5,8 +5,14 @@ for methods, middleware, and handler bindings.
 
 ## Resource boundaries
 
+During a SIM switch, `GET /modems` (the default view) and `GET /modems/:id`
+return the last stable SIM snapshot with `"switching": true`, even while the modem re-enumerates.
+Clients can keep the device visible and refresh its detail before enabling SIM
+actions again. An omitted `switching` field has the same meaning as `false`.
+
 | Resource | Read | Write |
 | --- | --- | --- |
+| Modem inventory | `GET /modems` and `GET /modems/:id` return cached observations. `GET /modems?view=identity` returns only equipment IDs and display names (`id`, `name`). | |
 | Available network operators | `GET /modems/:id/network-scans/:scanID` reads the scan state and results. | `POST /modems/:id/network-scans` starts or reuses a scan. |
 | Network configuration | `GET /modems/:id/network-settings/{registration,airplane-mode,modes,bands}` | `PUT` on the same URI replaces the writable configuration. |
 | Internet traffic | `GET /modems/:id/internet-connections/current/traffic` reads the managed connection state and cumulative interface byte counters. A `null` sample means counters are unavailable or no connection is active. | |

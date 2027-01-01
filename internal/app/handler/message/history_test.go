@@ -1,20 +1,121 @@
 package message
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	wwanmodem "github.com/damonto/wwan-go/modem"
+	"github.com/labstack/echo/v5"
+
 	"github.com/damonto/sigmo/internal/app/httpapi"
 	"github.com/damonto/sigmo/internal/pkg/apierror"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/storage"
-	"github.com/labstack/echo/v5"
 )
+
+type conversationInventory struct {
+	entries []modem.InventoryEntry
+	err     error
+}
+
+func (r conversationInventory) Inventory(ctx context.Context) ([]modem.InventoryEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return r.entries, r.err
+}
+
+func (conversationInventory) Find(_ context.Context, id string) (*modem.Modem, error) {
+	return nil, fmt.Errorf("unexpected modem lookup for %q", id)
+}
+
+func TestConversationListReadsRoutesWithoutRecordingSIMs(t *testing.T) {
+	ctx := t.Context()
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for profileID, modemID := range map[string]string{"active": "device", "unassigned": ""} {
+		_, err := store.InsertMessage(ctx, storage.Message{
+			ProfileID: profileID, ModemID: modemID, Source: storage.MessageSourceModem,
+			ExternalKey: profileID, Sender: "10086", Text: "hello", Incoming: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := store.SIMLines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name         string
+		profileID    string
+		state        wwanmodem.SIMState
+		switching    bool
+		canSend      bool
+		otherModem   bool
+		inventoryErr error
+	}{
+		{name: "ready", profileID: "active", state: wwanmodem.SIMStateReady, canSend: true},
+		{name: "switching", profileID: "active", state: wwanmodem.SIMStateReady, switching: true},
+		{name: "locked", profileID: "active", state: wwanmodem.SIMStateLocked},
+		{name: "unassigned history on inserted SIM", profileID: "unassigned", state: wwanmodem.SIMStateReady},
+		{name: "profile also visible on a second device", profileID: "active", state: wwanmodem.SIMStateReady, otherModem: true, canSend: true},
+		{name: "registry offline with archived messages", profileID: "active", inventoryErr: errors.New("registry unavailable")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			device := &modem.Modem{
+				EquipmentIdentifier: "device", PrimarySIMSlot: 1,
+				SIM:    &modem.SIM{Slot: 1, Active: true, Identifier: tt.profileID},
+				Status: wwanmodem.Status{SIM: tt.state},
+			}
+			snapshot := device.Snapshot()
+			snapshot.Slots = append(snapshot.Slots, &modem.SIM{Slot: 2, Identifier: "never-recorded"})
+			entries := []modem.InventoryEntry{{Modem: device, Snapshot: snapshot, Switching: tt.switching}}
+			if tt.otherModem {
+				other := &modem.Modem{EquipmentIdentifier: "other", SIM: &modem.SIM{Identifier: tt.profileID}}
+				entries = append(entries, modem.InventoryEntry{Modem: other, Snapshot: other.Snapshot()})
+			}
+			handler := &Handler{registry: conversationInventory{entries: entries, err: tt.inventoryErr}, store: store}
+			e := echo.New()
+			e.GET("/conversations", handler.Conversations)
+			res := httptest.NewRecorder()
+			e.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/conversations", nil))
+			var response ConversationsResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || res.Code != http.StatusOK {
+				t.Fatalf("list conversations = %d %s, error = %v", res.Code, res.Body, err)
+			}
+			got := make(map[string]bool)
+			for _, item := range response.Items {
+				got[item.ProfileID] = item.CanSend
+			}
+			if want := map[string]bool{"active": tt.canSend, "unassigned": false}; !maps.Equal(got, want) {
+				t.Errorf("send availability = %v, want %v", got, want)
+			}
+		})
+	}
+	after, err := store.SIMLines(ctx)
+	if err != nil || !slices.Equal(after, before) {
+		t.Fatalf("stored SIM lines after listing = %+v, want %+v, error = %v", after, before, err)
+	}
+}
 
 func TestConversationUpdateRejectsInvalidJSON(t *testing.T) {
 	tests := []struct {

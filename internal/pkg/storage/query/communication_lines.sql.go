@@ -280,13 +280,16 @@ func (q *Queries) ReadCallSnapshot(ctx context.Context) (int64, error) {
 const reconcileProfileDeletion = `-- name: ReconcileProfileDeletion :execrows
 UPDATE sim_profiles SET deletion_state = ?1,
     successor_id = CASE WHEN ?1 = '' THEN '' ELSE successor_id END
-WHERE profile_id = ?2 AND deletion_state = ?3
-    AND successor_id = ?4
+WHERE profile_id = ?2 AND modem_id = ?3 AND se_id = ?4
+    AND deletion_state = ?5
+    AND successor_id = ?6
 `
 
 type ReconcileProfileDeletionParams struct {
 	NewState          string
 	ProfileID         string
+	ModemID           string
+	SEID              string
 	ExpectedState     string
 	ExpectedSuccessor string
 }
@@ -295,6 +298,8 @@ func (q *Queries) ReconcileProfileDeletion(ctx context.Context, arg ReconcilePro
 	result, err := q.db.ExecContext(ctx, reconcileProfileDeletion,
 		arg.NewState,
 		arg.ProfileID,
+		arg.ModemID,
+		arg.SEID,
 		arg.ExpectedState,
 		arg.ExpectedSuccessor,
 	)

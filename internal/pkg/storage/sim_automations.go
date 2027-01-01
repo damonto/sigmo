@@ -64,7 +64,7 @@ func (s *Store) CreateSIMAutomation(ctx context.Context, task SIMAutomation) (SI
 	if err != nil {
 		return SIMAutomation{}, fmt.Errorf("check new automation line: %w", err)
 	}
-	if line.ModemID != task.ModemID || line.SEID != task.SEID || line.DeletionState != "" {
+	if line.ModemID != task.ModemID || line.SEID != task.SEID || ProfileDeletionState(line.DeletionState) != ProfileDeletionNone {
 		return SIMAutomation{}, ErrSIMAutomationLineUnavailable
 	}
 	row, err := q.CreateSIMAutomation(ctx, query.CreateSIMAutomationParams{
@@ -257,7 +257,10 @@ func (s *Store) SIMAutomationLine(ctx context.Context, profileID string) (SIMLin
 	if err != nil {
 		return SIMLine{}, fmt.Errorf("read SIM automation line: %w", err)
 	}
-	return SIMLine{ProfileID: row.ProfileID, ModemID: row.ModemID, Kind: row.Kind, SEID: row.SEID, DeletionState: row.DeletionState}, nil
+	return SIMLine{
+		ProfileID: row.ProfileID, ModemID: row.ModemID, Kind: ProfileKind(row.Kind), SEID: row.SEID,
+		DeletionState: ProfileDeletionState(row.DeletionState),
+	}, nil
 }
 
 func stopDeletedSIMAutomations(ctx context.Context, q *query.Queries, profileID, modemID, seID string) error {
@@ -268,7 +271,7 @@ func stopDeletedSIMAutomations(ctx context.Context, q *query.Queries, profileID,
 	if err != nil {
 		return fmt.Errorf("read deleted SIM line: %w", err)
 	}
-	if line.DeletionState != "deleted" || line.Kind != "esim" {
+	if ProfileDeletionState(line.DeletionState) != ProfileDeletionConfirmed || ProfileKind(line.Kind) != ProfileKindESIM {
 		return nil
 	}
 	if modemID != "" && (line.ModemID != modemID || line.SEID != seID) {

@@ -32,6 +32,8 @@ func newProfile(store *settings.Store, reminders *reminder.Scheduler, clients *l
 }
 
 func (p *profile) List(ctx context.Context, modem *mmodem.Modem) (*Inventory, error) {
+	snapshot := modem.Snapshot()
+	var records []storage.SIMProfile
 	var displayRevision uint64
 	if p.history != nil {
 		displayRevision = p.history.SIMDisplayRevision()
@@ -67,17 +69,23 @@ func (p *profile) List(ctx context.Context, modem *mmodem.Modem) (*Inventory, er
 		response.SEs = append(response.SEs, group)
 		if p.history != nil {
 			for _, item := range group.Profiles {
-				if err := p.history.RecordSIMProfile(ctx, storage.SIMProfile{
+				records = append(records, storage.SIMProfile{
 					ProfileID: item.ICCID, ModemID: modem.EquipmentIdentifier, Label: item.Name,
-					Kind: "esim", SEID: item.SEID, Region: item.RegionCode, Icon: item.Icon,
+					Kind: storage.ProfileKindESIM, SEID: item.SEID, Region: item.RegionCode, Icon: item.Icon,
 					DisplayKnown: true, DisplayRevision: displayRevision,
-				}); err != nil {
-					return nil, fmt.Errorf("record eSIM profile: %w", err)
-				}
+				})
 			}
 		}
 	}
-	if err := p.populateNumbers(ctx, modem.Snapshot(), response); err != nil {
+	if modem.Retired() || modem.SIMIdentity() != snapshot.SIMIdentity || modem.SIMReloadPending() {
+		return nil, mmodem.ErrSIMActivationChanged
+	}
+	if p.history != nil {
+		if err := p.history.RecordSIMProfiles(ctx, records); err != nil {
+			return nil, fmt.Errorf("record eSIM profiles: %w", err)
+		}
+	}
+	if err := p.populateNumbers(ctx, snapshot, response); err != nil {
 		return nil, err
 	}
 	return response, nil

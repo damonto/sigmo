@@ -11,23 +11,34 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/storage/query"
 )
 
-// SIMLine includes archived identities; Present is established by a fresh inventory.
+// ProfileDeletionState records a deletion and any subsequent history assignment.
+type ProfileDeletionState string
+
+// The zero value denotes a profile without a recorded deletion.
+const (
+	ProfileDeletionNone      ProfileDeletionState = ""
+	ProfileDeletionPending   ProfileDeletionState = "pending"
+	ProfileDeletionConfirmed ProfileDeletionState = "deleted"
+	ProfileDeletionAssigned  ProfileDeletionState = "assigned"
+)
+
+// SIMLine includes archived identities. Present is established by a fresh inventory.
 type SIMLine struct {
-	ProfileID     string `json:"profileId"`
-	ModemID       string `json:"modemId"`
-	Label         string `json:"label"`
-	Number        string `json:"number"`
-	Region        string `json:"region"`
-	Kind          string `json:"kind"`
-	SEID          string `json:"seId"`
-	DeletionState string `json:"deletionState"`
-	SuccessorID   string `json:"successorId"`
-	MessageCount  int    `json:"messageCount"`
-	CallCount     int    `json:"callCount"`
-	Present       bool   `json:"present"`
-	Active        bool   `json:"active"`
-	CanMessage    bool   `json:"canMessage"`
-	CanCall       bool   `json:"canCall"`
+	ProfileID     string               `json:"profileId"`
+	ModemID       string               `json:"modemId"`
+	Label         string               `json:"label"`
+	Number        string               `json:"number"`
+	Region        string               `json:"region"`
+	Kind          ProfileKind          `json:"kind"`
+	SEID          string               `json:"seId"`
+	DeletionState ProfileDeletionState `json:"deletionState"`
+	SuccessorID   string               `json:"successorId"`
+	MessageCount  int                  `json:"messageCount"`
+	CallCount     int                  `json:"callCount"`
+	Present       bool                 `json:"present"`
+	Active        bool                 `json:"active"`
+	CanMessage    bool                 `json:"canMessage"`
+	CanCall       bool                 `json:"canCall"`
 }
 
 // SIMLines reads cached identities without contacting modems.
@@ -39,14 +50,19 @@ func (s *Store) SIMLines(ctx context.Context) ([]SIMLine, error) {
 	items := make([]SIMLine, 0, len(rows))
 	for _, row := range rows {
 		number := phonenumber.NormalizeOwnNumber(row.Number, row.Region)
-		items = append(items, SIMLine{ProfileID: row.ProfileID, ModemID: row.ModemID, Label: row.Label, Number: number, Region: row.Region, Kind: row.Kind, SEID: row.SEID, DeletionState: row.DeletionState, SuccessorID: row.SuccessorID, MessageCount: int(row.MessageCount), CallCount: int(row.CallCount)})
+		items = append(items, SIMLine{
+			ProfileID: row.ProfileID, ModemID: row.ModemID, Label: row.Label, Number: number,
+			Region: row.Region, Kind: ProfileKind(row.Kind), SEID: row.SEID,
+			DeletionState: ProfileDeletionState(row.DeletionState), SuccessorID: row.SuccessorID,
+			MessageCount: int(row.MessageCount), CallCount: int(row.CallCount),
+		})
 	}
 	return items, nil
 }
 
 // MarkProfileDeletion persists intent before hardware changes and the confirmed result afterwards.
-func (s *Store) MarkProfileDeletion(ctx context.Context, profileID, state string) error {
-	err := query.New(s.db).MarkProfileDeletion(ctx, query.MarkProfileDeletionParams{State: state, ProfileID: profileID})
+func (s *Store) MarkProfileDeletion(ctx context.Context, profileID string, state ProfileDeletionState) error {
+	err := query.New(s.db).MarkProfileDeletion(ctx, query.MarkProfileDeletionParams{State: string(state), ProfileID: profileID})
 	if err != nil {
 		return fmt.Errorf("record profile deletion: %w", err)
 	}
@@ -77,43 +93,29 @@ func (s *Store) ConfirmESIMProfileDeletion(ctx context.Context, profileID, modem
 	return nil
 }
 
-// ProfileReconciliation describes the state observed before reading hardware.
-// A newer deletion or assignment must survive a delayed inventory response.
-type ProfileReconciliation struct {
-	ProfileID         string
-	ExpectedState     string
-	ExpectedSuccessor string
-	NewState          string
-}
-
-// ReconcileProfileDeletion updates a state only when no operation has superseded it.
-func (s *Store) ReconcileProfileDeletion(ctx context.Context, change ProfileReconciliation) (bool, error) {
-	params := query.ReconcileProfileDeletionParams{
-		ProfileID: change.ProfileID, ExpectedState: change.ExpectedState,
-		ExpectedSuccessor: change.ExpectedSuccessor, NewState: change.NewState,
-	}
-	if change.NewState != "deleted" {
-		count, err := query.New(s.db).ReconcileProfileDeletion(ctx, params)
-		if err != nil {
-			return false, fmt.Errorf("reconcile profile deletion: %w", err)
-		}
-		return count != 0, nil
-	}
+// ReconcileProfileDeletion applies an inventory result only if the profile's
+// location, deletion state and successor still match the observation.
+func (s *Store) ReconcileProfileDeletion(ctx context.Context, observed SIMLine, state ProfileDeletionState) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin profile deletion reconciliation: %w", err)
 	}
 	defer tx.Rollback()
 	q := query.New(tx)
-	count, err := q.ReconcileProfileDeletion(ctx, params)
+	count, err := q.ReconcileProfileDeletion(ctx, query.ReconcileProfileDeletionParams{
+		ProfileID: observed.ProfileID, ModemID: observed.ModemID, SEID: observed.SEID,
+		ExpectedState: string(observed.DeletionState), ExpectedSuccessor: observed.SuccessorID, NewState: string(state),
+	})
 	if err != nil {
 		return false, fmt.Errorf("reconcile profile deletion: %w", err)
 	}
 	if count == 0 {
 		return false, nil
 	}
-	if err := stopDeletedSIMAutomations(ctx, q, change.ProfileID, "", ""); err != nil {
-		return false, err
+	if state == ProfileDeletionConfirmed {
+		if err := stopDeletedSIMAutomations(ctx, q, observed.ProfileID, observed.ModemID, observed.SEID); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit profile deletion reconciliation: %w", err)
@@ -149,10 +151,11 @@ func (s *Store) AssignHistory(ctx context.Context, assignment HistoryAssignment)
 	if err != nil {
 		return fmt.Errorf("read assignment source: %w", err)
 	}
-	if origin.DeletionState == "assigned" && origin.SuccessorID == target {
+	state := ProfileDeletionState(origin.DeletionState)
+	if state == ProfileDeletionAssigned && origin.SuccessorID == target {
 		return nil
 	}
-	if origin.DeletionState != "deleted" {
+	if state != ProfileDeletionConfirmed {
 		return ErrInvalidAssignment
 	}
 	valid, err := queries.ValidAssignmentTarget(ctx, target)

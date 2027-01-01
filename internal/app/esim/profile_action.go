@@ -127,10 +127,10 @@ func (s *Service) deleteProfile(ctx context.Context, modem *mmodem.Modem, seID s
 	defer session.Close()
 
 	if s.profile != nil && s.profile.history != nil {
-		if err := s.profile.history.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: iccid.String(), ModemID: modem.EquipmentIdentifier, Kind: "esim", SEID: seID}); err != nil {
+		if err := s.profile.history.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: iccid.String(), ModemID: modem.EquipmentIdentifier, Kind: storage.ProfileKindESIM, SEID: seID}); err != nil {
 			return err
 		}
-		if err := s.profile.history.MarkProfileDeletion(ctx, iccid.String(), "pending"); err != nil {
+		if err := s.profile.history.MarkProfileDeletion(ctx, iccid.String(), storage.ProfileDeletionPending); err != nil {
 			return err
 		}
 	}

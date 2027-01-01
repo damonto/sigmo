@@ -59,7 +59,7 @@ func (deps *RegisterConfig) registerNetwork(protected *echo.Group) {
 }
 
 func (deps *RegisterConfig) registerSecureElements(protected *echo.Group) {
-	elements := euicc.NewHandler(euicc.New(deps.Registry, deps.LPAClients))
+	elements := euicc.NewHandler(deps.EUICC)
 	protected.GET("/modems/:id/secure-elements", elements.Get)
 }
 

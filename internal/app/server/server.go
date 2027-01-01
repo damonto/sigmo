@@ -13,6 +13,7 @@ import (
 	appesim "github.com/damonto/sigmo/internal/app/esim"
 	"github.com/damonto/sigmo/internal/app/forwarder"
 	"github.com/damonto/sigmo/internal/app/router"
+	"github.com/damonto/sigmo/internal/app/simprofile"
 	appupdate "github.com/damonto/sigmo/internal/app/update"
 	"github.com/damonto/sigmo/internal/app/websheet"
 	"github.com/damonto/sigmo/internal/pkg/lpa"
@@ -128,6 +129,9 @@ func Run(ctx context.Context, cfg Config) (runErr error) {
 		return forwardCalls(ctx, runtime.Relay, calls)
 	})
 	tasks.start(ctx, "missing SIM numbers", mdnService.Run)
+	tasks.start(ctx, "SIM display refresh", func(ctx context.Context) error {
+		return simprofile.RunDisplayRefresh(ctx, runtime.Registry, runtime.Storage, runtime.LPAClients)
+	})
 
 	return serveHTTP(ctx, server, cfg.ListenAddress, updateController, &tasks.wg)
 }

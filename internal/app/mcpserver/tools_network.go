@@ -39,6 +39,7 @@ func (t *coreTools) registerNetwork(c *Catalog) error {
 }
 
 type networkStatusOutput struct {
+	Switching          bool                                `json:"switching,omitempty" jsonschema:"a SIM change is in progress and the fields describe the last stable state"`
 	RegistrationState  string                              `json:"registrationState" jsonschema:"current network registration state, including Idle, Searching, Home, Roaming, or Denied"`
 	RegisteredOperator appmodem.RegisteredOperatorResponse `json:"registeredOperator" jsonschema:"registered operator; empty when not registered"`
 	SignalQuality      uint32                              `json:"signalQuality" jsonschema:"signal quality as a percentage"`
@@ -51,6 +52,7 @@ func (t *coreTools) getNetworkStatus(ctx context.Context, _ *mcp.CallToolRequest
 		return networkStatusOutput{}, OperationError("get network status", err)
 	}
 	return networkStatusOutput{
+		Switching:          value.Switching,
 		RegistrationState:  value.RegistrationState,
 		RegisteredOperator: value.RegisteredOperator,
 		SignalQuality:      value.SignalQuality,

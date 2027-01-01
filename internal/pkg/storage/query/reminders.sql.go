@@ -163,6 +163,51 @@ func (q *Queries) NextReminderAt(ctx context.Context) (string, error) {
 	return next_at, err
 }
 
+const profileReminders = `-- name: ProfileReminders :many
+SELECT profile_type, profile_id, modem_id, se_id, profile_name, next_at, repeat_days, content, created_at, updated_at, revision FROM reminders
+WHERE profile_type = ? AND profile_id IN (SELECT value FROM json_each(CAST(? AS TEXT)))
+`
+
+type ProfileRemindersParams struct {
+	ProfileType string
+	ProfileIds  string
+}
+
+func (q *Queries) ProfileReminders(ctx context.Context, arg ProfileRemindersParams) ([]Reminder, error) {
+	rows, err := q.db.QueryContext(ctx, profileReminders, arg.ProfileType, arg.ProfileIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Reminder{}
+	for rows.Next() {
+		var i Reminder
+		if err := rows.Scan(
+			&i.ProfileType,
+			&i.ProfileID,
+			&i.ModemID,
+			&i.SEID,
+			&i.ProfileName,
+			&i.NextAt,
+			&i.RepeatDays,
+			&i.Content,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reminder = `-- name: Reminder :one
 SELECT profile_type, profile_id, modem_id, se_id, profile_name, next_at, repeat_days, content, created_at, updated_at, revision FROM reminders WHERE profile_type = ? AND profile_id = ?
 `

@@ -14,6 +14,7 @@ import (
 	"github.com/damonto/sigmo/internal/app/buildinfo"
 	appconnectivity "github.com/damonto/sigmo/internal/app/connectivity"
 	appesim "github.com/damonto/sigmo/internal/app/esim"
+	"github.com/damonto/sigmo/internal/app/euicc"
 	"github.com/damonto/sigmo/internal/app/feature"
 	"github.com/damonto/sigmo/internal/app/forwarder"
 	"github.com/damonto/sigmo/internal/app/handler/appinfo"
@@ -51,6 +52,7 @@ type RegisterConfig struct {
 	Registry            *modem.Registry
 	InternetConnector   *pinternet.Connector
 	LPAClients          *lpa.Pool
+	EUICC               *euicc.Service
 	ESIM                *appesim.Service
 	Modems              *hmodem.Service
 	InternetConnections appconnectivity.InternetConnections
@@ -59,8 +61,8 @@ type RegisterConfig struct {
 	Storage             *storage.Store
 	WebPush             *webpush.Client
 	Reminders           *reminder.Scheduler
-	MessageRoute        pmessage.Route
-	USSDRoute           pussd.Route
+	Messages            *pmessage.Messenger
+	USSD                *pussd.Executor
 	Features            []feature.Name
 	Policy              feature.Policy
 	Extensions          []Extension
@@ -77,6 +79,9 @@ func Register(e *echo.Echo, deps RegisterConfig) error {
 	}
 	if deps.Network == nil {
 		return errors.New("configure network routes: network service is required")
+	}
+	if deps.EUICC == nil || deps.Messages == nil || deps.USSD == nil {
+		return errors.New("configure modem routes: eUICC, SMS and USSD services are required")
 	}
 	e.Use(middleware.StaticWithConfig(middleware.StaticConfig{
 		Filesystem: web.Root(),

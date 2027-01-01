@@ -83,26 +83,18 @@ func (q *Queries) ReadSIMDisplay(ctx context.Context, profileID string) (ReadSIM
 	return i, err
 }
 
-const recordSIMDisplay = `-- name: RecordSIMDisplay :exec
-UPDATE sim_profiles SET icon = ?, display_known = 1 WHERE profile_id = ?
-`
-
-type RecordSIMDisplayParams struct {
-	Icon      string
-	ProfileID string
-}
-
-func (q *Queries) RecordSIMDisplay(ctx context.Context, arg RecordSIMDisplayParams) error {
-	_, err := q.db.ExecContext(ctx, recordSIMDisplay, arg.Icon, arg.ProfileID)
-	return err
-}
-
 const recordSIMProfile = `-- name: RecordSIMProfile :exec
-INSERT INTO sim_profiles (profile_id, modem_id, label, number, region, kind, se_id)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO sim_profiles (profile_id, modem_id, label, number, region, kind, se_id, icon, display_known)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(profile_id) DO UPDATE SET
     modem_id = excluded.modem_id,
-    label = CASE WHEN excluded.label <> '' THEN excluded.label ELSE sim_profiles.label END,
+    label = CASE
+        WHEN excluded.display_known = 1 THEN excluded.label
+        WHEN sim_profiles.display_known = 0 AND excluded.label <> '' THEN excluded.label
+        ELSE sim_profiles.label
+    END,
+    icon = CASE WHEN excluded.display_known = 1 THEN excluded.icon ELSE sim_profiles.icon END,
+    display_known = MAX(sim_profiles.display_known, excluded.display_known),
     number = CASE WHEN sim_profiles.number = '' THEN excluded.number ELSE sim_profiles.number END,
     region = CASE WHEN excluded.region <> '' THEN excluded.region ELSE sim_profiles.region END,
     kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE sim_profiles.kind END,
@@ -110,13 +102,15 @@ ON CONFLICT(profile_id) DO UPDATE SET
 `
 
 type RecordSIMProfileParams struct {
-	ProfileID string
-	ModemID   string
-	Label     string
-	Number    string
-	Region    string
-	Kind      string
-	SEID      string
+	ProfileID    string
+	ModemID      string
+	Label        string
+	Number       string
+	Region       string
+	Kind         string
+	SEID         string
+	Icon         string
+	DisplayKnown int64
 }
 
 func (q *Queries) RecordSIMProfile(ctx context.Context, arg RecordSIMProfileParams) error {
@@ -128,6 +122,8 @@ func (q *Queries) RecordSIMProfile(ctx context.Context, arg RecordSIMProfilePara
 		arg.Region,
 		arg.Kind,
 		arg.SEID,
+		arg.Icon,
+		arg.DisplayKnown,
 	)
 	return err
 }
@@ -174,6 +170,48 @@ func (q *Queries) SIMProfileRegion(ctx context.Context, profileID string) (strin
 	var region string
 	err := row.Scan(&region)
 	return region, err
+}
+
+const sIMProfileSummaries = `-- name: SIMProfileSummaries :many
+SELECT profile_id, number, label, icon, display_known FROM sim_profiles
+WHERE profile_id IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
+`
+
+type SIMProfileSummariesRow struct {
+	ProfileID    string
+	Number       string
+	Label        string
+	Icon         string
+	DisplayKnown int64
+}
+
+func (q *Queries) SIMProfileSummaries(ctx context.Context, profileIds string) ([]SIMProfileSummariesRow, error) {
+	rows, err := q.db.QueryContext(ctx, sIMProfileSummaries, profileIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SIMProfileSummariesRow{}
+	for rows.Next() {
+		var i SIMProfileSummariesRow
+		if err := rows.Scan(
+			&i.ProfileID,
+			&i.Number,
+			&i.Label,
+			&i.Icon,
+			&i.DisplayKnown,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const saveSIMProfileNumber = `-- name: SaveSIMProfileNumber :exec

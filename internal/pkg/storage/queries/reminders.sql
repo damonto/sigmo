@@ -38,3 +38,7 @@ DELETE FROM reminders WHERE profile_type = ? AND profile_id = ? AND revision = ?
 UPDATE reminders SET next_at = ?, updated_at = ?, revision = revision + 1
 WHERE profile_type = ? AND profile_id = ? AND revision = ?
     AND modem_id = ? AND se_id = ?;
+
+-- name: ProfileReminders :many
+SELECT * FROM reminders
+WHERE profile_type = ? AND profile_id IN (SELECT value FROM json_each(CAST(sqlc.arg(profile_ids) AS TEXT)));

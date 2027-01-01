@@ -7,11 +7,11 @@ func (s *Service) ListModems(ctx context.Context) ([]*ModemResponse, error) {
 }
 
 func (s *Service) Modem(ctx context.Context, id string) (*ModemResponse, error) {
-	device, err := s.registry.Find(ctx, id)
+	entry, err := s.registry.InventoryByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return s.catalog.Get(ctx, device)
+	return s.catalog.Get(ctx, entry)
 }
 
 func (s *Service) SwitchSIM(ctx context.Context, id string, slot uint32) error {

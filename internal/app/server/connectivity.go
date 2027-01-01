@@ -9,6 +9,7 @@ import (
 	"time"
 
 	appnetwork "github.com/damonto/sigmo/internal/app/network"
+	"github.com/damonto/sigmo/internal/app/simprofile"
 	"github.com/damonto/sigmo/internal/pkg/internet"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/modemtask"
@@ -30,7 +31,7 @@ func configureConnectivity(ctx context.Context, runtime *Runtime, tasks *serverT
 	if err := registry.Start(ctx); err != nil {
 		return fmt.Errorf("start modem registry: %w", err)
 	}
-	unsubscribeSIMProfiles, err := subscribeSIMProfiles(ctx, registry, db)
+	unsubscribeSIMProfiles, err := simprofile.Subscribe(ctx, registry, db)
 	if err != nil {
 		return err
 	}
@@ -52,17 +53,16 @@ func configureConnectivity(ctx context.Context, runtime *Runtime, tasks *serverT
 	// Subscribe before starting IMS so the connector retires the previous
 	// connection before the IMS coordinators handle the new activation.
 	unsubscribeInternetLifecycle, err := registry.Subscribe(ctx, func(event modem.ModemEvent) error {
-		var previous *modem.Modem
 		switch event.Type {
 		case modem.ModemEventChanged:
-			previous = event.Previous
-		case modem.ModemEventRemoved, modem.ModemEventSIMChanged:
-			previous = event.Modem
-		}
-		if previous == nil {
+			return internetConnector.InvalidateModem(ctx, event.Previous)
+		case modem.ModemEventRemoved:
+			return internetConnector.InvalidateModem(ctx, event.Modem)
+		case modem.ModemEventSIMChanged:
+			return internetConnector.ReconcileSIMChange(ctx, event.Modem)
+		default:
 			return nil
 		}
-		return internetConnector.InvalidateModem(ctx, previous)
 	})
 	if err != nil {
 		return fmt.Errorf("subscribe Internet modem lifecycle: %w", err)

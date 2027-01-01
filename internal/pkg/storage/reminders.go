@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -77,6 +78,32 @@ func (s *Store) Reminder(ctx context.Context, profileType, profileID string) (Re
 		return Reminder{}, false, err
 	}
 	return reminder, true, nil
+}
+
+// ProfileReminders returns only schedules for the requested type and ICCIDs.
+func (s *Store) ProfileReminders(ctx context.Context, profileType string, ids []string) (map[string]Reminder, error) {
+	result := make(map[string]Reminder, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode reminder profile IDs: %w", err)
+	}
+	rows, err := query.New(s.db).ProfileReminders(ctx, query.ProfileRemindersParams{
+		ProfileType: profileType, ProfileIds: string(data),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read profile reminders: %w", err)
+	}
+	for _, row := range rows {
+		item, err := reminderFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		result[item.ProfileID] = item
+	}
+	return result, nil
 }
 
 // DueReminders returns reminders in scheduled order, preserving subsecond precision.

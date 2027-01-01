@@ -11,6 +11,14 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/storage/query"
 )
 
+// ProfileKind identifies a stored SIM profile. An empty value means its kind is unknown.
+type ProfileKind string
+
+const (
+	ProfileKindESIM     ProfileKind = "esim"
+	ProfileKindPhysical ProfileKind = "physical"
+)
+
 // SIMProfile stores the last known identity and display metadata of a physical SIM or eSIM.
 type SIMProfile struct {
 	Icon         string
@@ -20,12 +28,43 @@ type SIMProfile struct {
 	// Cached branding must never be passed back as a fresh observation.
 	DisplayRevision uint64
 	Region          string
-	Kind            string
+	Kind            ProfileKind
 	SEID            string
 	ProfileID       string
 	ModemID         string
 	Label           string
 	Number          string
+}
+
+// SIMProfileSummary contains the saved part of a modem overview. Display is
+// nil until branding has been confirmed and after a nickname invalidation.
+type SIMProfileSummary struct {
+	Number  string
+	Display *SIMDisplay
+}
+
+// SIMProfileSummaries reads all visible profile metadata in one query.
+func (s *Store) SIMProfileSummaries(ctx context.Context, ids []string) (map[string]SIMProfileSummary, error) {
+	result := make(map[string]SIMProfileSummary, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode SIM profile IDs: %w", err)
+	}
+	rows, err := query.New(s.db).SIMProfileSummaries(ctx, string(data))
+	if err != nil {
+		return nil, fmt.Errorf("read SIM profile summaries: %w", err)
+	}
+	for _, row := range rows {
+		summary := SIMProfileSummary{Number: row.Number}
+		if row.DisplayKnown != 0 {
+			summary.Display = &SIMDisplay{Label: row.Label, Icon: row.Icon}
+		}
+		result[row.ProfileID] = summary
+	}
+	return result, nil
 }
 
 // SIMProfileNumbers returns known numbers for the requested ICCIDs, including inactive SIMs.
@@ -67,6 +106,35 @@ func (s *Store) SaveSIMProfileNumber(ctx context.Context, profileID, modemID, nu
 // RecordSIMProfile saves confirmed SIM metadata and associates unassigned history.
 // An observed card number fills an empty value without replacing a saved number.
 func (s *Store) RecordSIMProfile(ctx context.Context, profile SIMProfile) error {
+	return s.RecordSIMProfiles(ctx, []SIMProfile{profile})
+}
+
+// RecordSIMProfiles persists one inventory and its history associations atomically.
+func (s *Store) RecordSIMProfiles(ctx context.Context, profiles []SIMProfile) error {
+	if len(profiles) == 0 {
+		return nil
+	}
+	// Lock before opening the transaction, in the same order as invalidation.
+	s.simDisplayMu.RLock()
+	defer s.simDisplayMu.RUnlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin SIM profile update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // Keep SIM metadata and historical attribution together.
+	queries := query.New(tx)
+	for _, profile := range profiles {
+		if err := recordSIMProfile(ctx, queries, profile, s.simDisplayRevision); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit SIM profile update: %w", err)
+	}
+	return nil
+}
+
+func recordSIMProfile(ctx context.Context, queries *query.Queries, profile SIMProfile, revision uint64) error {
 	profile.ProfileID = strings.TrimSpace(profile.ProfileID)
 	profile.ModemID = strings.TrimSpace(profile.ModemID)
 	profile.Label = strings.TrimSpace(profile.Label)
@@ -74,20 +142,14 @@ func (s *Store) RecordSIMProfile(ctx context.Context, profile SIMProfile) error 
 	if profile.ProfileID == "" || profile.ModemID == "" {
 		return nil
 	}
-	if profile.DisplayKnown {
-		s.simDisplayMu.RLock()
-		defer s.simDisplayMu.RUnlock()
-		if profile.DisplayRevision != s.simDisplayRevision {
-			profile.Label = ""
-			profile.DisplayKnown = false
-		}
+	if profile.DisplayKnown && profile.DisplayRevision != revision {
+		profile.Label = ""
+		profile.DisplayKnown = false
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin SIM profile update: %w", err)
+	if !profile.DisplayKnown {
+		profile.Icon = ""
 	}
-	defer func() { _ = tx.Rollback() }() // Keep SIM metadata and historical attribution together.
-	queries := query.New(tx)
+	var err error
 	previousRegion := ""
 	if profile.Region != "" {
 		previousRegion, err = queries.SIMProfileRegion(ctx, profile.ProfileID)
@@ -97,15 +159,11 @@ func (s *Store) RecordSIMProfile(ctx context.Context, profile SIMProfile) error 
 	}
 	err = queries.RecordSIMProfile(ctx, query.RecordSIMProfileParams{
 		ProfileID: profile.ProfileID, ModemID: profile.ModemID, Label: profile.Label,
-		Number: profile.Number, Region: profile.Region, Kind: profile.Kind, SEID: profile.SEID,
+		Number: profile.Number, Region: profile.Region, Kind: string(profile.Kind), SEID: profile.SEID,
+		Icon: profile.Icon, DisplayKnown: int64(boolInt(profile.DisplayKnown)),
 	})
 	if err != nil {
 		return fmt.Errorf("record SIM profile: %w", err)
-	}
-	if profile.DisplayKnown {
-		if err := queries.RecordSIMDisplay(ctx, query.RecordSIMDisplayParams{ProfileID: profile.ProfileID, Icon: profile.Icon}); err != nil {
-			return fmt.Errorf("record SIM display: %w", err)
-		}
 	}
 	if err := queries.BackfillMessageModem(ctx, query.BackfillMessageModemParams{ModemID: profile.ModemID, ProfileID: profile.ProfileID}); err != nil {
 		return fmt.Errorf("backfill message device: %w", err)
@@ -114,9 +172,6 @@ func (s *Store) RecordSIMProfile(ctx context.Context, profile SIMProfile) error 
 		if err := updateConversationKeys(ctx, queries, profile.ProfileID); err != nil {
 			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit SIM profile update: %w", err)
 	}
 	return nil
 }

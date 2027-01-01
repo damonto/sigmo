@@ -8,22 +8,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	wwanmodem "github.com/damonto/wwan-go/modem"
 
 	"github.com/damonto/sigmo/internal/app/modemstatus"
-	"github.com/damonto/sigmo/internal/pkg/internet"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/sigmo/internal/pkg/reminder"
 	"github.com/damonto/sigmo/internal/pkg/settings"
+	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
-type internetStatusStub struct {
-	connection *internet.Connection
-	err        error
-}
+type internetStatusStub bool
 
-func (s internetStatusStub) Current(context.Context, *mmodem.Modem) (*internet.Connection, error) {
-	return s.connection, s.err
+func (s internetStatusStub) ConnectedSnapshot(*mmodem.Modem) bool { return bool(s) }
+
+func inventoryEntries(devices ...*mmodem.Modem) []mmodem.InventoryEntry {
+	var entries []mmodem.InventoryEntry
+	for _, device := range devices {
+		entries = append(entries, mmodem.InventoryEntry{Modem: device, Snapshot: device.Snapshot()})
+	}
+	return entries
 }
 
 func TestCatalogBuildListResponseKeepsDiscoveredModems(t *testing.T) {
@@ -67,7 +72,7 @@ func TestCatalogBuildListResponseKeepsDiscoveredModems(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			catalog := newCatalog(settings.NewMemoryStore(settings.Default()), nil)
 
-			got, err := catalog.buildListResponse(t.Context(), tt.devices)
+			got, err := catalog.buildListResponse(t.Context(), inventoryEntries(tt.devices...))
 			if err != nil {
 				t.Fatalf("buildListResponse() error = %v", err)
 			}
@@ -98,7 +103,7 @@ func TestCatalogBuildListResponseKeepsSearchingModemWhenLiveQueriesFail(t *testi
 		},
 	}
 
-	got, err := catalog.buildListResponse(t.Context(), []*mmodem.Modem{device})
+	got, err := catalog.buildListResponse(t.Context(), inventoryEntries(device))
 	if err != nil {
 		t.Fatalf("buildListResponse() error = %v", err)
 	}
@@ -136,7 +141,7 @@ func TestCatalogBuildBasicResponseIncludesPrimaryPort(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			catalog := newCatalog(settings.NewMemoryStore(settings.Default()), nil)
-			got := catalog.buildBasicResponse(tt.device)
+			got := catalog.basic(inventoryEntries(tt.device)[0])
 			if got.PrimaryPort != tt.device.PrimaryPort {
 				t.Fatalf("primary port = %q, want %q", got.PrimaryPort, tt.device.PrimaryPort)
 			}
@@ -172,7 +177,7 @@ func TestCatalogBuildResponseLockedModem(t *testing.T) {
 				SIM:                 &mmodem.SIM{PINStatus: wwanmodem.SIMPINStatus{Supported: true, Lock: tt.lock}, Slot: 1, Active: true, ATR: []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC}},
 			}
 
-			got, err := catalog.buildResponse(t.Context(), device)
+			got, err := catalog.Get(t.Context(), inventoryEntries(device)[0])
 			if err != nil {
 				t.Fatalf("buildResponse() error = %v", err)
 			}
@@ -215,7 +220,7 @@ func TestCatalogBuildResponseUsesCachedSIMWithoutTransport(t *testing.T) {
 		},
 	}
 
-	got, err := catalog.buildResponse(t.Context(), device)
+	got, err := catalog.Get(t.Context(), inventoryEntries(device)[0])
 	if err != nil {
 		t.Fatalf("buildResponse() error = %v", err)
 	}
@@ -230,6 +235,53 @@ func TestCatalogBuildResponseUsesCachedSIMWithoutTransport(t *testing.T) {
 	}
 	if got.SIMKind != mmodem.SIMKindEUICC {
 		t.Fatalf("SIM kind = %q, want %q", got.SIMKind, mmodem.SIMKindEUICC)
+	}
+}
+
+func TestCatalogListsCachedMetadataWithoutRegisteringSlots(t *testing.T) {
+	ctx := t.Context()
+	db := newTestNumberStore(t)
+	saved := storage.SIMProfile{
+		ProfileID: "known", ModemID: "previous-device", Number: "+12025550100",
+		Label: "Travel", Icon: "cached-icon", DisplayKnown: true, DisplayRevision: db.SIMDisplayRevision(),
+	}
+	if err := db.RecordSIMProfile(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertReminder(ctx, storage.Reminder{
+		ProfileType: string(reminder.ProfileTypePSIM), ProfileID: "spare", ModemID: "device-a",
+		NextAt: time.Now().UTC(), Content: "Renew spare SIM",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.SIMLines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := inventoryEntries(
+		&mmodem.Modem{EquipmentIdentifier: "device-a", SIM: &mmodem.SIM{Slot: 1, Identifier: saved.ProfileID, Active: true, ATR: []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC}}},
+		&mmodem.Modem{EquipmentIdentifier: "device-b", SIM: &mmodem.SIM{Slot: 1, Identifier: "new", Active: true}},
+	)
+	entries[0].Snapshot.Slots = append(entries[0].Snapshot.Slots, &mmodem.SIM{Slot: 2, Identifier: "spare"})
+	catalog := newCatalog(settings.NewMemoryStore(settings.Default()), nil)
+	catalog.storage = db
+	got, err := catalog.buildListResponse(ctx, entries)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list modems = %+v, %v", got, err)
+	}
+	first, second := got[0], got[1]
+	if first.Number != saved.Number || first.SIM.Label != saved.Label || first.SIM.Icon != saved.Icon {
+		t.Errorf("cached number and display = %q, %+v", first.Number, first.SIM)
+	}
+	if len(first.Slots) != 2 || first.SIM.Reminder != nil || first.Slots[1].Reminder == nil || first.Slots[1].Reminder.Content != "Renew spare SIM" {
+		t.Errorf("reminders on active SIM and slots = %+v, %+v", first.SIM, first.Slots)
+	}
+	if second.Number != "" || second.SIM.Icon != "" || second.SIM.Reminder != nil {
+		t.Errorf("new SIM inherited cached metadata: %+v", second)
+	}
+	after, err := db.SIMLines(ctx)
+	if err != nil || !slices.Equal(after, before) {
+		t.Errorf("stored SIM lines after list = %+v, want %+v, error = %v", after, before, err)
 	}
 }
 
@@ -308,43 +360,22 @@ func TestCatalogApplyOverviewExtensions(t *testing.T) {
 	}
 }
 
-func TestCatalogApplyInternetStatus(t *testing.T) {
-	errStatus := errors.New("status source")
-	tests := []struct {
-		name     string
-		internet internetStatusReader
-		want     bool
-	}{
-		{
-			name: "connected",
-			internet: internetStatusStub{
-				connection: &internet.Connection{Status: internet.StatusConnected},
-			},
-			want: true,
-		},
-		{
-			name: "disconnected",
-			internet: internetStatusStub{
-				connection: &internet.Connection{Status: internet.StatusDisconnected},
-			},
-		},
-		{name: "status unavailable", internet: internetStatusStub{err: errStatus}},
-		{name: "connector unavailable"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			catalog := &catalog{internet: tt.internet}
-			resp := &ModemResponse{}
-
-			catalog.applyInternetStatus(t.Context(), &mmodem.Modem{EquipmentIdentifier: "modem-1"},
-				resp,
-			)
-
-			if resp.InternetConnected != tt.want {
-				t.Fatalf("InternetConnected = %v, want %v", resp.InternetConnected, tt.want)
-			}
-		})
+func TestOverviewSwitchingUsesOnlyStableSnapshot(t *testing.T) {
+	device := &mmodem.Modem{EquipmentIdentifier: "a", SIM: &mmodem.SIM{Identifier: "old"}}
+	other := &mmodem.Modem{EquipmentIdentifier: "b"}
+	entries := inventoryEntries(device, other)
+	entries[0].Switching = true
+	device.SIM = &mmodem.SIM{Identifier: "new"}
+	catalog := newCatalog(settings.NewMemoryStore(settings.Default()), nil, func(_ context.Context, m *mmodem.Modem, _ *modemstatus.Fields) error {
+		if m == device {
+			t.Fatal("read live status for switching modem")
+		}
+		return nil
+	})
+	catalog.internet = internetStatusStub(true)
+	got, err := catalog.buildListResponse(t.Context(), entries)
+	if err != nil || len(got) != 2 || !got[0].Switching || got[0].SIM.Identifier != "old" || got[0].InternetConnected || !got[1].InternetConnected || got[1].Switching {
+		t.Fatalf("inventory = %+v, %v", got, err)
 	}
 }
 

@@ -17,7 +17,8 @@ WHERE profile_id = ? AND modem_id = ? AND se_id = ? AND kind = 'esim'
 -- name: ReconcileProfileDeletion :execrows
 UPDATE sim_profiles SET deletion_state = sqlc.arg(new_state),
     successor_id = CASE WHEN sqlc.arg(new_state) = '' THEN '' ELSE successor_id END
-WHERE profile_id = sqlc.arg(profile_id) AND deletion_state = sqlc.arg(expected_state)
+WHERE profile_id = sqlc.arg(profile_id) AND modem_id = sqlc.arg(modem_id) AND se_id = sqlc.arg(se_id)
+    AND deletion_state = sqlc.arg(expected_state)
     AND successor_id = sqlc.arg(expected_successor);
 
 -- name: ReadAssignmentSource :one

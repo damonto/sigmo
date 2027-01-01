@@ -1,6 +1,7 @@
 package message
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -12,18 +13,24 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
+type modemRegistry interface {
+	Find(context.Context, string) (*mmodem.Modem, error)
+	Inventory(context.Context) ([]mmodem.InventoryEntry, error)
+}
+
 type Handler struct {
-	registry *mmodem.Registry
+	registry modemRegistry
 	messages *pmessage.Messenger
 	store    *storage.Store
 }
 
-func New(registry *mmodem.Registry, store *storage.Store, route pmessage.Route) *Handler {
-	return &Handler{
-		registry: registry,
-		messages: pmessage.New(store, route),
-		store:    store,
+// New uses the server's messenger for sends and its database for archived conversations.
+func New(registry *mmodem.Registry, store *storage.Store, messages *pmessage.Messenger) *Handler {
+	h := &Handler{messages: messages, store: store}
+	if registry != nil {
+		h.registry = registry
 	}
+	return h
 }
 
 func (h *Handler) Send(c *echo.Context) error {

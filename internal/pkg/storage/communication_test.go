@@ -112,7 +112,7 @@ func TestProfileReconciliationDoesNotOverwriteNewerDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A delayed inventory still reports the card present from before deletion.
-	changed, err := s.ReconcileProfileDeletion(ctx, ProfileReconciliation{ProfileID: "source", ExpectedState: "pending", NewState: ""})
+	changed, err := s.ReconcileProfileDeletion(ctx, SIMLine{ProfileID: "source", ModemID: "modem", DeletionState: "pending"}, "")
 	if err != nil || changed {
 		t.Fatalf("stale reconciliation = %v, %v", changed, err)
 	}
@@ -121,9 +121,43 @@ func TestProfileReconciliationDoesNotOverwriteNewerDeletion(t *testing.T) {
 		t.Fatalf("deleted lines = %+v, %v", lines, err)
 	}
 	// A new observation can confirm that the same profile has been reinstalled.
-	changed, err = s.ReconcileProfileDeletion(ctx, ProfileReconciliation{ProfileID: "source", ExpectedState: "deleted", NewState: ""})
+	changed, err = s.ReconcileProfileDeletion(ctx, lines[0], "")
 	if err != nil || !changed {
 		t.Fatalf("fresh reconciliation = %v, %v", changed, err)
+	}
+}
+
+func TestProfileReconciliationKeepsMovedProfilePending(t *testing.T) {
+	for _, moved := range []SIMProfile{
+		{ProfileID: "line", ModemID: "other-device", SEID: "se-a"},
+		{ProfileID: "line", ModemID: "device", SEID: "se-b"},
+	} {
+		t.Run(moved.ModemID+"/"+moved.SEID, func(t *testing.T) {
+			s := testStore(t)
+			ctx := t.Context()
+			if err := s.RecordSIMProfile(ctx, SIMProfile{ProfileID: "line", ModemID: "device", SEID: "se-a", Kind: "esim"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkProfileDeletion(ctx, "line", "pending"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.SIMLines(ctx)
+			if err != nil || len(before) != 1 {
+				t.Fatalf("original profile = %+v, %v", before, err)
+			}
+			if err := s.RecordSIMProfile(ctx, moved); err != nil {
+				t.Fatal(err)
+			}
+			// The previous secure element no longer lists the profile.
+			changed, err := s.ReconcileProfileDeletion(ctx, before[0], "deleted")
+			if err != nil || changed {
+				t.Fatalf("deletion from the old location = %v, %v", changed, err)
+			}
+			lines, err := s.SIMLines(ctx)
+			if err != nil || len(lines) != 1 || lines[0].DeletionState != "pending" || lines[0].ModemID != moved.ModemID || lines[0].SEID != moved.SEID {
+				t.Fatalf("moved profile = %+v, %v", lines, err)
+			}
+		})
 	}
 }
 

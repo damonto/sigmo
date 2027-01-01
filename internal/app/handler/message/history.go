@@ -1,7 +1,9 @@
 package message
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -27,41 +29,43 @@ type ConversationsResponse struct {
 // Conversations lists archived threads without depending on their SIM being active.
 func (h *Handler) Conversations(c *echo.Context) error {
 	ctx := c.Request().Context()
-	active := make(map[string]string)
-	if h.registry != nil {
-		modems, err := h.registry.Modems(ctx)
-		if err != nil {
-			return httpapi.Internal(c, "list_conversations_failed", err)
-		}
-		for _, modem := range modems {
-			snapshot := modem.Snapshot()
-			for _, slot := range snapshot.Slots {
-				if slot == nil {
-					continue
-				}
-				if err := h.store.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: slot.Identifier, ModemID: modem.EquipmentIdentifier}); err != nil {
-					return httpapi.Internal(c, "list_conversations_failed", err)
-				}
-			}
-			if snapshot.SIM == nil || snapshot.SIM.Identifier == "" {
-				continue
-			}
-			profileID := snapshot.SIM.Identifier
-			active[profileID] = modem.EquipmentIdentifier
-			if err := h.store.RecordSIMProfile(ctx, storage.SIMProfile{ProfileID: profileID, ModemID: modem.EquipmentIdentifier}); err != nil {
-				return httpapi.Internal(c, "list_conversations_failed", err)
-			}
-		}
-	}
+	active := h.activeProfiles(ctx)
 	snapshot, err := h.store.Conversations(ctx, storage.ConversationFilter{ModemID: c.QueryParam("modemId"), ProfileID: c.QueryParam("profileId"), Query: c.QueryParam("q"), Unassigned: c.QueryParam("unassigned") == "true"})
 	if err != nil {
 		return httpapi.Internal(c, "list_conversations_failed", err)
 	}
-	response := ConversationsResponse{MessageState: snapshot.MessageState, Items: []ConversationResponse{}}
+	response := ConversationsResponse{MessageState: snapshot.MessageState, Items: make([]ConversationResponse, 0, len(snapshot.Items))}
 	for _, conversation := range snapshot.Items {
-		response.Items = append(response.Items, ConversationResponse{Conversation: conversation, LatestMessage: ResponseFromMessage(conversation.Latest), CanSend: conversation.ModemID != "" && active[conversation.ProfileID] == conversation.ModemID})
+		profile, ok := active[conversation.ModemID]
+		response.Items = append(response.Items, ConversationResponse{
+			Conversation: conversation, LatestMessage: ResponseFromMessage(conversation.Latest),
+			CanSend: ok && profile == conversation.ProfileID,
+		})
 	}
 	return c.JSON(http.StatusOK, response)
+}
+
+// activeProfiles maps each available send route to its SIM. Archived threads
+// can still be read when live modem information is unavailable.
+func (h *Handler) activeProfiles(ctx context.Context) map[string]string {
+	if h.registry == nil {
+		return nil
+	}
+	entries, err := h.registry.Inventory(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "list modem routes for conversations", "error", err)
+		}
+		return nil
+	}
+	active := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		snapshot := entry.Snapshot
+		if !entry.Switching && !snapshot.Locked() && snapshot.SIMIdentity.ICCID != "" && entry.Modem.EquipmentIdentifier != "" {
+			active[entry.Modem.EquipmentIdentifier] = snapshot.SIMIdentity.ICCID
+		}
+	}
+	return active
 }
 
 // ConversationMessages pages a stable thread ID rather than whichever SIM is currently active.

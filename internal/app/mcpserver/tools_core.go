@@ -15,24 +15,21 @@ import (
 	appmodem "github.com/damonto/sigmo/internal/app/modem"
 	appnetwork "github.com/damonto/sigmo/internal/app/network"
 	internetcore "github.com/damonto/sigmo/internal/pkg/internet"
-	"github.com/damonto/sigmo/internal/pkg/lpa"
 	messagecore "github.com/damonto/sigmo/internal/pkg/message"
 	modemcore "github.com/damonto/sigmo/internal/pkg/modem"
-	"github.com/damonto/sigmo/internal/pkg/storage"
 	ussdcore "github.com/damonto/sigmo/internal/pkg/ussd"
 )
 
 // CoreToolsConfig supplies services shared by the core tools.
 type CoreToolsConfig struct {
 	Registry            *modemcore.Registry
-	LPAClients          *lpa.Pool
+	EUICC               *appeuicc.Service
 	ESIM                *appesim.Service
 	Modems              *appmodem.Service
 	InternetConnections appconnectivity.InternetConnections
 	Network             *appnetwork.Service
-	Storage             *storage.Store
-	MessageRoute        messagecore.Route
-	USSDRoute           ussdcore.Route
+	Messages            *messagecore.Messenger
+	USSD                *ussdcore.Executor
 }
 
 type coreTools struct {
@@ -48,23 +45,24 @@ type coreTools struct {
 
 // RegisterCoreTools installs the core permissions and tool handlers.
 func RegisterCoreTools(catalog *Catalog, cfg CoreToolsConfig) error {
-	if catalog == nil || cfg.Registry == nil || cfg.LPAClients == nil || cfg.InternetConnections == nil || cfg.Network == nil || cfg.Storage == nil || cfg.ESIM == nil || cfg.Modems == nil {
+	if catalog == nil || cfg.Registry == nil || cfg.InternetConnections == nil || cfg.Network == nil ||
+		cfg.EUICC == nil || cfg.ESIM == nil || cfg.Modems == nil || cfg.Messages == nil || cfg.USSD == nil {
 		return errors.New("MCP core tool dependencies are required")
-	}
-	tools := &coreTools{
-		registry: cfg.Registry,
-		modems:   cfg.Modems,
-		network:  cfg.Network,
-		euicc:    appeuicc.New(cfg.Registry, cfg.LPAClients),
-		esim:     cfg.ESIM,
-		internet: cfg.InternetConnections,
-		messages: messagecore.New(cfg.Storage, cfg.MessageRoute),
-		ussd:     ussdcore.New(cfg.USSDRoute),
 	}
 	for _, permission := range corePermissions() {
 		if err := catalog.AddPermission(permission); err != nil {
 			return err
 		}
+	}
+	tools := coreTools{
+		registry: cfg.Registry,
+		modems:   cfg.Modems,
+		network:  cfg.Network,
+		euicc:    cfg.EUICC,
+		esim:     cfg.ESIM,
+		internet: cfg.InternetConnections,
+		messages: cfg.Messages,
+		ussd:     cfg.USSD,
 	}
 	return tools.register(catalog)
 }

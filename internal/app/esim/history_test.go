@@ -38,7 +38,7 @@ func TestDeletionHistoryPersistsIntentAndRecovery(t *testing.T) {
 		name               string
 		present, active    bool
 		deleteErr, wantErr error
-		wantState          string
+		wantState          storage.ProfileDeletionState
 		wantDeletions      int
 	}{
 		{name: "confirmed", present: true, wantState: "deleted", wantDeletions: 1},
@@ -119,10 +119,11 @@ func TestDeletionHistoryPersistsIntentAndRecovery(t *testing.T) {
 func TestDeletionRejectsUnverifiedTargetsWithoutChangingHistory(t *testing.T) {
 	iccid := mustTestICCID(t, "8985200012345678901")
 	for _, tt := range []struct {
-		name, modemID, seID, state string
-		active, assigned, unknown  bool
-		prepareErr                 error
-		wantErr                    error
+		name, modemID, seID       string
+		state                     storage.ProfileDeletionState
+		active, assigned, unknown bool
+		prepareErr                error
+		wantErr                   error
 	}{
 		{name: "wrong modem", modemID: "other", seID: "se0", state: "pending"},
 		{name: "wrong secure element", modemID: "modem", seID: "other", state: "pending"},
