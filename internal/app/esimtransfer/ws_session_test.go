@@ -82,7 +82,8 @@ func TestSessionCancellationInterruptsBackgroundCardOperation(t *testing.T) {
 
 func TestSessionRejectsUnexpectedPromptReplies(t *testing.T) {
 	for _, test := range []struct {
-		name, prompt, reply string
+		name          string
+		prompt, reply wsMessageType
 	}{
 		{"early deletion", "", wsTypeSourceDeletion},
 		{"early installation", "", wsTypeUserInput},
@@ -93,7 +94,13 @@ func TestSessionRejectsUnexpectedPromptReplies(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			conn, done := transferSessionPeer(t, func(ctx context.Context, session *wsSession) error {
 				if test.prompt != "" {
-					if _, err := session.ask(ctx, wsServerMessage{Type: test.prompt}); err != nil {
+					prompt := wsServerMessage{Type: test.prompt}
+					if test.prompt == wsTypeUserInput {
+						prompt.Input = &wsUserInputPrompt{Text: "Continue?"}
+					} else {
+						prompt.ICCID = "8901"
+					}
+					if _, err := session.ask(ctx, prompt); err != nil {
 						return err
 					}
 				}

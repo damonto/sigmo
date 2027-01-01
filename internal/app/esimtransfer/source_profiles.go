@@ -2,14 +2,13 @@ package esimtransfer
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
 
+	"github.com/damonto/sigmo/internal/app/esim"
 	"github.com/damonto/sigmo/internal/pkg/carrier"
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	"github.com/damonto/sigmo/internal/pkg/settings"
@@ -122,15 +121,11 @@ func esimOptions(profiles []*sgp22.ProfileInfo, seID string, configs *ts43.Entit
 	return response
 }
 
-func esimOption(profile *sgp22.ProfileInfo, seID string, configs *ts43.EntitlementConfigs) ProfileResponse {
-	mcc := profile.ProfileOwner.MCC()
-	mnc := profile.ProfileOwner.MNC()
-	gid1 := strings.ToUpper(hex.EncodeToString(profile.ProfileOwner.GID1))
-	gid2 := strings.ToUpper(hex.EncodeToString(profile.ProfileOwner.GID2))
-	enabled := profile.ProfileState == sgp22.ProfileEnabled
-	supported, reason := transferSupport(ts43.Identity{MCC: mcc, MNC: mnc, GID1: gid1, GID2: gid2}, ts43.SIMTypeESIM, "eSIM", configs)
-	carrierName := carrierName(mcc + mnc)
-	id := profile.ICCID.String()
+func esimOption(info *sgp22.ProfileInfo, seID string, configs *ts43.EntitlementConfigs) ProfileResponse {
+	profile := esim.DescribeProfile(info)
+	owner := profile.ProfileOwner
+	supported, reason := transferSupport(ts43.Identity{MCC: owner.MCC, MNC: owner.MNC, GID1: owner.GID1, GID2: owner.GID2}, ts43.SIMTypeESIM, "eSIM", configs)
+	id := profile.ICCID
 	if seID != "" {
 		id = seID + ":" + id
 	}
@@ -138,21 +133,21 @@ func esimOption(profile *sgp22.ProfileInfo, seID string, configs *ts43.Entitleme
 		ID:                  id,
 		SEID:                seID,
 		Type:                ProfileESIM,
-		Name:                profileDisplayName(profile),
+		Name:                profile.Name,
 		ServiceProviderName: profile.ServiceProviderName,
-		ICCID:               profile.ICCID.String(),
-		ISDPAID:             profile.ISDPAID.String(),
-		Icon:                profileIconDataURL(profile.Icon),
+		ICCID:               profile.ICCID,
+		ISDPAID:             profile.ISDPAID,
+		Icon:                profile.Icon,
 		ProfileName:         profile.ProfileName,
 		ProfileNickname:     profile.ProfileNickname,
-		ProfileStateName:    profile.ProfileState.String(),
-		ProfileClass:        profile.ProfileClass.String(),
-		ProfileOwner:        profileOwnerResponse(profile.ProfileOwner),
-		RegionCode:          profileRegion(profile),
-		Enabled:             enabled,
+		ProfileStateName:    profile.ProfileStateName,
+		ProfileClass:        profile.ProfileClass,
+		ProfileOwner:        ProfileOwnerResponse(owner),
+		RegionCode:          profile.RegionCode,
+		Enabled:             info.ProfileState == sgp22.ProfileEnabled,
 		Supported:           supported,
 		UnsupportedReason:   reason,
-		CarrierName:         carrierName,
+		CarrierName:         carrierName(owner.MCC + owner.MNC),
 	}
 }
 
@@ -185,9 +180,6 @@ func transferSupport(identity ts43.Identity, simType ts43.SIMType, label string,
 	if err != nil {
 		if errors.Is(err, ts43.ErrEntitlementAmbiguous) {
 			return false, "carrier entitlement config is ambiguous"
-		}
-		if errors.Is(err, ts43.ErrEntitlementUnsupported) || errors.Is(err, ts43.ErrEntitlementNotFound) {
-			return false, "carrier does not support " + label + " transfer"
 		}
 		return false, "carrier does not support " + label + " transfer"
 	}

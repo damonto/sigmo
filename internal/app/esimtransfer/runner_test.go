@@ -24,6 +24,37 @@ var testWSUpgrader = websocket.Upgrader{
 	},
 }
 
+func TestTransferRequiresHandshakeBeforeBrowsingProfiles(t *testing.T) {
+	runner := transferRunner{peers: newPeerBroker(nil)}
+	target := &mmodem.Modem{EquipmentIdentifier: "target"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := testWSUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := runner.Serve(r.Context(), conn, target); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	conn := dialTestWebSocket(t, server.URL)
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(wsClientMessage{Type: wsTypeProfiles, SourceType: SourceClientCCID, SourceID: "reader"}); err != nil {
+		t.Fatal(err)
+	}
+	var reply wsServerMessage
+	if err := conn.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != wsTypeError || reply.Message != "expected transfer start or source selection" {
+		t.Fatalf("unexpected opening response: %+v", reply)
+	}
+}
+
 func TestSourceProfileSupport(t *testing.T) {
 	t.Parallel()
 	carriers := testCarrierConfigs(t)

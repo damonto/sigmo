@@ -54,13 +54,13 @@ func (h *Handler) RemoteSession(c *echo.Context) error {
 func peerFailure(err error) peerMessage {
 	switch {
 	case errors.Is(err, errPeerUnsupported):
-		return peerMessage{Type: "error", Code: "unsupported", Message: "unsupported remote transfer protocol"}
+		return peerMessage{Type: peerTypeError, Code: peerCodeUnsupported, Message: "unsupported remote transfer protocol"}
 	case errors.Is(err, errPeerDeclined):
-		return peerMessage{Type: "error", Code: "declined", Message: "remote transfer request was declined"}
+		return peerMessage{Type: peerTypeError, Code: peerCodeDeclined, Message: "remote transfer request was declined"}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errPeerExpired):
-		return peerMessage{Type: "error", Code: "expired", Message: "remote transfer request expired"}
+		return peerMessage{Type: peerTypeError, Code: peerCodeExpired, Message: "remote transfer request expired"}
 	default:
-		return peerMessage{Type: "error", Code: "ended", Message: "remote transfer ended; check both devices before retrying"}
+		return peerMessage{Type: peerTypeError, Code: peerCodeEnded, Message: "remote transfer ended; check both devices before retrying"}
 	}
 }
 
@@ -78,7 +78,7 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 	if hello.Version != peerVersion {
 		return errPeerUnsupported
 	}
-	if hello.Type != "authorize" || hello.Target == nil ||
+	if hello.Type != peerTypeAuthorize || hello.Target == nil ||
 		!validPeerIMEI(hello.Target.IMEI) || len(hello.Target.EID) != 32 || len(hello.Target.Name) > 128 {
 		return errors.New("invalid remote transfer handshake")
 	}
@@ -87,8 +87,8 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 		return err
 	}
 	outcome := peerOutcomeFailed
-	defer func() { broker.update(pending, "ended", outcome) }()
-	if err := w.send(peerMessage{Type: "pending", Version: peerVersion}); err != nil {
+	defer func() { broker.update(pending, peerPhaseEnded, outcome) }()
+	if err := w.send(peerMessage{Type: peerTypePending, Version: peerVersion}); err != nil {
 		return err
 	}
 	approved, err := requestPeerSelection(w.ctx, broker, pending, backend)
@@ -104,14 +104,14 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 		return err
 	}
 	defer release()
-	if err := w.send(peerMessage{Type: "approved", Version: peerVersion, Profile: &option, SourceName: approved.sourceName, SourceEID: approved.card.EID}); err != nil {
+	if err := w.send(peerMessage{Type: peerTypeApproved, Version: peerVersion, Profile: &option, SourceName: approved.sourceName, SourceEID: approved.card.EID}); err != nil {
 		return err
 	}
 	prepare, err := receivePeerWithin(w, 30*time.Second)
 	if err != nil {
 		return err
 	}
-	if prepare.Type != "prepare" {
+	if prepare.Type != peerTypePrepare {
 		return errors.New("expected approved source preparation")
 	}
 	if !broker.permits() {
@@ -125,7 +125,7 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 	}
 	defer source.Close()
 	device := peerDeviceFrom(source.device)
-	if err := w.send(peerMessage{Type: "ready", Device: &device}); err != nil {
+	if err := w.send(peerMessage{Type: peerTypeReady, Device: &device}); err != nil {
 		return err
 	}
 	session := peerSourceSession{wire: w, broker: broker, pending: pending, backend: backend,
@@ -167,7 +167,7 @@ type peerSourceSession struct {
 	approval peerApproval
 }
 
-func (s *peerSourceSession) run() (string, error) {
+func (s *peerSourceSession) run() (peerOutcome, error) {
 	outcome := peerOutcomeUncertain
 	deleted := false
 	nextID := uint64(1)
@@ -183,13 +183,13 @@ func (s *peerSourceSession) run() (string, error) {
 			return outcome, errors.New("invalid remote operation sequence")
 		}
 		nextID++
-		reply := peerMessage{Type: "reply", ID: message.ID}
+		reply := peerMessage{Type: peerTypeReply, ID: message.ID}
 		switch message.Type {
-		case "identity":
+		case peerTypeIdentity:
 			var identity *ts43.Identity
 			identity, err = s.identity()
 			reply.Identity = peerIdentityFrom(identity)
-		case "aka":
+		case peerTypeAKA:
 			if message.AKA == nil {
 				return outcome, errors.New("authentication challenge is missing")
 			}
@@ -201,22 +201,22 @@ func (s *peerSourceSession) run() (string, error) {
 				response, err = s.source.channel.AuthenticateAKA(s.wire.ctx, message.AKA.request())
 				reply.AKAResponse = peerAKAResponseFrom(response)
 			}
-		case "close_source":
+		case peerTypeCloseSource:
 			s.source.Close()
-		case "delete":
+		case peerTypeDelete:
 			if deleted || message.ICCID != s.approval.profile.ICCID {
 				return outcome, errors.New("source deletion is outside the approved transfer")
 			}
 			deleted = true
 			s.source.Close()
 			err = s.backend.peerDelete(s.wire.ctx, s.approval)
-		case "progress":
+		case peerTypeProgress:
 			if len(message.Stage) > 64 {
 				return outcome, errors.New("invalid transfer progress")
 			}
 			s.broker.progress(s.pending, message.Stage)
-		case "finish":
-			if message.Outcome == "completed" {
+		case peerTypeFinish:
+			if message.Outcome == peerOutcomeCompleted {
 				outcome = peerOutcomeCompleted
 			} else {
 				outcome = peerOutcomeFailed
@@ -268,7 +268,7 @@ func catalogSelection(catalog []peerCatalogSource, selection peerSelection) (Pro
 		}
 		option, ok := findSourceProfileOption(entry.Profiles, selection.ProfileID)
 		card := entry.cards[option.SEID]
-		return option, card, entry.Source.Name, ok && option.Supported && option.Type == ProfileESIM && card.EID != ""
+		return option, card, entry.Source.Name, ok && validPeerProfile(&option) && card.EID != ""
 	}
 	return ProfileResponse{}, ilpa.CardIdentity{}, "", false
 }
@@ -322,7 +322,7 @@ func (s *transferRunner) peerCatalog(ctx context.Context, targetIMEI string) ([]
 			cards:            make(map[string]ilpa.CardIdentity),
 		}
 		for _, profile := range profiles {
-			if !profile.Supported || profile.Type != ProfileESIM {
+			if !validPeerProfile(&profile) {
 				continue
 			}
 			start := startRequest{SourceType: source.Type, SourceID: source.ID, ProfileID: profile.ID, SourceIMEI: targetIMEI}
@@ -355,7 +355,7 @@ func (s *transferRunner) verifyPeerProfile(ctx context.Context, approval peerApp
 		return err
 	}
 	option, ok := findSourceProfileOption(options, selection.ProfileID)
-	if !ok || !option.Supported || option.ICCID != approved.ICCID || option.SEID != approved.SEID {
+	if !ok || !validPeerProfile(&option) || option.ICCID != approved.ICCID || option.SEID != approved.SEID {
 		return errors.New("source profile changed")
 	}
 	return nil

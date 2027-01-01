@@ -17,11 +17,19 @@ const remoteCardTimeout = 30 * time.Second
 const maxCommandLength = 65544
 const maxResponseLength = 65538
 
+type cardOperation string
+
+const (
+	cardOpen     cardOperation = "open"
+	cardTransmit cardOperation = "transmit"
+	cardClose    cardOperation = "close"
+)
+
 type cardRequest struct {
-	ID           string `json:"id"`
-	ConnectionID string `json:"connectionId"`
-	Operation    string `json:"operation"`
-	Command      []byte `json:"command,omitempty"`
+	ID           string        `json:"id"`
+	ConnectionID string        `json:"connectionId"`
+	Operation    cardOperation `json:"operation"`
+	Command      []byte        `json:"command,omitempty"`
 }
 
 type cardReply struct {
@@ -43,7 +51,7 @@ type remoteCard struct {
 }
 
 func newRemoteCard(session *wsSession, sourceID string) *remoteCard {
-	return &remoteCard{session: session, sourceID: sourceID, lockKey: "client_ccid:" + rand.Text()}
+	return &remoteCard{session: session, sourceID: sourceID, lockKey: sourceLockKey(SourceClientCCID, rand.Text())}
 }
 
 // exchange requires mu. A reply belongs to exactly one in-flight request.
@@ -68,7 +76,7 @@ func (r *remoteCard) exchange(ctx context.Context, request cardRequest) ([]byte,
 		r.session.cardPending = nil
 		r.session.cardMu.Unlock()
 	}()
-	if err := r.session.send(wsServerMessage{Type: "card_request", Card: &request}); err != nil {
+	if err := r.session.send(wsServerMessage{Type: wsTypeCardRequest, Card: &request}); err != nil {
 		return nil, r.invalidate(err)
 	}
 	select {
@@ -85,8 +93,8 @@ func (r *remoteCard) exchange(ctx context.Context, request cardRequest) ([]byte,
 			// Never include peer-supplied APDU data or error details in logs.
 			return nil, r.invalidate(errors.New("client reader operation interrupted"))
 		}
-		if len(reply.Data) > maxResponseLength || (request.Operation == "transmit" && len(reply.Data) < 2) ||
-			(request.Operation != "transmit" && len(reply.Data) != 0) {
+		if len(reply.Data) > maxResponseLength || (request.Operation == cardTransmit && len(reply.Data) < 2) ||
+			(request.Operation != cardTransmit && len(reply.Data) != 0) {
 			return nil, r.invalidate(errors.New("invalid remote card response"))
 		}
 		return reply.Data, nil
@@ -109,7 +117,7 @@ func (r *remoteCard) open(ctx context.Context) (*remoteCardTransport, error) {
 		return nil, errors.New("remote card is already open")
 	}
 	id := strconv.FormatUint(r.nextID+1, 10)
-	if _, err := r.exchange(ctx, cardRequest{Operation: "open", ConnectionID: id}); err != nil {
+	if _, err := r.exchange(ctx, cardRequest{Operation: cardOpen, ConnectionID: id}); err != nil {
 		return nil, err
 	}
 	r.activeID = id
@@ -131,7 +139,7 @@ func (t *remoteCardTransport) Transmit(ctx context.Context, command []byte) ([]b
 	if len(command) < 4 || len(command) > maxCommandLength {
 		return nil, errors.New("invalid remote APDU command length")
 	}
-	return t.card.exchange(ctx, cardRequest{Operation: "transmit", ConnectionID: t.id, Command: command})
+	return t.card.exchange(ctx, cardRequest{Operation: cardTransmit, ConnectionID: t.id, Command: command})
 }
 
 func (t *remoteCardTransport) Close() error {
@@ -144,7 +152,7 @@ func (t *remoteCardTransport) Close() error {
 	if t.card.activeID != t.id {
 		return errors.New("remote card connection changed")
 	}
-	_, err := t.card.exchange(context.Background(), cardRequest{Operation: "close", ConnectionID: t.id})
+	_, err := t.card.exchange(context.Background(), cardRequest{Operation: cardClose, ConnectionID: t.id})
 	t.card.activeID = ""
 	return err
 }
@@ -154,7 +162,7 @@ func (s *transferRunner) browseRemoteSource(ctx context.Context, first wsClientM
 		return wsClientMessage{}, ErrSourceUnsupported
 	}
 	session := s.remote.session
-	if err := session.send(wsServerMessage{Type: "source_ready", Version: remoteCardVersion}); err != nil {
+	if err := session.send(wsServerMessage{Type: wsTypeSourceReady, Version: remoteCardVersion}); err != nil {
 		return wsClientMessage{}, err
 	}
 	for {
@@ -168,14 +176,14 @@ func (s *transferRunner) browseRemoteSource(ctx context.Context, first wsClientM
 		switch msg.Type {
 		case wsTypeStart:
 			return msg, nil
-		case "profiles":
+		case wsTypeProfiles:
 			profiles, err := s.Profiles(ctx, target, ProfilesRequest{
 				SourceType: SourceClientCCID, SourceID: msg.SourceID, SourceIMEI: msg.SourceIMEI,
 			})
 			if err != nil {
 				return wsClientMessage{}, err
 			}
-			if err := session.send(wsServerMessage{Type: "profiles", Profiles: profiles}); err != nil {
+			if err := session.send(wsServerMessage{Type: wsTypeProfiles, Profiles: profiles}); err != nil {
 				return wsClientMessage{}, err
 			}
 		default:

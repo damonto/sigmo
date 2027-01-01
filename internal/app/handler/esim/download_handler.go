@@ -34,18 +34,6 @@ var wsUpgrader = websocket.Upgrader{
 	},
 }
 
-const (
-	wsTypeStart                    = "start"
-	wsTypeProgress                 = "progress"
-	wsTypePreview                  = "preview"
-	wsTypeConfirm                  = "confirm"
-	wsTypeConfirmationCode         = "confirmation_code"
-	wsTypeConfirmationCodeRequired = "confirmation_code_required"
-	wsTypeCancel                   = "cancel"
-	wsTypeCompleted                = "completed"
-	wsTypeError                    = "error"
-)
-
 func (h *DownloadHandler) Download(c *echo.Context) error {
 	modem, err := h.registry.Find(c.Request().Context(), c.Param("id"))
 	if err != nil {
@@ -82,7 +70,7 @@ func (h *DownloadHandler) Download(c *echo.Context) error {
 		OnProgress: func(stage elpa.DownloadStage) {
 			session.sendIfConnected(downloadServerMessage{
 				Type:  wsTypeProgress,
-				Stage: string(stage),
+				Stage: stage,
 			})
 		},
 		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {

@@ -118,7 +118,7 @@ func newPeerTestSession(t *testing.T, timeout ...time.Duration) *peerTestSession
 func (p *peerTestSession) send(t *testing.T, m peerMessage) {
 	t.Helper()
 	switch m.Type {
-	case "aka", "identity", "delete", "close_source", "progress", "finish":
+	case peerTypeAKA, peerTypeIdentity, peerTypeDelete, peerTypeCloseSource, peerTypeProgress, peerTypeFinish:
 		if m.ID == 0 {
 			p.nextID++
 			m.ID = p.nextID
@@ -128,7 +128,7 @@ func (p *peerTestSession) send(t *testing.T, m peerMessage) {
 		t.Fatal(err)
 	}
 }
-func (p *peerTestSession) read(t *testing.T, kind string) peerMessage {
+func (p *peerTestSession) read(t *testing.T, kind peerMessageType) peerMessage {
 	t.Helper()
 	m, err := receivePeerWithin(p.wire, 2*time.Second)
 	if err != nil {
@@ -139,7 +139,7 @@ func (p *peerTestSession) read(t *testing.T, kind string) peerMessage {
 	}
 	return m
 }
-func (p *peerTestSession) phase(t *testing.T, phase string) peerRequest {
+func (p *peerTestSession) phase(t *testing.T, phase peerPhase) peerRequest {
 	t.Helper()
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
@@ -156,7 +156,7 @@ func (p *peerTestSession) phase(t *testing.T, phase string) peerRequest {
 		}
 	}
 }
-func (p *peerTestSession) approve(t *testing.T, phase string, accept bool) peerRequest {
+func (p *peerTestSession) approve(t *testing.T, phase peerPhase, accept bool) peerRequest {
 	t.Helper()
 	r := p.phase(t, phase)
 	decision := peerDecision{Phase: phase, Revision: r.Revision, Accept: &accept}
@@ -169,8 +169,8 @@ func (p *peerTestSession) approve(t *testing.T, phase string, accept bool) peerR
 	return r
 }
 func (p *peerTestSession) hello(t *testing.T) {
-	p.send(t, peerMessage{Type: "authorize", Version: peerVersion, Target: &peerTarget{Name: "Target", IMEI: strings.Repeat("2", 15), EID: strings.Repeat("3", 32)}})
-	reply := p.read(t, "pending")
+	p.send(t, peerMessage{Type: peerTypeAuthorize, Version: peerVersion, Target: &peerTarget{Name: "Target", IMEI: strings.Repeat("2", 15), EID: strings.Repeat("3", 32)}})
+	reply := p.read(t, peerTypePending)
 	if reply.Version != peerVersion || reply.Profile != nil || reply.Device != nil || len(reply.Requests) != 0 || reply.SourceName != "" || reply.SourceEID != "" {
 		t.Fatal("handshake disclosed source data")
 	}
@@ -190,7 +190,7 @@ func TestPeerSourceSelectionAndSingleUse(t *testing.T) {
 		t.Fatalf("requester received data before source approval: %v", err)
 	}
 	p.approve(t, peerPhaseAuthorization, true)
-	approved := p.read(t, "approved")
+	approved := p.read(t, peerTypeApproved)
 	if approved.Profile == nil || approved.Profile.ICCID != "8901" || approved.SourceName != "Source" || approved.SourceEID != strings.Repeat("1", 32) {
 		t.Fatal("approval did not identify the source owner's chosen profile")
 	}
@@ -201,22 +201,22 @@ func TestPeerSourceSelectionAndSingleUse(t *testing.T) {
 	if p.backend.preparations.Load() != 0 {
 		t.Fatal("source prepared before target revalidation")
 	}
-	p.send(t, peerMessage{Type: "prepare"})
-	p.read(t, "ready")
-	p.send(t, peerMessage{Type: "aka", AKA: &peerAKARequest{Rand: make([]byte, 16), Autn: make([]byte, 16)}})
-	p.read(t, "reply")
-	p.send(t, peerMessage{Type: "delete", ICCID: "8901"})
-	p.read(t, "reply")
+	p.send(t, peerMessage{Type: peerTypePrepare})
+	p.read(t, peerTypeReady)
+	p.send(t, peerMessage{Type: peerTypeAKA, AKA: &peerAKARequest{Rand: make([]byte, 16), Autn: make([]byte, 16)}})
+	p.read(t, peerTypeReply)
+	p.send(t, peerMessage{Type: peerTypeDelete, ICCID: "8901"})
+	p.read(t, peerTypeReply)
 	if p.backend.deletions.Load() != 1 || p.backend.releases.Load() != 1 {
 		t.Fatal("source deletion did not release its authentication channel")
 	}
-	p.send(t, peerMessage{Type: "finish", Outcome: "completed"})
-	p.read(t, "reply")
+	p.send(t, peerMessage{Type: peerTypeFinish, Outcome: peerOutcomeCompleted})
+	p.read(t, peerTypeReply)
 	p.wire.close()
 	if err := <-p.done; err != nil {
 		t.Fatal(err)
 	}
-	if r := p.phase(t, "ended"); r.Outcome != "completed" || len(r.Sources) != 0 {
+	if r := p.phase(t, peerPhaseEnded); r.Outcome != peerOutcomeCompleted || len(r.Sources) != 0 {
 		t.Fatal("terminal authorization retained source choices")
 	}
 	if err := p.broker.decide(first.ID, peerDecision{Phase: first.Phase, Revision: first.Revision, Accept: &accept}); !errors.Is(err, errPeerDecision) {
@@ -243,22 +243,22 @@ func TestPeerRejectCancelAndInvalidOperations(t *testing.T) {
 					p.send(t, peerMessage{Type: "transfer"})
 				}
 				if scenario == "early_authentication" {
-					p.send(t, peerMessage{Type: "aka", AKA: &peerAKARequest{}})
+					p.send(t, peerMessage{Type: peerTypeAKA, AKA: &peerAKARequest{}})
 				}
 				p.approve(t, peerPhaseAuthorization, true)
 				if scenario != "requester_selection" && scenario != "early_authentication" {
-					p.read(t, "approved")
+					p.read(t, peerTypeApproved)
 					p.backend.changed.Store(scenario == "changed_card")
-					p.send(t, peerMessage{Type: "prepare"})
+					p.send(t, peerMessage{Type: peerTypePrepare})
 					if scenario != "changed_card" {
-						p.read(t, "ready")
+						p.read(t, peerTypeReady)
 						iccid := "wrong"
 						if scenario == "duplicate_delete" {
 							iccid = "8901"
-							p.send(t, peerMessage{Type: "delete", ICCID: iccid})
-							p.read(t, "reply")
+							p.send(t, peerMessage{Type: peerTypeDelete, ICCID: iccid})
+							p.read(t, peerTypeReply)
 						}
-						p.send(t, peerMessage{Type: "delete", ICCID: iccid})
+						p.send(t, peerMessage{Type: peerTypeDelete, ICCID: iccid})
 					}
 				}
 			}
@@ -270,7 +270,7 @@ func TestPeerRejectCancelAndInvalidOperations(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("session did not terminate")
 			}
-			p.phase(t, "ended")
+			p.phase(t, peerPhaseEnded)
 			if scenario == "duplicate_delete" {
 				if p.backend.deletions.Load() != 1 {
 					t.Fatal("delete replayed")
@@ -316,7 +316,7 @@ func TestPeerConcurrentSourceApprovals(t *testing.T) {
 	if accepted.Load() != 1 {
 		t.Fatalf("accepted %d concurrent approvals", accepted.Load())
 	}
-	p.read(t, "approved")
+	p.read(t, peerTypeApproved)
 	p.wire.close()
 	<-p.done
 }
@@ -385,7 +385,7 @@ func TestPeerSourceSelectionTimeout(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expired flow remained open")
 	}
-	p.phase(t, "ended")
+	p.phase(t, peerPhaseEnded)
 	accept := true
 	if err := p.broker.decide(request.ID, peerDecision{Phase: request.Phase, Revision: request.Revision, Accept: &accept}); !errors.Is(err, errPeerDecision) {
 		t.Fatal("expired request remained reusable")
@@ -399,9 +399,18 @@ func TestPeerRejectsUnsupportedVersionsBeforeListingSources(t *testing.T) {
 	for _, version := range []int{0, 2} {
 		t.Run(fmt.Sprintf("version_%d", version), func(t *testing.T) {
 			p := newPeerTestSession(t)
-			p.send(t, peerMessage{Type: "authorize", Version: version, Target: &peerTarget{}})
+			p.send(t, peerMessage{Type: peerTypeAuthorize, Version: version, Target: &peerTarget{}})
 			if err := <-p.done; !errors.Is(err, errPeerUnsupported) {
 				t.Fatalf("unsupported protocol: %v", err)
+			}
+			// The source sends its error and immediately closes the socket.
+			select {
+			case <-p.wire.ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("source did not close the rejected session")
+			}
+			if _, err := receivePeerWithin(p.wire, time.Second); !errors.Is(err, errPeerUnsupported) {
+				t.Fatalf("requester lost the protocol rejection after disconnect: %v", err)
 			}
 			if p.backend.catalogReads.Load() != 0 {
 				t.Fatal("unsupported requester accessed source profiles")
@@ -413,10 +422,10 @@ func TestPeerRejectsUnsupportedVersionsBeforeListingSources(t *testing.T) {
 func TestPeerRevocationBeforeSourceMutation(t *testing.T) {
 	p := newPeerTestSession(t)
 	p.hello(t)
-	p.approve(t, "authorization", true)
-	p.read(t, "approved")
+	p.approve(t, peerPhaseAuthorization, true)
+	p.read(t, peerTypeApproved)
 	p.backend.authorized.Store(false)
-	p.send(t, peerMessage{Type: "prepare"})
+	p.send(t, peerMessage{Type: peerTypePrepare})
 	select {
 	case err := <-p.done:
 		if err == nil {

@@ -16,7 +16,7 @@ type peerClient struct {
 	wire         *peerWire
 	gate         chan struct{}
 	nextID       uint64
-	progress     chan string
+	progress     chan transferStage
 	stopProgress chan struct{}
 	stopOnce     sync.Once
 	progressWG   sync.WaitGroup
@@ -27,7 +27,7 @@ type peerClient struct {
 }
 
 func newPeerClient(wire *peerWire) *peerClient {
-	return &peerClient{wire: wire, gate: make(chan struct{}, 1), progress: make(chan string, 1), stopProgress: make(chan struct{})}
+	return &peerClient{wire: wire, gate: make(chan struct{}, 1), progress: make(chan transferStage, 1), stopProgress: make(chan struct{})}
 }
 
 func (p *peerClient) exchange(ctx context.Context, message peerMessage) (peerMessage, error) {
@@ -36,41 +36,41 @@ func (p *peerClient) exchange(ctx context.Context, message peerMessage) (peerMes
 	select {
 	case p.gate <- struct{}{}:
 	case <-ctx.Done():
-		return peerMessage{}, ctx.Err()
+		return peerMessage{}, context.Cause(ctx)
 	case <-p.wire.ctx.Done():
-		return peerMessage{}, p.wire.ctx.Err()
+		return peerMessage{}, context.Cause(p.wire.ctx)
 	}
 	defer func() { <-p.gate }()
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return peerMessage{}, err
 	}
 	// Once a command can be sent, cancellation makes its result uncertain and
 	// closes the transport immediately, including an in-flight blocked write.
-	stop := context.AfterFunc(ctx, p.wire.cancel)
-	defer stop()
+	stop := context.AfterFunc(ctx, func() { p.wire.cancel(context.Cause(ctx)) })
+	defer func() {
+		if !stop() {
+			// A started callback must cancel the wire before the next RPC gets the gate.
+			<-p.wire.ctx.Done()
+		}
+	}()
 	p.nextID++
 	message.ID = p.nextID
 	if err := p.wire.send(message); err != nil {
-		if ctx.Err() != nil {
-			return peerMessage{}, ctx.Err()
-		}
 		return peerMessage{}, err
 	}
 	reply, err := p.wire.receive(ctx)
 	if err != nil {
-		p.wire.cancel()
-		return peerMessage{}, err
+		return peerMessage{}, p.wire.abort(err)
 	}
-	if reply.Type != "reply" || reply.ID != message.ID {
-		p.wire.cancel()
-		return peerMessage{}, errors.New("invalid remote transfer response")
+	if reply.Type != peerTypeReply || reply.ID != message.ID {
+		return peerMessage{}, p.wire.abort(errors.New("invalid remote transfer response"))
 	}
 	return reply, nil
 }
 
 // Progress is coalesced separately from card operations. A UI progress callback
 // never waits for a network reply while holding the transfer socket's writer.
-func (p *peerClient) reportProgress(stage string) {
+func (p *peerClient) reportProgress(stage transferStage) {
 	select {
 	case <-p.stopProgress:
 		return
@@ -107,7 +107,7 @@ func (p *peerClient) startProgress() {
 			case <-p.wire.ctx.Done():
 				return
 			case stage := <-p.progress:
-				if _, err := p.operation(p.wire.ctx, peerMessage{Type: "progress", Stage: stage}); err != nil {
+				if _, err := p.operation(p.wire.ctx, peerMessage{Type: peerTypeProgress, Stage: stage}); err != nil {
 					return
 				}
 			}
@@ -121,7 +121,7 @@ func (p *peerClient) endProgress() {
 }
 
 func (p *peerClient) close() {
-	p.wire.cancel()
+	p.wire.cancel(nil)
 	p.endProgress()
 	p.wire.close()
 }
@@ -133,13 +133,12 @@ func (p *peerClient) operation(ctx context.Context, message peerMessage) (peerMe
 }
 
 func (p *peerClient) Identity(ctx context.Context) (*ts43.Identity, error) {
-	reply, err := p.operation(ctx, peerMessage{Type: "identity"})
+	reply, err := p.operation(ctx, peerMessage{Type: peerTypeIdentity})
 	if err != nil {
 		return nil, err
 	}
 	if reply.Identity == nil || reply.Identity.ICCID != p.option.ICCID {
-		p.wire.cancel()
-		return nil, errors.New("remote source profile changed")
+		return nil, p.wire.abort(errors.New("remote source profile changed"))
 	}
 	return reply.Identity.identity(), nil
 }
@@ -147,13 +146,12 @@ func (p *peerClient) AuthenticateAKA(ctx context.Context, request *ts43.AKAReque
 	if request == nil {
 		return nil, errors.New("AKA challenge is required")
 	}
-	reply, err := p.operation(ctx, peerMessage{Type: "aka", AKA: &peerAKARequest{Rand: request.Rand, Autn: request.Autn}})
+	reply, err := p.operation(ctx, peerMessage{Type: peerTypeAKA, AKA: &peerAKARequest{Rand: request.Rand, Autn: request.Autn}})
 	if err != nil {
 		return nil, err
 	}
 	if reply.AKAResponse == nil {
-		p.wire.cancel()
-		return nil, errors.New("invalid remote authentication response")
+		return nil, p.wire.abort(errors.New("invalid remote authentication response"))
 	}
 	return reply.AKAResponse.response(), nil
 }
@@ -165,16 +163,16 @@ func (p *peerClient) delete(ctx context.Context, iccid string) error {
 	// two-minute deletion readback, including the modem restart.
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
-	_, err := p.exchange(ctx, peerMessage{Type: "delete", ICCID: iccid})
+	_, err := p.exchange(ctx, peerMessage{Type: peerTypeDelete, ICCID: iccid})
 	return err
 }
 func (p *peerClient) closeSource() {
 	// Teardown never replays an operation whose response may have been lost.
-	_, _ = p.operation(p.wire.ctx, peerMessage{Type: "close_source"})
+	_, _ = p.operation(p.wire.ctx, peerMessage{Type: peerTypeCloseSource})
 }
-func (p *peerClient) finish(ctx context.Context, outcome string) error {
+func (p *peerClient) finish(ctx context.Context, outcome peerOutcome) error {
 	p.endProgress()
-	_, err := p.operation(ctx, peerMessage{Type: "finish", Outcome: outcome})
+	_, err := p.operation(ctx, peerMessage{Type: peerTypeFinish, Outcome: outcome})
 	return err
 }
 
@@ -206,7 +204,7 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 	if err != nil {
 		return start, nil, err
 	}
-	session.sendIfConnected(wsServerMessage{Type: "progress", Stage: "waiting_authorization"})
+	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageWaitingAuthorization})
 	conn, err := dialPeer(ctx, first.SourceURL)
 	if err != nil {
 		return start, nil, err
@@ -224,27 +222,27 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 		}
 	}()
 	// Losing the peer must also stop the UI wait and any target LPA operation.
-	if err := wire.send(peerMessage{Type: "authorize", Version: peerVersion, Target: &targetInfo}); err != nil {
+	if err := wire.send(peerMessage{Type: peerTypeAuthorize, Version: peerVersion, Target: &targetInfo}); err != nil {
 		return start, nil, err
 	}
 	reply, err := receivePeerWithin(wire, 15*time.Second)
 	if err != nil {
 		return start, nil, err
 	}
-	if reply.Type != "pending" || reply.Version != peerVersion {
+	if reply.Type != peerTypePending || reply.Version != peerVersion {
 		return start, nil, errPeerUnsupported
 	}
 	reply, err = receivePeerWithin(wire, peerWaitTimeout+30*time.Second)
 	if err != nil {
 		return start, nil, err
 	}
-	if reply.Type != "approved" || reply.Version != peerVersion || reply.Profile == nil ||
-		reply.Profile.Type != ProfileESIM || !reply.Profile.Supported || reply.Profile.ID == "" || reply.Profile.ICCID == "" || len(reply.SourceEID) != 32 {
+	if reply.Type != peerTypeApproved || reply.Version != peerVersion ||
+		!validPeerProfile(reply.Profile) || len(reply.SourceEID) != 32 {
 		return start, nil, errors.New("invalid remote transfer approval")
 	}
 	client.option, client.expectedEID = *reply.Profile, reply.SourceEID
 	start = first
-	start.Type, start.SourceID, start.ProfileID = "start", "sigmo", client.option.ID
+	start.Type, start.SourceID, start.ProfileID = wsTypeStart, string(SourceSigmo), client.option.ID
 	actual, err := s.peerTarget(wire.ctx, target, first.SEID)
 	if err != nil {
 		return start, nil, err
@@ -255,18 +253,18 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 	if !targetInfo.matches(actual.IMEI, actual.card()) {
 		return start, nil, errors.New("remote transfer target changed")
 	}
-	if err := session.send(wsServerMessage{Type: "source_selected", Version: peerVersion, SourceProfile: &client.option, SourceName: reply.SourceName}); err != nil {
+	if err := session.send(wsServerMessage{Type: wsTypeSourceSelected, Version: peerVersion, SourceProfile: &client.option, SourceName: reply.SourceName}); err != nil {
 		return start, nil, err
 	}
 	sourceStarted = true
-	if err := wire.send(peerMessage{Type: "prepare"}); err != nil {
+	if err := wire.send(peerMessage{Type: peerTypePrepare}); err != nil {
 		return start, nil, err
 	}
 	reply, err = receivePeerWithin(wire, 6*time.Minute)
 	if err != nil {
 		return start, nil, err
 	}
-	if reply.Type != "ready" || reply.Device == nil || reply.Device.ICCID != client.option.ICCID || reply.Device.EID != client.expectedEID {
+	if reply.Type != peerTypeReady || reply.Device == nil || reply.Device.ICCID != client.option.ICCID || reply.Device.EID != client.expectedEID {
 		return start, nil, errors.New("invalid remote source identity")
 	}
 	client.device = reply.Device.device()

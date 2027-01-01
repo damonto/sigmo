@@ -27,14 +27,21 @@ var (
 	errPeerCapacity = errors.New("too many remote transfer requests")
 )
 
+type peerPhase string
+
 const (
-	peerPhaseAuthorization = "authorization"
-	peerPhaseDecided       = "decided"
-	peerPhaseRunning       = "running"
-	peerPhaseEnded         = "ended"
-	peerOutcomeFailed      = "failed"
-	peerOutcomeCompleted   = "completed"
-	peerOutcomeUncertain   = "uncertain"
+	peerPhaseAuthorization peerPhase = "authorization"
+	peerPhaseDecided       peerPhase = "decided"
+	peerPhaseRunning       peerPhase = "running"
+	peerPhaseEnded         peerPhase = "ended"
+)
+
+type peerOutcome string
+
+const (
+	peerOutcomeFailed    peerOutcome = "failed"
+	peerOutcomeCompleted peerOutcome = "completed"
+	peerOutcomeUncertain peerOutcome = "uncertain"
 )
 
 type peerTarget struct {
@@ -47,19 +54,19 @@ type peerTarget struct {
 type peerRequest struct {
 	ID            string             `json:"id"`
 	Revision      int                `json:"revision"`
-	Phase         string             `json:"phase"`
+	Phase         peerPhase          `json:"phase"`
 	RemoteAddress string             `json:"remoteAddress"`
 	Target        peerTarget         `json:"target"`
 	Sources       []peerSourceOption `json:"sources,omitempty"`
 	SourceName    string             `json:"sourceName,omitempty"`
 	Profile       *ProfileResponse   `json:"profile,omitempty"`
-	Stage         string             `json:"stage,omitempty"`
-	Outcome       string             `json:"outcome,omitempty"`
+	Stage         transferStage      `json:"stage,omitempty"`
+	Outcome       peerOutcome        `json:"outcome,omitempty"`
 	ExpiresAt     time.Time          `json:"expiresAt"`
 }
 
 type peerDecision struct {
-	Phase     string         `json:"phase"`
+	Phase     peerPhase      `json:"phase"`
 	Revision  int            `json:"revision"`
 	Accept    *bool          `json:"accept"`
 	Selection *peerSelection `json:"selection,omitempty"`
@@ -154,7 +161,7 @@ func (b *peerBroker) create(remote string, target peerTarget, done <-chan struct
 	return p, nil
 }
 
-func (b *peerBroker) update(p *peerPending, phase, outcome string) {
+func (b *peerBroker) update(p *peerPending, phase peerPhase, outcome peerOutcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p.request.Phase == peerPhaseEnded {
@@ -376,7 +383,7 @@ func (b *peerBroker) subscribe() (<-chan struct{}, func()) {
 	return changed, func() { b.mu.Lock(); delete(b.subscribers, changed); b.mu.Unlock() }
 }
 
-func (b *peerBroker) progress(p *peerPending, stage string) {
+func (b *peerBroker) progress(p *peerPending, stage transferStage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p.request.Phase != peerPhaseRunning {

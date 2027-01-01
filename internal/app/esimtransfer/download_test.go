@@ -104,7 +104,7 @@ func TestDownloadRecordSurvivesTransferFailure(t *testing.T) {
 				_, err := runner.downloadAndCompleteActivation(ctx, session, active, &ts43.Result{}, config)
 				return err
 			})
-			for _, want := range []string{wsTypeProgress, wsTypePreview, wsTypeUserInput} {
+			for _, want := range []wsMessageType{wsTypeProgress, wsTypePreview, wsTypeUserInput} {
 				var message wsServerMessage
 				if err := conn.ReadJSON(&message); err != nil {
 					t.Fatal(err)

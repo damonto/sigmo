@@ -9,11 +9,11 @@ import (
 func profilePreviewFrom(info *sgp22.ProfileInfo) downloadProfilePreview {
 	profile := appesim.DescribeProfile(info)
 	return downloadProfilePreview{
-		ICCID:               info.ICCID.String(),
-		ServiceProviderName: info.ServiceProviderName,
-		ProfileName:         info.ProfileName,
-		ProfileNickname:     info.ProfileNickname,
-		ProfileState:        info.ProfileState.String(),
+		ICCID:               profile.ICCID,
+		ServiceProviderName: profile.ServiceProviderName,
+		ProfileName:         profile.ProfileName,
+		ProfileNickname:     profile.ProfileNickname,
+		ProfileState:        profile.ProfileStateName,
 		ProfileOwner:        profile.ProfileOwner,
 		Icon:                profile.Icon,
 		RegionCode:          profile.RegionCode,

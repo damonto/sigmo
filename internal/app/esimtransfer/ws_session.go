@@ -12,21 +12,9 @@ import (
 
 var errSessionDisconnected = errors.New("transfer session disconnected")
 
-const (
-	wsTypeProgress       = "progress"
-	wsTypePreview        = "preview"
-	wsTypeCancel         = "cancel"
-	wsTypeStart          = "start"
-	wsTypeUserInput      = "user_input"
-	wsTypeSourceDeletion = "source_deletion"
-	wsTypeWebsheet       = "websheet"
-	wsTypeCompleted      = "completed"
-	wsTypeError          = "error"
-)
-
 type wsSession struct {
 	recordNotSaved bool
-	onProgress     func(string)
+	onProgress     func(transferStage)
 	readerWG       sync.WaitGroup
 	writeMu        sync.Mutex
 	pendingPrompt  *wsPrompt
@@ -81,17 +69,17 @@ func (s *wsSession) readLoop(cancel context.CancelFunc) {
 			return
 		}
 		switch msg.Type {
-		case wsTypeStart, "source", "profiles":
+		case wsTypeStart, wsTypeSource, wsTypeProfiles:
 			select {
 			case s.startCh <- msg:
 			default:
 				return
 			}
-		case "card_response":
+		case wsTypeCardResponse:
 			if !s.acceptCardReply(msg.Card) {
 				return
 			}
-		case "card_invalidated":
+		case wsTypeCardInvalidated:
 			return
 		case wsTypeUserInput, wsTypeSourceDeletion:
 			if !s.acceptPromptReply(msg) {
@@ -115,6 +103,10 @@ func (s *wsSession) sendLocked(msg wsServerMessage) error {
 	case <-s.disconnectCh:
 		return errSessionDisconnected
 	default:
+	}
+	if !msg.valid() {
+		s.disconnect()
+		return fmt.Errorf("invalid transfer message %q: %w", msg.Type, errSessionDisconnected)
 	}
 	if err := s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		s.disconnect()

@@ -20,16 +20,6 @@ import (
 )
 
 const (
-	stagePreparing   = "preparing"
-	stageCarrier     = "carrier"
-	stageWebsheet    = "websheet"
-	stageDownloading = "downloading"
-	stageEnabling    = "enabling"
-	stageCompleting  = "completing"
-	stageDeleting    = "deleting"
-)
-
-const (
 	ts43DeviceVendor          = "Google"
 	ts43DeviceModel           = "Pixel 8 Pro"
 	ts43DeviceSoftwareVersion = "15/AP3A.240905.015"
@@ -179,6 +169,10 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 	if err != nil {
 		return nil
 	}
+	if startMsg.Type != wsTypeStart && startMsg.Type != wsTypeSource {
+		session.sendIfConnected(wsServerMessage{Type: wsTypeError, Message: "expected transfer start or source selection"})
+		return nil
+	}
 	// Reserve before asking a remote source to activate a profile. Source and
 	// target use the same registry so opposite transfers never wait on each
 	// other's SIM leases.
@@ -189,15 +183,15 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 	}
 	defer release()
 	// A client reader must be usable while browsing profiles, before start.
-	if startMsg.Type == "source" && startMsg.SourceType == SourceSigmo {
+	if startMsg.Type == wsTypeSource && startMsg.SourceType == SourceSigmo {
 		local := *s
 		startMsg, local.peer, err = local.requestSigmoSource(sessionCtx, session, startMsg, target)
 		if err != nil {
-			code := "transfer_remote_failed"
+			code := wsCodeRemoteFailed
 			if errors.Is(err, errPeerUnsupported) {
-				code = "transfer_remote_unsupported"
+				code = wsCodeRemoteUnsupported
 			} else if errors.Is(err, errPeerResultUncertain) {
-				code = "transfer_result_uncertain"
+				code = wsCodeResultUncertain
 			}
 			session.sendIfConnected(wsServerMessage{Type: wsTypeError, Code: code, Message: err.Error()})
 			return nil
@@ -208,7 +202,7 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 		local.peer.startProgress()
 		session.onProgress = local.peer.reportProgress
 		s = &local
-	} else if startMsg.Type == "source" {
+	} else if startMsg.Type == wsTypeSource {
 		local := *s
 		local.remote = newRemoteCard(session, startMsg.SourceID)
 		startMsg, err = local.browseRemoteSource(sessionCtx, startMsg, target)
@@ -234,17 +228,17 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 		return nil
 	}
 	if err := s.run(sessionCtx, session, target, start); err != nil {
-		code := ""
+		var code wsErrorCode
 		if s.peer != nil {
-			code = "transfer_result_uncertain"
-			_ = s.peer.finish(sessionCtx, "failed")
+			code = wsCodeResultUncertain
+			_ = s.peer.finish(sessionCtx, peerOutcomeFailed)
 		}
 		_ = session.send(wsServerMessage{Type: wsTypeError, Code: code, Message: err.Error(), RecordNotSaved: session.recordNotSaved})
 		return nil
 	}
 	if s.peer != nil {
-		if err := s.peer.finish(sessionCtx, "completed"); err != nil {
-			session.sendIfConnected(wsServerMessage{Type: wsTypeError, Code: "transfer_result_uncertain", Message: "check both devices before retrying", RecordNotSaved: session.recordNotSaved})
+		if err := s.peer.finish(sessionCtx, peerOutcomeCompleted); err != nil {
+			session.sendIfConnected(wsServerMessage{Type: wsTypeError, Code: wsCodeResultUncertain, Message: "check both devices before retrying", RecordNotSaved: session.recordNotSaved})
 			return nil
 		}
 	}

@@ -72,7 +72,7 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 	interaction := elpa.DownloadOptions{
 		Device: elpa.DeviceInfo{IMEI: imei},
 		OnProgress: func(stage elpa.DownloadStage) {
-			session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: string(stage)})
+			session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: transferStage(stage)})
 		},
 		Confirm: func(ctx context.Context, info *sgp22.ProfileInfo, strong bool) error {
 			preview := profilePreviewFrom(info)

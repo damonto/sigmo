@@ -8,7 +8,7 @@ import (
 )
 
 type wsPrompt struct {
-	kind  string
+	kind  wsMessageType
 	reply chan wsClientMessage
 }
 

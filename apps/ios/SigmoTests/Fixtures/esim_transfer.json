@@ -1,0 +1,118 @@
+[
+  {
+    "name": "authorized remote profile",
+    "valid": true,
+    "message": {
+      "type": "source_selected",
+      "version": 1,
+      "sourceProfile": {
+        "id": "se:8901",
+        "type": "esim",
+        "name": "Example",
+        "iccid": "8901",
+        "enabled": false,
+        "supported": true,
+        "profileOwner": { "mcc": "208", "mnc": "09" }
+      }
+    }
+  },
+  {
+    "name": "progress",
+    "valid": true,
+    "message": { "type": "progress", "stage": "downloading" }
+  },
+  {
+    "name": "future provisioning stage",
+    "valid": true,
+    "message": { "type": "progress", "stage": "future_stage" }
+  },
+  {
+    "name": "download preview",
+    "valid": true,
+    "message": {
+      "type": "preview",
+      "profile": {
+        "iccid": "8902",
+        "serviceProviderName": "Example",
+        "profileName": "Example line",
+        "profileState": "disabled",
+        "profileOwner": { "mcc": "208", "mnc": "09" }
+      }
+    }
+  },
+  {
+    "name": "carrier prompt",
+    "valid": true,
+    "message": { "type": "user_input", "input": { "text": "Continue?", "freeText": false } }
+  },
+  {
+    "name": "delete source",
+    "valid": true,
+    "message": { "type": "source_deletion", "iccid": "8901" }
+  },
+  {
+    "name": "carrier websheet",
+    "valid": true,
+    "message": {
+      "type": "websheet",
+      "websheet": {
+        "id": "sheet",
+        "embedUrl": "/api/v1/websheets/sheet",
+        "title": "Example",
+        "url": "https://example.test/setup",
+        "method": "GET"
+      }
+    }
+  },
+  {
+    "name": "record warning",
+    "valid": true,
+    "message": { "type": "completed", "recordNotSaved": true }
+  },
+  {
+    "name": "confirmation lost",
+    "valid": true,
+    "message": { "type": "error", "code": "transfer_result_uncertain" }
+  },
+  {
+    "name": "future error code",
+    "valid": true,
+    "message": { "type": "error", "code": "future_failure", "message": "Transfer interrupted" }
+  },
+  {
+    "name": "unsupported peer version",
+    "valid": false,
+    "message": {
+      "type": "source_selected",
+      "version": 2,
+      "sourceProfile": {
+        "id": "se:8901",
+        "type": "esim",
+        "name": "Example",
+        "iccid": "8901",
+        "enabled": false,
+        "supported": true
+      }
+    }
+  },
+  { "name": "missing selection", "valid": false, "message": { "type": "source_selected", "version": 1 } },
+  {
+    "name": "unsupported remote profile",
+    "valid": false,
+    "message": {
+      "type": "source_selected",
+      "version": 1,
+      "sourceProfile": {
+        "id": "se:8901", "type": "esim", "name": "Example", "iccid": "8901",
+        "enabled": true, "supported": false
+      }
+    }
+  },
+  { "name": "missing stage", "valid": false, "message": { "type": "progress" } },
+  { "name": "missing profile", "valid": false, "message": { "type": "preview" } },
+  { "name": "missing prompt", "valid": false, "message": { "type": "user_input" } },
+  { "name": "missing ICCID", "valid": false, "message": { "type": "source_deletion" } },
+  { "name": "empty ICCID", "valid": false, "message": { "type": "source_deletion", "iccid": " " } },
+  { "name": "missing sheet", "valid": false, "message": { "type": "websheet" } },
+  { "name": "unknown event", "valid": false, "message": { "type": "future" } }
+]

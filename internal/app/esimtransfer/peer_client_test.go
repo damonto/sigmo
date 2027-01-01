@@ -60,10 +60,10 @@ func TestPeerClientCancelledWaiterDoesNotSend(t *testing.T) {
 				return wire.ctx.Err()
 			}
 		}
-		return wire.send(peerMessage{Type: "reply", ID: message.ID})
+		return wire.send(peerMessage{Type: peerTypeReply, ID: message.ID})
 	})
 	first := make(chan error, 1)
-	go func() { _, err := client.operation(t.Context(), peerMessage{Type: "identity"}); first <- err }()
+	go func() { _, err := client.operation(t.Context(), peerMessage{Type: peerTypeIdentity}); first <- err }()
 	select {
 	case message := <-received:
 		if message.ID != 1 {
@@ -74,31 +74,54 @@ func TestPeerClientCancelledWaiterDoesNotSend(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := client.operation(ctx, peerMessage{Type: "delete", ICCID: "8901"}); !errors.Is(err, context.Canceled) {
+	if _, err := client.operation(ctx, peerMessage{Type: peerTypeDelete, ICCID: "8901"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled waiter: %v", err)
 	}
 	close(release)
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.operation(t.Context(), peerMessage{Type: "identity"}); err != nil {
+	if _, err := client.operation(t.Context(), peerMessage{Type: peerTypeIdentity}); err != nil {
 		t.Fatal(err)
 	}
 	message := <-received
-	if message.Type != "identity" || message.ID != 2 {
+	if message.Type != peerTypeIdentity || message.ID != 2 {
 		t.Fatalf("cancelled call was transmitted: %+v", message)
 	}
 }
 
 func TestPeerClientRejectsUnmatchedReply(t *testing.T) {
 	client := peerClientFixture(t, func(wire *peerWire, message peerMessage) error {
-		return wire.send(peerMessage{Type: "reply", ID: message.ID + 1})
+		return wire.send(peerMessage{Type: peerTypeReply, ID: message.ID + 1})
 	})
-	if _, err := client.operation(t.Context(), peerMessage{Type: "delete", ICCID: "8901"}); err == nil {
+	if _, err := client.operation(t.Context(), peerMessage{Type: peerTypeDelete, ICCID: "8901"}); err == nil {
 		t.Fatal("unmatched response acknowledged a deletion")
 	}
 	if client.wire.ctx.Err() == nil {
 		t.Fatal("uncertain connection remained reusable")
+	}
+}
+
+func TestPeerDeclineSurvivesDisconnect(t *testing.T) {
+	client := peerClientFixture(t, func(wire *peerWire, _ peerMessage) error {
+		defer wire.cancel(nil)
+		return wire.send(peerFailure(errPeerDeclined))
+	})
+	if err := client.wire.send(peerMessage{Type: peerTypeAuthorize}); err != nil {
+		t.Fatal(err)
+	}
+	// The source closes as soon as it sends its rejection. The requester may
+	// resume its handshake after the read loop has seen both the frame and EOF.
+	select {
+	case <-client.wire.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("peer did not disconnect")
+	}
+	if _, err := receivePeerWithin(client.wire, time.Second); !errors.Is(err, errPeerDeclined) {
+		t.Fatalf("receive rejection after disconnect: got %v, want %v", err, errPeerDeclined)
+	}
+	if _, err := client.operation(client.wire.ctx, peerMessage{Type: peerTypeIdentity}); !errors.Is(err, errPeerDeclined) {
+		t.Fatalf("operation after rejection: got %v, want %v", err, errPeerDeclined)
 	}
 }
 
@@ -114,10 +137,10 @@ func TestPeerProgressIsCoalescedAndDoesNotBlockCaller(t *testing.T) {
 				return wire.ctx.Err()
 			}
 		}
-		return wire.send(peerMessage{Type: "reply", ID: message.ID})
+		return wire.send(peerMessage{Type: peerTypeReply, ID: message.ID})
 	})
 	client.startProgress()
-	client.reportProgress("preparing")
+	client.reportProgress(stagePreparing)
 	select {
 	case <-received:
 	case <-time.After(time.Second):
@@ -126,9 +149,9 @@ func TestPeerProgressIsCoalescedAndDoesNotBlockCaller(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		for range 1000 {
-			client.reportProgress("downloading")
+			client.reportProgress(stageDownloading)
 		}
-		client.reportProgress("enabling")
+		client.reportProgress(stageEnabling)
 		close(reported)
 	}()
 	select {
@@ -139,7 +162,7 @@ func TestPeerProgressIsCoalescedAndDoesNotBlockCaller(t *testing.T) {
 	close(release)
 	select {
 	case message := <-received:
-		if message.Stage != "enabling" {
+		if message.Stage != stageEnabling {
 			t.Fatalf("lost latest progress: %s", message.Stage)
 		}
 	case <-time.After(time.Second):
@@ -167,13 +190,13 @@ func TestPeerTerminalStateIsPublishedOnce(t *testing.T) {
 func TestPeerRejectsReplayedOperationBeforeDeleting(t *testing.T) {
 	peer := newPeerTestSession(t)
 	peer.hello(t)
-	peer.approve(t, "authorization", true)
-	peer.read(t, "approved")
-	peer.send(t, peerMessage{Type: "prepare"})
-	peer.read(t, "ready")
-	peer.send(t, peerMessage{Type: "identity"})
-	peer.read(t, "reply")
-	peer.send(t, peerMessage{Type: "delete", ID: 1, ICCID: "8901"})
+	peer.approve(t, peerPhaseAuthorization, true)
+	peer.read(t, peerTypeApproved)
+	peer.send(t, peerMessage{Type: peerTypePrepare})
+	peer.read(t, peerTypeReady)
+	peer.send(t, peerMessage{Type: peerTypeIdentity})
+	peer.read(t, peerTypeReply)
+	peer.send(t, peerMessage{Type: peerTypeDelete, ID: 1, ICCID: "8901"})
 	select {
 	case err := <-peer.done:
 		if err == nil {
@@ -190,7 +213,7 @@ func TestPeerRejectsReplayedOperationBeforeDeleting(t *testing.T) {
 func TestPeerShutdownCancelsApprovalAndRejectsNewGrants(t *testing.T) {
 	peer := newPeerTestSession(t)
 	peer.hello(t)
-	peer.phase(t, "authorization")
+	peer.phase(t, peerPhaseAuthorization)
 	if err := peer.broker.close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -270,6 +293,21 @@ func (conn *blockedPeerWrites) Close() error {
 }
 
 func TestPeerClientCancellationInterruptsBlockedWrite(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{"caller cancels", context.Canceled},
+		{"peer declines", errPeerDeclined},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testInterruptedPeerWrite(t, test.want)
+		})
+	}
+}
+
+func testInterruptedPeerWrite(t *testing.T, want error) {
+	t.Helper()
 	var transport *blockedPeerWrites
 	dialer := &websocket.Dialer{NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -279,20 +317,41 @@ func TestPeerClientCancellationInterruptsBlockedWrite(t *testing.T) {
 		transport = &blockedPeerWrites{Conn: conn, started: make(chan struct{}), closed: make(chan struct{})}
 		return transport, nil
 	}}
-	client := peerClientFixture(t, func(wire *peerWire, message peerMessage) error {
-		return wire.send(peerMessage{Type: "reply", ID: message.ID})
+	source := make(chan *peerWire, 1)
+	client := peerClientFixture(t, func(wire *peerWire, _ peerMessage) error {
+		source <- wire
+		return nil
 	}, dialer)
+	if err := client.wire.send(peerMessage{Type: peerTypeAuthorize}); err != nil {
+		t.Fatal(err)
+	}
+	var peer *peerWire
+	select {
+	case peer = <-source:
+	case <-time.After(time.Second):
+		t.Fatal("source did not receive the authorization request")
+	}
 	transport.block.Store(true)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := client.operation(ctx, peerMessage{Type: "delete", ICCID: "8901"}); done <- err }()
-	<-transport.started
-	cancel()
+	go func() { _, err := client.operation(ctx, peerMessage{Type: peerTypeDelete, ICCID: "8901"}); done <- err }()
+	select {
+	case <-transport.started:
+	case err := <-done:
+		t.Fatalf("operation returned before writing: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("operation did not reach the blocked write")
+	}
+	if want == context.Canceled {
+		cancel()
+	} else if err := peer.send(peerFailure(want)); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("write cancellation: %v", err)
+		if !errors.Is(err, want) {
+			t.Fatalf("write cancellation: got %v, want %v", err, want)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancelled write remained blocked")
@@ -325,7 +384,7 @@ func TestPeerRequesterCannotSubmitSourceSelection(t *testing.T) {
 		"source_imei": func(message *wsClientMessage) { message.SourceIMEI = strings.Repeat("1", 15) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			first := wsClientMessage{Type: "source", Version: peerVersion, SourceType: SourceSigmo,
+			first := wsClientMessage{Type: wsTypeSource, Version: peerVersion, SourceType: SourceSigmo,
 				SourceURL: "https://source.example", SEID: "target-se"}
 			change(&first)
 			runner := &transferRunner{}
@@ -340,7 +399,7 @@ func TestPeerRequesterCannotSubmitSourceSelection(t *testing.T) {
 func TestPeerRequesterRejectsUnsupportedVersionsBeforeAccessingTarget(t *testing.T) {
 	for name, version := range map[string]int{"missing": 0, "unsupported": 2} {
 		t.Run(name, func(t *testing.T) {
-			first := wsClientMessage{Type: "source", Version: version, SourceType: SourceSigmo,
+			first := wsClientMessage{Type: wsTypeSource, Version: version, SourceType: SourceSigmo,
 				SourceURL: "https://source.example", SEID: "target-se"}
 			runner := &transferRunner{}
 			if _, client, err := runner.requestSigmoSource(t.Context(), nil, first, nil); err == nil || client != nil {

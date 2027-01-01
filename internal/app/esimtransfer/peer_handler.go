@@ -48,7 +48,7 @@ func (h *Handler) PeerEvents(c *echo.Context) error {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := wire.send(peerMessage{Type: "requests", Requests: h.peers.snapshot()}); err != nil {
+		if err := wire.send(peerMessage{Type: peerTypeRequests, Requests: h.peers.snapshot()}); err != nil {
 			return nil
 		}
 		select {

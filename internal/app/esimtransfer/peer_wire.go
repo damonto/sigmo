@@ -17,17 +17,62 @@ import (
 
 const peerVersion = 1
 
-var errPeerUnsupported = errors.New("this Sigmo service does not support remote transfer")
-var errPeerEnded = errors.New("remote transfer ended; check both devices before retrying")
-var errPeerResultUncertain = errors.New("remote transfer result is uncertain; check both devices before retrying")
+var (
+	errPeerUnsupported     = errors.New("this Sigmo service does not support remote transfer")
+	errPeerEnded           = errors.New("remote transfer ended; check both devices before retrying")
+	errPeerResultUncertain = errors.New("remote transfer result is uncertain; check both devices before retrying")
+	errPeerDisconnected    = errors.New("remote transfer connection lost; check both devices before retrying")
+)
 
 var peerVPNPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
-// These are transport DTOs, not a general-purpose remote card protocol.
+type peerMessageType string
+
+const (
+	peerTypeAuthorize   peerMessageType = "authorize"
+	peerTypePending     peerMessageType = "pending"
+	peerTypeApproved    peerMessageType = "approved"
+	peerTypePrepare     peerMessageType = "prepare"
+	peerTypeReady       peerMessageType = "ready"
+	peerTypeIdentity    peerMessageType = "identity"
+	peerTypeAKA         peerMessageType = "aka"
+	peerTypeProgress    peerMessageType = "progress"
+	peerTypeCloseSource peerMessageType = "close_source"
+	peerTypeDelete      peerMessageType = "delete"
+	peerTypeFinish      peerMessageType = "finish"
+	peerTypeReply       peerMessageType = "reply"
+	peerTypeError       peerMessageType = "error"
+	peerTypeRequests    peerMessageType = "requests"
+)
+
+type peerErrorCode string
+
+const (
+	peerCodeUnsupported peerErrorCode = "unsupported"
+	peerCodeDeclined    peerErrorCode = "declined"
+	peerCodeExpired     peerErrorCode = "expired"
+	peerCodeEnded       peerErrorCode = "ended"
+)
+
+// failure maps a terminal peer code to a local error without forwarding peer-supplied text.
+func (code peerErrorCode) failure() error {
+	switch code {
+	case peerCodeUnsupported:
+		return errPeerUnsupported
+	case peerCodeDeclined:
+		return errPeerDeclined
+	case peerCodeExpired:
+		return errPeerExpired
+	default:
+		return errPeerEnded
+	}
+}
+
+// peerMessage carries the operations supported by the versioned peer transfer protocol.
 type peerMessage struct {
-	Type        string           `json:"type"`
+	Type        peerMessageType  `json:"type"`
 	ID          uint64           `json:"id,omitempty"`
-	Code        string           `json:"code,omitempty"`
+	Code        peerErrorCode    `json:"code,omitempty"`
 	Version     int              `json:"version,omitempty"`
 	Target      *peerTarget      `json:"target,omitempty"`
 	Profile     *ProfileResponse `json:"profile,omitempty"`
@@ -39,8 +84,8 @@ type peerMessage struct {
 	AKAResponse *peerAKAResponse `json:"akaResponse,omitempty"`
 	ICCID       string           `json:"iccid,omitempty"`
 	Message     string           `json:"message,omitempty"`
-	Outcome     string           `json:"outcome,omitempty"`
-	Stage       string           `json:"stage,omitempty"`
+	Outcome     peerOutcome      `json:"outcome,omitempty"`
+	Stage       transferStage    `json:"stage,omitempty"`
 	Requests    []peerRequest    `json:"requests,omitempty"`
 }
 
@@ -51,11 +96,15 @@ type peerSelection struct {
 	SourceIMEI string     `json:"sourceImei,omitempty"`
 }
 
+func validPeerProfile(p *ProfileResponse) bool {
+	return p != nil && p.ID != "" && p.ICCID != "" && p.Type == ProfileESIM && p.Supported
+}
+
 // peerWire has one reader and a serialized writer. Context cancellation closes
 // the socket, including when an in-flight card operation uses a background ctx.
 type peerWire struct {
 	ctx       context.Context
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 	conn      *websocket.Conn
 	messages  chan peerMessage
 	writeMu   sync.Mutex
@@ -64,7 +113,7 @@ type peerWire struct {
 }
 
 func newPeerWire(ctx context.Context, conn *websocket.Conn, allowed func() bool) *peerWire {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	w := &peerWire{ctx: ctx, cancel: cancel, conn: conn, messages: make(chan peerMessage, 4)}
 	conn.SetReadLimit(4 << 20)
 	_ = conn.SetReadDeadline(time.Now().Add(45 * time.Second))
@@ -73,10 +122,15 @@ func newPeerWire(ctx context.Context, conn *websocket.Conn, allowed func() bool)
 	w.wg.Go(func() {
 		defer stopClose()
 		defer conn.Close()
-		defer cancel()
+		defer cancel(errPeerDisconnected)
 		for {
 			var message peerMessage
 			if err := conn.ReadJSON(&message); err != nil {
+				return
+			}
+			if message.Type == peerTypeError {
+				// The sender can close immediately after this frame.
+				cancel(message.Code.failure())
 				return
 			}
 			select {
@@ -98,11 +152,11 @@ func newPeerWire(ctx context.Context, conn *websocket.Conn, allowed func() bool)
 				return
 			case <-timer.C:
 				if allowed != nil && !allowed() {
-					cancel()
+					cancel(nil)
 					return
 				}
 				if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
-					cancel()
+					cancel(errPeerDisconnected)
 					return
 				}
 			}
@@ -113,50 +167,42 @@ func newPeerWire(ctx context.Context, conn *websocket.Conn, allowed func() bool)
 
 func (w *peerWire) close() {
 	w.closeOnce.Do(func() {
-		w.cancel()
+		w.cancel(nil)
 		_ = w.conn.Close() // A terminal connection has no recovery on close failure.
 		w.wg.Wait()
-
 	})
 }
+
+// abort returns the first failure, including a rejection that interrupted a write.
+func (w *peerWire) abort(err error) error {
+	w.cancel(err)
+	return context.Cause(w.ctx)
+}
+
 func (w *peerWire) send(message peerMessage) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
-	if w.ctx.Err() != nil {
-		return w.ctx.Err()
+	if err := context.Cause(w.ctx); err != nil {
+		return err
 	}
 	if err := w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		w.cancel()
-		return err
+		return w.abort(err)
 	}
 	if err := w.conn.WriteJSON(message); err != nil {
-		w.cancel()
-		return err
+		return w.abort(err)
 	}
 	return nil
 }
+
 func (w *peerWire) receive(ctx context.Context) (peerMessage, error) {
 	select {
 	case <-w.ctx.Done():
-		return peerMessage{}, errors.New("remote transfer connection lost; check both devices before retrying")
+		return peerMessage{}, context.Cause(w.ctx)
 	case <-ctx.Done():
-		return peerMessage{}, ctx.Err()
+		return peerMessage{}, context.Cause(ctx)
 	case message := <-w.messages:
-		if w.ctx.Err() != nil {
-			return peerMessage{}, w.ctx.Err()
-		}
-		if message.Type == "error" {
-			// Never forward arbitrary peer text into TS.43 error logs.
-			switch message.Code {
-			case "unsupported":
-				return peerMessage{}, errPeerUnsupported
-			case "declined":
-				return peerMessage{}, errPeerDeclined
-			case "expired":
-				return peerMessage{}, errPeerExpired
-			default:
-				return peerMessage{}, errPeerEnded
-			}
+		if err := context.Cause(w.ctx); err != nil {
+			return peerMessage{}, err
 		}
 		return message, nil
 	}
