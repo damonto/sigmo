@@ -3,7 +3,9 @@ import Foundation
 struct RemoteCardRequest: Codable, Sendable {
     let id: String
     let connectionId: String
-    let operation: String
+    enum Operation: String, ESIMWireValue { case open, transmit, close, unknown }
+
+    let operation: Operation
     var command: Data?
 }
 
@@ -39,10 +41,10 @@ final class RemoteAPDUSession {
                 close()
                 invalidated()
             }
-            try await send(ESIMClientMessage(type: "source", sourceType: source.type, sourceId: source.id, version: 1))
+            try await send(ESIMClientMessage(type: .source, sourceType: source.type, sourceId: source.id, version: ESIMFlowProtocol.remoteCardVersion))
             // No APDU may execute before the protocol version is acknowledged.
             let ready = try await readEvent(browsing: true)
-            guard ready.type == "source_ready", ready.version == 1 else {
+            guard ready.type == .sourceReady, ready.version == ESIMFlowProtocol.remoteCardVersion else {
                 throw BackendFailure.local("api.invalidResponse")
             }
         } catch {
@@ -52,13 +54,13 @@ final class RemoteAPDUSession {
     }
 
     func profiles(imei: String) async throws -> [TransferProfile] {
-        try await send(ESIMClientMessage(type: "profiles", sourceType: source.type, sourceId: source.id, sourceImei: imei))
+        try await send(ESIMClientMessage(type: .profiles, sourceType: source.type, sourceId: source.id, sourceImei: imei))
         let event = try await receive(browsing: true)
-        if event.type == "error" {
+        if event.type == .error {
             close()
             throw BackendFailure(code: "esim_flow", message: event.message ?? detailText("detail.operationFailed"))
         }
-        guard event.type == "profiles" else {
+        guard event.type == .profiles else {
             close()
             throw BackendFailure.local("api.invalidResponse")
         }
@@ -76,7 +78,7 @@ final class RemoteAPDUSession {
             return try await withTaskCancellationHandler {
                 while !closed {
                     let event = try await readEvent(browsing: browsing)
-                    guard event.type == "card_request" else { return event }
+                    guard event.type == .cardRequest else { return event }
                     guard let request = event.card else { throw BackendFailure.local("api.invalidResponse") }
                     try await execute(request)
                 }
@@ -134,25 +136,25 @@ final class RemoteAPDUSession {
         var reply = RemoteCardReply(id: request.id, connectionId: request.connectionId)
         do {
             switch request.operation {
-            case "open":
+            case .open:
                 guard connectionID == nil, request.command == nil, request.connectionId == request.id else {
                     throw BackendFailure.local("api.invalidResponse")
                 }
                 try await card.open()
                 connectionID = request.connectionId
-            case "transmit":
+            case .transmit:
                 guard connectionID == request.connectionId, let command = request.command,
                       (4...65544).contains(command.count) else { throw BackendFailure.local("api.invalidResponse") }
                 let data = try await card.transmit(command)
                 guard (2...65538).contains(data.count) else { throw BackendFailure.local("api.invalidResponse") }
                 reply.data = data
-            case "close":
+            case .close:
                 guard connectionID == request.connectionId, request.command == nil else {
                     throw BackendFailure.local("api.invalidResponse")
                 }
                 card.close()
                 connectionID = nil
-            default:
+            case .unknown:
                 throw BackendFailure.local("api.invalidResponse")
             }
             try Task.checkCancellation()
@@ -162,13 +164,13 @@ final class RemoteAPDUSession {
             reply.error = "reader_interrupted"
             if !closed, !Task.isCancelled {
                 // Best effort: the transport may already have been lost.
-                try? await send(ESIMClientMessage(type: "card_response", card: reply))
+                try? await send(ESIMClientMessage(type: .cardResponse, card: reply))
             }
             throw BackendFailure.local("detail.remoteCardInterrupted")
         }
         // Sending is outside the operation's catch: a lost reply must never
         // cause a second response or a second execution of the command.
-        try await send(ESIMClientMessage(type: "card_response", card: reply))
+        try await send(ESIMClientMessage(type: .cardResponse, card: reply))
     }
 
     func close() {

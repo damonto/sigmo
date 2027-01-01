@@ -20,17 +20,21 @@ final class ESIMFlowSession {
         return true
     }
 
-    func run(_ runID: UUID, session: BackendSession, modemID id: String, path: [String], data: Data,
-             local: RemoteAPDUSession?, consume: @escaping @MainActor (ESIMServerMessage) throws -> Bool) async throws {
+    func run(_ runID: UUID, session: BackendSession, generation: Int, modemID id: String, path: [String], data: Data,
+             local: RemoteAPDUSession?, willSendStart: @escaping @MainActor () throws -> Void,
+             consume: @escaping @MainActor (ESIMServerMessage) throws -> Bool) async throws {
         let operation = Task {
+            try session.check(generation)
             await session.invalidateModemReads(id)
+            try session.check(generation)
             try await session.protectedRequest { api, token in
                 try await BackgroundExecution.run(name: "eSIM operation") {
                     let connection: BackendSocket
                     if let local { connection = local.socket }
                     else { connection = try await api.socket(path, token: token) }
                     try await withTaskCancellationHandler {
-                        try await self.exchange(connection, start: data, runID: runID, remote: local, consume: consume)
+                        try await self.exchange(connection, start: data, runID: runID, remote: local,
+                                                willSendStart: willSendStart, consume: consume)
                     } onCancel: { connection.close() }
                 }
             }
@@ -43,10 +47,12 @@ final class ESIMFlowSession {
     }
 
     private func exchange(_ connection: BackendSocket, start: Data, runID: UUID, remote: RemoteAPDUSession?,
-                          consume: @MainActor (ESIMServerMessage) throws -> Bool) async throws {
+                          willSendStart: @MainActor () throws -> Void, consume: @MainActor (ESIMServerMessage) throws -> Bool) async throws {
         guard self.runID == runID, !Task.isCancelled else { connection.close(); throw CancellationError() }
         socket = connection
         defer { connection.close(); remote?.close(); if self.runID == runID { socket = nil } }
+        // A send can reach the service even if the local wait is interrupted.
+        try willSendStart()
         try await connection.send(start)
         while !Task.isCancelled, self.runID == runID {
             let event: ESIMServerMessage
@@ -74,7 +80,7 @@ final class ESIMFlowSession {
             do {
                 try await withTaskCancellationHandler {
                     try Task.checkCancellation()
-                    let message = rejectPreview ? ESIMClientMessage(type: "confirm", accept: false) : ESIMClientMessage(type: "cancel")
+                    let message = rejectPreview ? ESIMClientMessage(type: .confirm, accept: false) : ESIMClientMessage(type: .cancel)
                     try await socket.send(JSONEncoder().encode(message))
                     if rejectPreview, let operation {
                         // Keep the transport alive while the server cancels the eUICC and SM-DP+ session.

@@ -16,7 +16,7 @@ extension BackendStore {
                 if terms.isEmpty { return HomeDevice(session: session, modem: modem) }
                 let fields = [modem.displayName, modem.carrier, modem.number,
                               PhoneNumberDisplay.format(modem.number),
-                              modem.number.filter(\.isNumber), session.configuration.name, modemValue(modem.simKind)]
+                              modem.number.filter(\.isNumber), session.configuration.name, modemValue(modem.simKind.rawValue)]
                 guard terms.allSatisfy({ term in fields.contains { $0.localizedStandardContains(term) } }) else { return nil }
                 return HomeDevice(session: session, modem: modem)
             }
@@ -179,5 +179,8 @@ struct HomeDevicesView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .accessibilityIdentifier("modem-\(device.session.id)-\(device.modem.id)")
+        .foregroundTask(id: device.modem.switching) {
+            if device.modem.switching == true { await device.session.refreshWhileSwitching(device.modem.id) }
+        }
     }
 }

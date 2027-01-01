@@ -185,6 +185,7 @@
 "common.details" = "Details";
 "backends.actions" = "Sigmo actions";
 "modem.simUnavailable" = "No SIM";
+"modem.switchingSIM" = "Switching SIM";
 "modem.volteConnected" = "VoLTE connected";
 
 // Native backend settings
@@ -603,6 +604,7 @@
 "detail.stageInstalling" = "Installing profile";
 "detail.stagePreparing" = "Preparing transfer";
 "detail.stageServer" = "Authenticating server";
+"detail.stageWebsheet" = "Opening carrier page";
 "detail.startAgain" = "Start a new operation";
 "detail.storage" = "Storage remaining";
 "detail.switchModem" = "Switch modem";

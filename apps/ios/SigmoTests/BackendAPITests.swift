@@ -227,14 +227,14 @@ final class BackendAPITests: XCTestCase {
     func testNullOptionalFieldsDecodeWithoutInventingStates() throws {
         let modem = try JSONDecoder().decode(Modem.self, from: Data(PreviewBackendServer.modemJSON().utf8))
         XCTAssertNil(modem.slots)
-        XCTAssertEqual(modem.simKind, "euicc")
+        XCTAssertEqual(modem.simKind, .euicc)
         XCTAssertEqual(modem.mobileDataStatus, .connected)
         let unknown = PreviewBackendServer.modemJSON().replacingOccurrences(of: #""simKind":"euicc""#, with: #""simKind":"futureSIM""#)
             .replacingOccurrences(of: #""accessTechnology":"lte""#, with: #""accessTechnology":null"#)
             .replacingOccurrences(of: #""internetConnected":true"#, with: #""internetConnected":null"#)
         let future = try JSONDecoder().decode(Modem.self, from: Data(unknown.utf8))
         XCTAssertNil(future.accessTechnology)
-        XCTAssertEqual(future.simKind, "futureSIM")
+        XCTAssertEqual(future.simKind.rawValue, "futureSIM")
         XCTAssertEqual(future.mobileDataStatus, .unknown)
     }
 }

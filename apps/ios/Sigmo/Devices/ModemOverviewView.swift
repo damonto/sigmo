@@ -49,14 +49,14 @@ struct ModemOverviewView: View {
     private var simObservationIdentity: SIMObservationIdentity {
         SIMObservationIdentity(
             refresh: refreshIdentity,
-            suspended: sim.observationSuspended,
+            suspended: sim.observationSuspended || state.modem?.switching == true,
             canAccessDevices: session.canAccessDevices,
             sim: state.simIdentity,
             installing: addingESIM
         )
     }
 
-    private var isPhysicalSIM: Bool { state.modem?.simKind == "physical" }
+    private var isPhysicalSIM: Bool { state.modem?.simKind == .physical }
     private var showsNetworkBar: Bool { !state.needsSIMUnlock && (state.esim || isPhysicalSIM) }
 
     var body: some View {
@@ -72,6 +72,9 @@ struct ModemOverviewView: View {
     private func overviewList(traffic: InternetTrafficCard?) -> some View {
         List {
             if let modem = state.modem {
+                if modem.switching == true {
+                    Label("modem.switchingSIM", systemImage: "simcard")
+                }
                 if state.needsSIMUnlock {
                     Section {
                         Label("detail.simLocked", systemImage: "lock")
@@ -152,7 +155,7 @@ struct ModemOverviewView: View {
             offerPIN()
         }
         .task(id: simObservationIdentity) {
-            guard !sim.observationSuspended, tab == .overview, !addingESIM, state.modem != nil else { sim.stop(); return }
+            guard !simObservationIdentity.suspended, tab == .overview, !addingESIM, state.modem != nil else { sim.stop(); return }
             await sim.observe()
         }
         .onChange(of: session.accessRevision) { _, _ in selectedProfileID = nil }
@@ -161,7 +164,7 @@ struct ModemOverviewView: View {
     }
 
     private func network(_ mode: ModemNetworkOverview.Mode, _ modem: Modem) -> some View {
-        ModemNetworkOverview(mode: mode, state: state, modem: modem, switching: pending != nil,
+        ModemNetworkOverview(mode: mode, state: state, modem: modem, switching: pending != nil || modem.switching == true,
                              addingESIM: addingESIM, networkCardScrolled: networkCardScrolled,
                              networkCardHeight: $networkCardHeight, confirmation: $confirmation)
     }

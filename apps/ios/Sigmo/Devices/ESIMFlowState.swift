@@ -12,7 +12,7 @@ final class ESIMFlowState: Identifiable {
     private let transport = ESIMFlowSession()
     private var transition = ESIMFlowTransition()
     var phase: ESIMFlowPhase { transition.step.phase }
-    var stage: String { transition.stage }
+    var stage: ESIMProgressStage? { transition.stage }
     var confirmation: String {
         get { transition.confirmation }
         set { transition.confirmation = newValue }
@@ -56,6 +56,9 @@ final class ESIMFlowState: Identifiable {
     var websheetURL: URL? { transition.step.websheetURL }
     var runID: UUID? { transport.runID }
     @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var operationGeneration: Int?
+    private let target: ModemSIMTarget
+    private let targetElement: SecureElement?
     @ObservationIgnored private let smartCards: SmartCardAccess
     @ObservationIgnored private var remoteCard: RemoteAPDUSession?
     @ObservationIgnored private var stopReaderObservation: (() -> Void)?
@@ -63,10 +66,18 @@ final class ESIMFlowState: Identifiable {
     init(detail: ModemDetailState, seID: String, smartCards: SmartCardAccess? = nil) {
         self.detail = detail
         self.seID = seID
+        target = detail.simTarget
+        targetElement = detail.elements.first { $0.id == seID }
         self.smartCards = smartCards ?? (detail.session.isDemo ? .demo : .system)
         if detail.session.isDemo { sourceIMEI = "490154203237518"; confirmation = "123456" }
     }
-    var validSE: Bool { detail.elements.contains { $0.id == seID } }
+    var validSE: Bool {
+        guard detail.modem?.switching != true, detail.simTarget == target, let targetElement else { return false }
+        // Older backends may omit an unreadable EID or return an empty string.
+        return detail.elements.contains {
+            $0.id == targetElement.id && ($0.eid ?? "") == (targetElement.eid ?? "")
+        }
+    }
 
     var canStart: Bool {
         phase == .form && validSE && input.valid && !busy
@@ -132,7 +143,7 @@ final class ESIMFlowState: Identifiable {
 
     func selectSource(_ value: TransferSource) {
         guard !remoteSigmo, phase == .sources, !busy else { return }
-        guard value.type != "client_ccid" || sources.contains(where: { $0.key == value.key && $0.cardPresent == true }) else { return }
+        guard value.type != .clientCCID || sources.contains(where: { $0.key == value.key && $0.cardPresent == true }) else { return }
         closeRemoteCard()
         selection.select(value, modemID: detail.modemID)
         transition.step = .profiles
@@ -153,7 +164,7 @@ final class ESIMFlowState: Identifiable {
         }
         do {
             let result: [TransferProfile]
-            if source.type == "client_ccid" {
+            if source.type == .clientCCID {
                 result = try await loadLocalProfiles(source: source, imei: imei)
             } else {
                 result = try await detail.session.protectedRequest { api, token in try await api.transferProfiles(id, source: source, imei: imei, token: token) }
@@ -202,7 +213,7 @@ final class ESIMFlowState: Identifiable {
     }
 
     func connectRemote() {
-        guard phase == .remoteAddress, !remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard phase == .remoteAddress, validSE, !remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         selection.sources = []
         selection.select(nil, modemID: detail.modemID)
         prepare()
@@ -217,7 +228,7 @@ final class ESIMFlowState: Identifiable {
 
     func startTransfer() {
         guard !remoteSigmo, canTransfer, detail.canTransfer, !phase.running else { return }
-        if source?.type == "client_ccid", remoteCard?.closed != false {
+        if source?.type == .clientCCID, remoteCard?.closed != false {
             failure = .local("detail.remoteCardInterrupted")
             return
         }
@@ -226,6 +237,7 @@ final class ESIMFlowState: Identifiable {
     }
 
     private func prepare() {
+        operationGeneration = detail.session.generation
         notificationPending = false
         recordNotSaved = false
         revision += 1
@@ -237,14 +249,18 @@ final class ESIMFlowState: Identifiable {
     }
 
     func run() async {
-        guard let runID, phase == .connecting, transport.claim(runID) else { return }
+        guard let runID, let generation = operationGeneration, phase == .connecting, detail.session.isCurrent(generation),
+              transport.claim(runID) else { return }
         let current = revision
         let id = detail.modemID
         let isTransfer = transfer
+        let remote = remoteSigmo
+        let sourceID = isTransfer && !remote && source?.type == .modem && source?.id != id ? source?.id : nil
+        var submitted = false
         let path = ["modems", id, isTransfer ? "esim-transfers" : "esim-downloads", "sessions"]
-        var start = ESIMClientMessage(type: "start", seId: seID)
+        var start = ESIMClientMessage(type: .start, seId: seID)
         if remoteSigmo {
-            start = ESIMClientMessage(type: "source", seId: seID, sourceType: "sigmo", sourceUrl: remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines), version: ESIMFlowProtocol.peerVersion)
+            start = ESIMClientMessage(type: .source, seId: seID, sourceType: .sigmo, sourceUrl: remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines), version: ESIMFlowProtocol.peerVersion)
         } else if isTransfer {
             start.sourceType = source?.type
             start.sourceId = source?.id
@@ -266,30 +282,49 @@ final class ESIMFlowState: Identifiable {
         input = LPAInput()
         let local = remoteCard
         do {
-            try await transport.run(runID, session: detail.session, modemID: id, path: path, data: data, local: local) { event in
-                guard self.runID == runID, self.detail.session.canAccessDevices else { throw CancellationError() }
+            try await transport.run(runID, session: detail.session, generation: generation, modemID: id, path: path,
+                                    data: data, local: local, willSendStart: {
+                // A replacement SIM can publish the same secure-element ID while the socket opens.
+                guard self.validSE else { throw BackendFailure.local("apiError.conflict") }
+                submitted = !remote
+            }) { event in
+                guard self.runID == runID, self.detail.session.canAccessDevices,
+                      self.detail.session.isCurrent(generation) else { throw CancellationError() }
                 try self.consume(event)
+                if remote && (self.remoteSubmitted || (event.type == .error && event.code == .resultUncertain)) {
+                    submitted = true
+                }
                 return !self.phase.running
             }
         } catch {
-            guard current == revision, self.runID == runID, phase != .completed else { return }
-            if cancelling {
-                transition.step = .cancelled
-            } else {
-                transition.step = .failed
-                if remoteSigmo { failure = .local(remoteSubmitted ? "peer.uncertain" : "peer.failed") }
-                else if local != nil { failure = .local("detail.remoteCardInterrupted") }
-                else { failure = Task.isCancelled || error is CancellationError ? .local("detail.interrupted") : .wrapping(error) }
+            if current == revision, self.runID == runID, phase != .completed {
+                if cancelling {
+                    transition.step = .cancelled
+                } else {
+                    transition.step = .failed
+                    if !submitted && !validSE { failure = .local("apiError.conflict") }
+                    else if remote { failure = .local(submitted ? "peer.uncertain" : "peer.failed") }
+                    else if local != nil { failure = .local("detail.remoteCardInterrupted") }
+                    else if isTransfer && submitted { failure = .local("peer.uncertain") }
+                    else { failure = Task.isCancelled || error is CancellationError ? .local("detail.interrupted") : .wrapping(error) }
+                }
             }
         }
-        if current == revision, !Task.isCancelled, !cancelling { await reconcile() }
+        if submitted { await reconcile(generation: generation, sourceID: sourceID) }
     }
 
     func consume(_ event: ESIMServerMessage) throws {
         guard phase.running else { return }
         if cancelling {
-            if event.type == "completed" || event.type == "error" { transition.step = .cancelled }
+            if event.type == .completed || event.type == .error { transition.step = .cancelled }
             return
+        }
+        // Prompt replies carry no request ID. A prompt must not replace an unanswered one.
+        if transfer && !sending && (phase == .userInput || phase == .sourceDeletion) && event.type != .error {
+            throw BackendFailure.local("api.invalidResponse")
+        }
+        if event.type == .sourceDeletion && transition.deletionRequested {
+            throw BackendFailure.local("api.invalidResponse")
         }
         let validated = try ESIMFlowProtocol.validate(event, transfer: transfer, remote: remoteSigmo,
                                                       submitted: remoteSubmitted, api: detail.session.api)
@@ -306,14 +341,19 @@ final class ESIMFlowState: Identifiable {
     }
 
     func send(_ message: ESIMClientMessage) async {
-        guard !Task.isCancelled, let socket = transport.socket, phase.running, !sending, !cancelling, detail.session.canAccessDevices else { return }
+        guard !Task.isCancelled, let socket = transport.socket, phase.running, !sending, !cancelling,
+              detail.session.canAccessDevices, detail.session.generation == operationGeneration else { return }
+        if transfer {
+            guard (phase == .sourceDeletion && message.type == .sourceDeletion) ||
+                  (phase == .userInput && message.type == .userInput) else { return }
+        }
         let step = stepID
         transition.sending = true
         defer { if step == stepID { transition.sending = false } }
         do {
             try await socket.send(JSONEncoder().encode(message))
             guard step == stepID, !Task.isCancelled, !cancelling else { return }
-            if message.type != "cancel" { transition.step = .progress }
+            if message.type != .cancel { transition.step = .progress }
         } catch {
             guard step == stepID, !Task.isCancelled, !cancelling else { return }
             transition.step = .failed
@@ -324,7 +364,8 @@ final class ESIMFlowState: Identifiable {
 
     func completeWebsheet(_ callback: CarrierCallback, delivery: CarrierCallbackDelivery.Status = .native) async {
         guard delivery != .failed else { return }
-        guard !Task.isCancelled, let websheet, !sending, !cancelling else { return }
+        guard let generation = operationGeneration, detail.session.isCurrent(generation),
+              let websheet, !sending, !cancelling else { return }
         let step = stepID
         transition.sending = true
         defer { if step == stepID { transition.sending = false } }
@@ -332,7 +373,7 @@ final class ESIMFlowState: Identifiable {
             if delivery == .native {
                 try await detail.session.protectedRequest { api, token in try await api.carrierCallback(websheet.id, callback: callback, token: token) }
             }
-            guard step == stepID, !Task.isCancelled, !cancelling else { return }
+            guard step == stepID, detail.session.isCurrent(generation), !cancelling else { return }
             // These ODSA callbacks keep the carrier page open during download and status checks.
             let event = (callback.event ?? callback.method ?? "").lowercased()
             let intermediate: Set<String> = [
@@ -341,7 +382,7 @@ final class ESIMFlowState: Identifiable {
             if intermediate.contains(event) { return }
             transition.step = .progress
         } catch {
-            guard step == stepID, !Task.isCancelled, !cancelling else { return }
+            guard step == stepID, detail.session.isCurrent(generation), !cancelling else { return }
             failure = .wrapping(error)
         }
     }
@@ -358,11 +399,11 @@ final class ESIMFlowState: Identifiable {
         guard current == revision else { return }
         transition.step = .cancelled
         interrupt()
-        await reconcile()
     }
 
     func interrupt() {
         revision += 1
+        operationGeneration = nil
         stopReaderObservation?()
         stopReaderObservation = nil
         closeRemoteCard()
@@ -378,16 +419,18 @@ final class ESIMFlowState: Identifiable {
         cancelling = false
     }
 
-    func reconcile() async {
-        let current = revision
-        let sourceID = transfer && !remoteSigmo && source?.type == "modem" ? source?.id : nil
-        await detail.session.invalidateModemReads(detail.modemID)
-        guard current == revision, !Task.isCancelled else { return }
-        await detail.load()
-        guard current == revision, !Task.isCancelled else { return }
-        if let sourceID, sourceID != detail.modemID {
-            await detail.session.refreshModem(sourceID)
-        }
+    private func reconcile(generation: Int, sourceID: String?) async {
+        let session = detail.session
+        // Only the run that sent the write owns this read. Dismissing its view cancels the
+        // socket, while the original backend session owns the refresh through completion.
+        await session.startAction { [detail] current in
+            guard current == generation, session.isCurrent(current) else { return }
+            await session.invalidateModemReads(detail.modemID)
+            if let sourceID, session.isCurrent(current) { await session.invalidateModemReads(sourceID) }
+            guard session.isCurrent(current) else { return }
+            await detail.reloadInventory()
+            if let sourceID, session.isCurrent(current) { await session.refreshModem(sourceID) }
+        }.value
     }
 
     private func loadLocalProfiles(source: TransferSource, imei: String) async throws -> [TransferProfile] {
@@ -431,9 +474,9 @@ final class ESIMFlowState: Identifiable {
     }
 
     private func refreshLocalReaders() {
-        selection.sources.removeAll { $0.type == "client_ccid" }
+        selection.sources.removeAll { $0.type == .clientCCID }
         selection.sources += smartCards.readers().map {
-            TransferSource(type: "client_ccid", id: $0.name, name: $0.name,
+            TransferSource(type: .clientCCID, id: $0.name, name: $0.name,
                            detail: detailText($0.cardPresent ? "detail.localReader" : "detail.localReaderInsertCard"),
                            requiresSourceImei: true, cardPresent: $0.cardPresent)
         }

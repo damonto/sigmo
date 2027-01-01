@@ -42,7 +42,7 @@ extension BackendAPI {
         try await decode(["modems", modem, "esim-transfers", "sources"], token: token, timeout: .hardware)
     }
     func transferProfiles(_ modem: String, source: TransferSource, imei: String, token: String?) async throws -> [TransferProfile] {
-        struct Submission: Encodable { let sourceType: String; let sourceId: String; let sourceImei: String }
+        struct Submission: Encodable { let sourceType: TransferSource.Kind; let sourceId: String; let sourceImei: String }
         return try await decode(["modems", modem, "esim-transfers", "source-profiles"], method: "POST",
                                 body: JSONEncoder().encode(Submission(sourceType: source.type, sourceId: source.id, sourceImei: imei)), token: token, timeout: .hardware)
     }

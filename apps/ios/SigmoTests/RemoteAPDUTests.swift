@@ -18,7 +18,7 @@ final class RemoteAPDUTests: XCTestCase {
             try await peer.setProfiles(item.profiles)
             let flow = try await makeFlow(peer: peer, card: CardFixture())
             await flow.loadSources()
-            flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" }))
+            flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .clientCCID }))
             await flow.loadProfiles()
 
             XCTAssertEqual(flow.profiles.map(\.id), item.ids, item.name)
@@ -32,7 +32,7 @@ final class RemoteAPDUTests: XCTestCase {
                 flow.selectProfile(profile)
                 XCTAssertTrue(flow.canTransfer)
                 await flow.loadSources()
-                flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "modem" }))
+                flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .modem }))
                 XCTAssertTrue(flow.profiles.isEmpty)
                 XCTAssertNil(flow.selectedProfile)
                 XCTAssertFalse(flow.canTransfer)
@@ -50,7 +50,7 @@ final class RemoteAPDUTests: XCTestCase {
         let card = CardFixture()
         let flow = try await makeFlow(peer: peer, card: card)
         await flow.loadSources()
-        let source = try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" })
+        let source = try XCTUnwrap(flow.sources.first { $0.type == .clientCCID })
         flow.selectSource(source)
         await flow.loadProfiles()
         XCTAssertNil(flow.failure)
@@ -60,7 +60,7 @@ final class RemoteAPDUTests: XCTestCase {
         flow.startTransfer()
         let run = Task { await flow.run() }
         try await wait { flow.phase == .sourceDeletion }
-        await flow.send(.init(type: "source_deletion", accept: true))
+        await flow.send(.init(type: .sourceDeletion, accept: true))
         await run.value
         XCTAssertEqual(flow.phase, .completed)
         XCTAssertEqual(card.commands, [Data([0x00, 0xA4, 0x00, 0x00]), Data([0x80, 0xE2, 0x91, 0x00])])
@@ -79,19 +79,19 @@ final class RemoteAPDUTests: XCTestCase {
         card.readers = []
         let flow = try await makeFlow(peer: RemoteCardPeer(), card: card)
         await flow.loadSources()
-        XCTAssertFalse(flow.sources.contains { $0.type == "client_ccid" })
+        XCTAssertFalse(flow.sources.contains { $0.type == .clientCCID })
         card.readers = [.init(name: "USB reader", cardPresent: false)]
         card.changed?()
-        let empty = try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" })
+        let empty = try XCTUnwrap(flow.sources.first { $0.type == .clientCCID })
         XCTAssertEqual(empty.cardPresent, false)
         flow.selectSource(empty)
         XCTAssertEqual(flow.phase, .sources)
         card.readers = [.init(name: "USB reader", cardPresent: true)]
         card.changed?()
-        XCTAssertEqual(flow.sources.first { $0.type == "client_ccid" }?.cardPresent, true)
+        XCTAssertEqual(flow.sources.first { $0.type == .clientCCID }?.cardPresent, true)
         card.readers = []
         card.changed?()
-        XCTAssertFalse(flow.sources.contains { $0.type == "client_ccid" })
+        XCTAssertFalse(flow.sources.contains { $0.type == .clientCCID })
         flow.interrupt()
         XCTAssertNil(card.changed)
     }
@@ -101,7 +101,7 @@ final class RemoteAPDUTests: XCTestCase {
         let peer = RemoteCardPeer()
         let flow = try await makeFlow(peer: peer, card: card)
         await flow.loadSources()
-        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" }))
+        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .clientCCID }))
         await flow.loadProfiles()
         flow.selectProfile(try XCTUnwrap(flow.profiles.first))
         XCTAssertTrue(flow.canTransfer)
@@ -120,7 +120,7 @@ final class RemoteAPDUTests: XCTestCase {
         let card = CardFixture()
         let flow = try await makeFlow(peer: RemoteCardPeer(), card: card)
         await flow.loadSources()
-        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" }))
+        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .clientCCID }))
         await flow.loadProfiles()
         await flow.loadSources()
         XCTAssertEqual(flow.phase, .sources)
@@ -132,9 +132,10 @@ final class RemoteAPDUTests: XCTestCase {
         for duringTransfer in [false, true] {
             let card = CardFixture()
             let peer = RemoteCardPeer()
-            let flow = try await makeFlow(peer: peer, card: card)
+            let server = DetailFixtureServer()
+            let flow = try await makeFlow(peer: peer, card: card, server: server)
             await flow.loadSources()
-            flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" }))
+            flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .clientCCID }))
             if duringTransfer {
                 await flow.loadProfiles()
                 flow.selectProfile(try XCTUnwrap(flow.profiles.first))
@@ -147,9 +148,10 @@ final class RemoteAPDUTests: XCTestCase {
             }
             if duringTransfer {
                 try await wait { flow.phase == .sourceDeletion }
-                await flow.send(.init(type: "source_deletion", accept: true))
+                await flow.send(.init(type: .sourceDeletion, accept: true))
             }
             try await wait { card.pending != nil }
+            let before = await server.allRequests().count
             card.readers = []
             card.changed?()
             card.removed?()
@@ -167,6 +169,9 @@ final class RemoteAPDUTests: XCTestCase {
             XCTAssertEqual(card.invalidations, 1)
             let sockets = await peer.socketCount
             XCTAssertEqual(sockets, 1)
+            let reads = await server.allRequests().dropFirst(before)
+            XCTAssertEqual(reads.filter { $0.url?.path.hasSuffix("/device-1/esim-profiles") == true }.count,
+                           duringTransfer ? 1 : 0)
             flow.interrupt()
         }
     }
@@ -282,7 +287,7 @@ final class RemoteAPDUTests: XCTestCase {
         let card = CardFixture()
         let flow = try await makeFlow(peer: peer, card: card, scheme: "http")
         await flow.loadSources()
-        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == "client_ccid" }))
+        flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .clientCCID }))
         await flow.loadProfiles()
         XCTAssertNotNil(flow.failure)
         XCTAssertEqual(card.opens, 0)
@@ -292,14 +297,14 @@ final class RemoteAPDUTests: XCTestCase {
     }
 
     private func connected(peer: RemoteCardPeer, card: CardFixture) async throws -> RemoteAPDUSession {
-        let source = TransferSource(type: "client_ccid", id: "USB reader", name: "USB reader", detail: nil, requiresSourceImei: true)
+        let source = TransferSource(type: .clientCCID, id: "USB reader", name: "USB reader", detail: nil, requiresSourceImei: true)
         let remote = RemoteAPDUSession(socket: await peer.socket(), source: source)
         try await remote.connect(access: card.access, invalidated: {})
         return remote
     }
 
-    private func makeFlow(peer: RemoteCardPeer, card: CardFixture, scheme: String = "https") async throws -> ESIMFlowState {
-        let server = DetailFixtureServer()
+    private func makeFlow(peer: RemoteCardPeer, card: CardFixture, scheme: String = "https",
+                          server: DetailFixtureServer = DetailFixtureServer()) async throws -> ESIMFlowState {
         let config = BackendConfiguration(name: "Reader", address: try BackendAddress.normalize("\(scheme)://reader.local"))
         let api = BackendAPI(configuration: config, transport: { try await server.respond($0) }, socketFactory: { _ in await peer.socket() })
         let session = BackendSession(configuration: config, credentials: MemoryCredentials().store, api: api)

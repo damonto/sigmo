@@ -100,7 +100,8 @@ struct ModemCard: View {
     }
 
     private var metadata: some View {
-        let sim = modem.sim.identifier.isEmpty ? String(localized: "modem.simUnavailable") : modemValue(modem.simKind)
+        let sim = modem.switching == true ? String(localized: "modem.switchingSIM")
+            : modem.sim.identifier.isEmpty ? String(localized: "modem.simUnavailable") : modemValue(modem.simKind.rawValue)
         return Text("\(modem.displayName) · \(sim)")
             .font(.caption)
             .foregroundStyle(secondaryForeground)

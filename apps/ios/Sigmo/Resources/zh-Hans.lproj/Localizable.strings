@@ -185,6 +185,7 @@
 "common.details" = "详情";
 "backends.actions" = "Sigmo 操作";
 "modem.simUnavailable" = "无 SIM";
+"modem.switchingSIM" = "正在切换 SIM 卡";
 "modem.volteConnected" = "VoLTE 已连接";
 
 // Native backend settings
@@ -604,6 +605,7 @@
 "detail.stageInstalling" = "正在安装配置";
 "detail.stagePreparing" = "正在准备转移";
 "detail.stageServer" = "正在验证服务器";
+"detail.stageWebsheet" = "正在打开运营商页面";
 "detail.startAgain" = "开始新的操作";
 "detail.storage" = "剩余存储空间";
 "detail.switchModem" = "切换模块";

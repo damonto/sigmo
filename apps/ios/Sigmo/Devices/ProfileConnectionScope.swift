@@ -20,13 +20,13 @@ struct ProfileConnectionScope {
     }
 
     var available: Bool {
-        detail.session.canAccessDevices && detail.session.accessRevision == accessRevision
+        detail.session.canAccessDevices && detail.modem?.switching != true && detail.session.accessRevision == accessRevision
             && detail.simIdentity == sim && lineAvailable
             && (capability.map { detail.session.capabilities?.contains($0) == true } ?? true)
     }
     private var lineAvailable: Bool {
         if let profileID { return detail.isActiveProfile(profileID) }
-        return sim?.kind == "physical" && sim?.iccid.isEmpty == false
+        return sim?.kind == .physical && sim?.iccid.isEmpty == false
     }
     var radioAvailable: Bool { available && detail.modem?.airplaneMode == false && detail.modem?.state != "locked" }
     var modemID: String { detail.modemID }

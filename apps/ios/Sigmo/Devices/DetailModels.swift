@@ -110,19 +110,33 @@ struct TransferSources: Codable, Sendable {
 }
 
 struct TransferSource: Codable, Identifiable, Sendable, Equatable {
-    let type: String
+    struct Kind: RawRepresentable, Codable, Hashable, Sendable {
+        let rawValue: String
+        static let modem = Self(rawValue: "modem")
+        static let ccid = Self(rawValue: "ccid")
+        static let clientCCID = Self(rawValue: "client_ccid")
+        static let sigmo = Self(rawValue: "sigmo")
+    }
+
+    let type: Kind
     let id: String
     let name: String
     let detail: String?
     let requiresSourceImei: Bool
     var cardPresent: Bool? = nil
-    var key: String { type + ":" + id }
+    var key: String { type.rawValue + ":" + id }
 }
 
 struct TransferProfile: Codable, Identifiable, Sendable {
+    struct Kind: RawRepresentable, Codable, Hashable, Sendable {
+        let rawValue: String
+        static let esim = Self(rawValue: "esim")
+        static let physical = Self(rawValue: "physical")
+    }
+
     let id: String
     let seId: String?
-    let type: String
+    let type: Kind
     let name: String
     let serviceProviderName: String?
     let iccid: String

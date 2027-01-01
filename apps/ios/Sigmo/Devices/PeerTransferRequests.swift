@@ -7,23 +7,31 @@ struct PeerTransferTarget: Codable, Sendable {
     let eid: String
 }
 
+enum PeerTransferPhase: String, ESIMWireValue {
+    case authorization, decided, running, ended, unknown
+}
+
+enum PeerTransferOutcome: String, ESIMWireValue {
+    case completed, failed, uncertain, unknown
+}
+
 struct PeerTransferRequest: Codable, Identifiable, Sendable {
     let id: String
     let revision: Int
-    let phase: String
+    let phase: PeerTransferPhase
     let remoteAddress: String
     let target: PeerTransferTarget
     let sourceName: String?
     let profile: TransferProfile?
-    let stage: String?
-    let outcome: String?
+    let stage: ESIMProgressStage?
+    let outcome: PeerTransferOutcome?
     let expiresAt: String
     var sources: [PeerTransferSourceOption]? = nil
-    var needsDecision: Bool { phase == "authorization" }
+    var needsDecision: Bool { phase == .authorization }
 }
 
-struct PeerTransferSnapshot: Decodable, Sendable {
-    let type: String
+struct PeerTransferSnapshot: Codable, Sendable {
+    let type: ESIMMessageType
     let requests: [PeerTransferRequest]?
 }
 
@@ -33,14 +41,14 @@ struct PeerTransferSourceOption: Codable, Sendable {
 }
 
 struct PeerTransferSelection: Codable, Sendable {
-    let sourceType: String
+    let sourceType: TransferSource.Kind
     let sourceId: String
     let profileId: String
     let sourceImei: String?
 }
 
-struct PeerTransferDecision: Encodable, Sendable {
-    let phase: String
+struct PeerTransferDecision: Codable, Sendable {
+    let phase: PeerTransferPhase
     let revision: Int
     let accept: Bool
     var selection: PeerTransferSelection? = nil
@@ -57,7 +65,7 @@ final class PeerTransferRequestsState {
     @ObservationIgnored private var observationID: UUID?
     var current: PeerTransferRequest? {
         requests.first { !dismissed.contains($0.id) && $0.needsDecision }
-            ?? requests.first { !dismissed.contains($0.id) && ["running", "ended"].contains($0.phase) }
+            ?? requests.first { !dismissed.contains($0.id) && [.running, .ended].contains($0.phase) }
     }
 
     func run(session: BackendSession) async {
@@ -72,7 +80,7 @@ final class PeerTransferRequestsState {
                     try await withTaskCancellationHandler {
                         while !Task.isCancelled {
                             let event = try JSONDecoder().decode(PeerTransferSnapshot.self, from: await socket.receive())
-                            guard event.type == "requests" else { throw BackendFailure.local("api.invalidResponse") }
+                            guard event.type == .requests else { throw BackendFailure.local("api.invalidResponse") }
                             await self.apply(event.requests ?? [], observation: observation)
                         }
                     } onCancel: { socket.close() }

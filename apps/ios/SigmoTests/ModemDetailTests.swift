@@ -360,12 +360,12 @@ final class ModemDetailTests: XCTestCase {
         flow.startDownload()
         let run = Task { await flow.run() }
         try await wait { flow.phase == .preview }
-        await flow.send(.init(type: "confirm", accept: true))
+        await flow.send(.init(type: .confirm, accept: true))
         try await wait { flow.phase == .confirmation }
 
         flow.confirmation = "1234"
         await server.holdNextSocketSend()
-        let reply = Task { await flow.send(.init(type: "confirmation_code", code: flow.confirmation)) }
+        let reply = Task { await flow.send(.init(type: .confirmationCode, code: flow.confirmation)) }
         await server.waitForHeldRequest()
         await server.emitRaw(#"{"type":"confirmation_code_required"}"#)
         try await wait { flow.confirmation.isEmpty }
@@ -389,7 +389,7 @@ final class ModemDetailTests: XCTestCase {
         let oldRun = Task { await flow.run() }
         try await wait { flow.phase == .preview }
         await server.holdNextSocketSend()
-        let reply = Task { await flow.send(.init(type: "confirm", accept: true)) }
+        let reply = Task { await flow.send(.init(type: .confirm, accept: true)) }
         await server.waitForHeldRequest()
         await server.emitRaw(#"{"type":"error","message":"Disconnected"}"#)
         try await wait { flow.phase == .failed }
@@ -573,7 +573,7 @@ final class ModemDetailTests: XCTestCase {
             ("all unsupported", [unsupported], []),
             ("empty", [], [])
         ]
-        for sourceType in ["modem", "ccid"] {
+        for sourceType in [TransferSource.Kind.modem, .ccid] {
             for item in cases {
                 let server = DetailFixtureServer()
                 await server.setTransferProfiles(item.profiles)
@@ -582,7 +582,7 @@ final class ModemDetailTests: XCTestCase {
                 flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == sourceType }))
                 await flow.loadProfiles()
 
-                XCTAssertEqual(flow.profiles.map(\.id), item.ids, "\(sourceType): \(item.name)")
+                XCTAssertEqual(flow.profiles.map(\.id), item.ids, "\(sourceType.rawValue): \(item.name)")
                 XCTAssertEqual(flow.phase, .profiles)
                 XCTAssertNil(flow.failure)
                 XCTAssertNil(flow.selectedProfile)
@@ -1036,6 +1036,47 @@ final class ModemDetailTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    func testDownloadRequiresNewSelectionWhenEIDBecomesKnown() async throws {
+        func element(eid: String?) -> SecureElement {
+            SecureElement(id: "se-a", label: "eUICC A", aid: nil, eid: eid,
+                          freeSpace: nil, sasUp: nil, certificates: nil)
+        }
+        let server = DetailFixtureServer()
+        await server.setElements([element(eid: nil)])
+        let detail = try await make(server)
+        let flow = ESIMFlowState(detail: detail, seID: "se-a")
+        flow.input.smdp = "smdp.example"
+        XCTAssertTrue(flow.canStart)
+
+        await server.setElements([element(eid: "")])
+        await detail.load()
+        XCTAssertTrue(flow.canStart, "An omitted and an empty EID both mean it is unavailable")
+
+        await server.setElements([element(eid: "89049032000000000000000000000001")])
+        await detail.load()
+        flow.startDownload()
+        XCTAssertNil(flow.runID, "A new EID requires selecting the card again")
+        XCTAssertTrue(ESIMFlowState(detail: detail, seID: "se-a").validSE)
+    }
+
+    func testPreparedDownloadRejectsReplacementSIMWithSameSecureElementID() async throws {
+        let server = DetailFixtureServer()
+        let detail = try await make(server)
+        let flow = ESIMFlowState(detail: detail, seID: "se-a")
+        flow.input.smdp = "smdp.example"
+        flow.startDownload()
+        let switched = await detail.switchSlot(2)
+        XCTAssertTrue(switched)
+        XCTAssertTrue(detail.elements.contains { $0.id == "se-a" })
+        XCTAssertFalse(flow.validSE)
+
+        await flow.run()
+        XCTAssertEqual(flow.phase, .failed)
+        XCTAssertEqual(flow.failure, .local("apiError.conflict"))
+        let messages = await server.allMessages()
+        XCTAssertTrue(messages.isEmpty)
+    }
+
     func testDownloadPreviewConfirmationAndAuthoritativeCompletion() async throws {
         let server = DetailFixtureServer(), detail = try await make(server)
         let flow = ESIMFlowState(detail: detail, seID: "se-b")
@@ -1051,9 +1092,9 @@ final class ModemDetailTests: XCTestCase {
         let run = Task { await flow.run() }
         try await wait { flow.phase == .preview }
         let preview = try XCTUnwrap(flow.preview)
-        await flow.send(.init(type: "confirm", accept: true))
+        await flow.send(.init(type: .confirm, accept: true))
         try await wait { flow.phase == .confirmation }
-        await flow.send(.init(type: "confirmation_code", code: "1234"))
+        await flow.send(.init(type: .confirmationCode, code: "1234"))
         await run.value
         XCTAssertEqual(flow.phase, .completed)
         XCTAssertEqual(flow.preview?.iccid, preview.iccid)
@@ -1095,10 +1136,10 @@ final class ModemDetailTests: XCTestCase {
         flow.startDownload()
         let run = Task { await flow.run() }
         try await wait { flow.phase == .preview }
-        await flow.send(.init(type: "confirm", accept: true))
+        await flow.send(.init(type: .confirm, accept: true))
         try await wait { flow.phase == .confirmation }
         detail.session.foreground = false
-        await flow.send(.init(type: "confirmation_code", code: "1234"))
+        await flow.send(.init(type: .confirmationCode, code: "1234"))
         await run.value
         XCTAssertEqual(flow.phase, .completed)
         XCTAssertEqual(detail.groups[1].profiles.count, 2)
@@ -1145,7 +1186,7 @@ final class ModemDetailTests: XCTestCase {
             XCTAssertNil(flow.failure)
             // A second tap or a late confirm must not resume a rejected download.
             await flow.cancel()
-            await flow.send(.init(type: "confirm", accept: true))
+            await flow.send(.init(type: .confirm, accept: true))
             await server.emitRaw(response)
             await cancellation.value
             await run.value
@@ -1183,7 +1224,7 @@ final class ModemDetailTests: XCTestCase {
         flow.startDownload()
         let run = Task { await flow.run() }
         try await wait { flow.phase == .preview }
-        await flow.send(.init(type: "confirm", accept: true))
+        await flow.send(.init(type: .confirm, accept: true))
         try await wait { flow.phase == .confirmation }
 
         await flow.cancel()
@@ -1234,7 +1275,7 @@ final class ModemDetailTests: XCTestCase {
         try await wait { flow.phase == .preview }
 
         await server.holdNextSocketSend()
-        let confirmation = Task { await flow.send(.init(type: "confirm", accept: true)) }
+        let confirmation = Task { await flow.send(.init(type: .confirm, accept: true)) }
         await server.waitForHeldRequest()
         XCTAssertTrue(flow.sending)
         XCTAssertEqual(flow.phase, .preview)
@@ -1263,9 +1304,13 @@ final class ModemDetailTests: XCTestCase {
         flow.startTransfer()
         let run = Task { await flow.run() }
         try await wait { flow.phase == .userInput }
-        await flow.send(.init(type: "user_input", accept: true, response: "1234"))
+        await flow.send(.init(type: .sourceDeletion, accept: true))
+        XCTAssertEqual(flow.phase, .userInput)
+        await flow.send(.init(type: .userInput, accept: true, response: "1234"))
         try await wait { flow.phase == .sourceDeletion }
-        await flow.send(.init(type: "source_deletion", accept: true))
+        XCTAssertThrowsError(try flow.consume(event(#"{"type":"source_deletion","iccid":"8901"}"#)))
+        await flow.send(.init(type: .sourceDeletion, accept: true))
+        await flow.send(.init(type: .sourceDeletion, accept: true))
         await run.value
         XCTAssertEqual(flow.phase, .completed)
         let requests = await server.allRequests()
@@ -1273,6 +1318,58 @@ final class ModemDetailTests: XCTestCase {
         let messages = await server.allMessages()
         let start = try JSONDecoder().decode(DetailStart.self, from: XCTUnwrap(messages.first))
         XCTAssertEqual(start.seId, "se-b")
+        XCTAssertEqual(messages.count, 3)
+    }
+
+    func testInterruptedTransferReconcilesOnlyItsOriginatingSession() async throws {
+        enum Interruption: CaseIterable { case viewDisappeared, taskCancelled, userCancelled, sessionReplaced }
+        for interruption in Interruption.allCases {
+            let server = DetailFixtureServer(), detail = try await make(server)
+            let flow = ESIMFlowState(detail: detail, seID: "se-b")
+            await flow.loadSources()
+            flow.selectSource(try XCTUnwrap(flow.sources.first { $0.type == .modem }))
+            await flow.loadProfiles()
+            flow.selectProfile(try XCTUnwrap(flow.profiles.first))
+            flow.startTransfer()
+            let run = Task { await flow.run() }
+            try await wait { flow.phase == .userInput }
+            let pendingRead: Task<Void, Never>?
+            if interruption == .viewDisappeared {
+                await server.holdNext("/esim-profiles")
+                pendingRead = Task { await detail.load() }
+                await server.waitForHeldRequest()
+                await server.setProfilesData(Data(#"{"ses":[]}"#.utf8))
+            } else { pendingRead = nil }
+            let before = await server.allRequests().count
+            switch interruption {
+            case .viewDisappeared:
+                flow.interrupt()
+                run.cancel()
+            case .taskCancelled:
+                run.cancel()
+            case .userCancelled:
+                await flow.cancel()
+            case .sessionReplaced:
+                detail.session.stop()
+            }
+            await run.value
+            if let pendingRead {
+                await server.release()
+                await pendingRead.value
+                XCTAssertTrue(detail.groups.isEmpty, "An earlier profile read must not overwrite the refreshed inventory")
+            }
+            await flow.run()
+
+            let requests = await server.allRequests().dropFirst(before)
+            let expected = interruption == .sessionReplaced ? 0 : 1
+            for suffix in ["/modems/device-1", "/modems/device-1/esim-profiles", "/modems/device-2"] {
+                XCTAssertEqual(requests.filter { $0.url?.path.hasSuffix(suffix) == true }.count, expected,
+                               "\(interruption): \(suffix)")
+            }
+            XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" })
+            let commands = try await server.allMessages().map { try JSONDecoder().decode(DetailCommand.self, from: $0).type }
+            XCTAssertEqual(commands, interruption == .userCancelled ? ["start", "cancel"] : ["start"])
+        }
     }
 
     func testUnknownMessagesAndLateTerminalEvents() async throws {
@@ -1437,6 +1534,12 @@ final class ModemDetailTests: XCTestCase {
         let callback = try XCTUnwrap(requests.first { $0.url?.path.hasSuffix("/websheets/sheet/callback") == true })
         XCTAssertEqual(callback.httpMethod, "POST")
         XCTAssertEqual(callback.url?.path, "/prefix/api/v1/websheets/sheet/callback")
+
+        try flow.consume(event(#"{"type":"websheet","websheet":{"id":"next","embedUrl":"/api/v1/websheets/next","url":"https://carrier.example","method":"POST"}}"#))
+        detail.session.stop()
+        await flow.completeWebsheet(CarrierCallback(event: "finishFlow"))
+        let lateRequests = await server.allRequests().dropFirst(requests.count)
+        XCTAssertFalse(lateRequests.contains { $0.url?.path.hasSuffix("/callback") == true })
     }
 
     func testTransferWebsheetSurvivesIntermediateCallbacksAndDownloadProgress() async throws {
@@ -1456,7 +1559,7 @@ final class ModemDetailTests: XCTestCase {
         }
         try flow.consume(event(#"{"type":"progress","stage":"downloading"}"#))
         XCTAssertEqual(flow.phase, .websheet)
-        XCTAssertEqual(flow.stage, "downloading")
+        XCTAssertEqual(flow.stage, .downloading)
         XCTAssertEqual(flow.websheet?.id, "sheet")
 
         await flow.completeWebsheet(CarrierCallback(event: "finishFlow"))

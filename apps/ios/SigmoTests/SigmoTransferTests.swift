@@ -3,6 +3,52 @@ import XCTest
 
 @MainActor
 final class SigmoTransferTests: XCTestCase {
+    func testSharedTransferMessages() async throws {
+        struct Fixture: Decodable {
+            let name: String
+            let valid: Bool
+            let message: ESIMServerMessage
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "esim_transfer", withExtension: "json"))
+        let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: url))
+        let flow = try await makeFlow(SigmoTransferPeer())
+        for fixture in fixtures {
+            let event = fixture.message
+            let result = try? ESIMFlowProtocol.validate(event, transfer: true, remote: event.type == .sourceSelected,
+                                                        submitted: false, api: flow.detail.session.api)
+            XCTAssertEqual(result != nil, fixture.valid, fixture.name)
+        }
+    }
+
+    func testFutureTransferValuesKeepTheirWireSpelling() throws {
+        let json = Data(#"{"type":"future_reader","id":"reader-1","name":"Reader","requiresSourceImei":false}"#.utf8)
+        let source = try JSONDecoder().decode(TransferSource.self, from: json)
+        XCTAssertEqual(source.key, "future_reader:reader-1")
+        let command = ESIMClientMessage(type: .source, sourceType: source.type, sourceId: source.id)
+        let sent = try JSONDecoder().decode(ESIMClientMessageForTest.self, from: JSONEncoder().encode(command))
+        XCTAssertEqual(sent.sourceType, "future_reader")
+
+        let event = try JSONDecoder().decode(ESIMServerMessage.self, from: Data(#"{"type":"progress","stage":"future_stage"}"#.utf8))
+        var transition = ESIMFlowTransition()
+        transition.apply(.progress(event.stage), transfer: true)
+        XCTAssertEqual(transition.stage?.rawValue, "future_stage")
+    }
+
+    func testRemoteSessionRequiresApprovalAndIgnoresTerminalEvents() async throws {
+        let flow = try await makeFlow(SigmoTransferPeer())
+        flow.showRemoteAddress()
+        flow.remoteAddress = "https://source.example"
+        flow.connectRemote()
+        defer { flow.interrupt() }
+        let completed = try JSONDecoder().decode(ESIMServerMessage.self, from: Data(#"{"type":"completed"}"#.utf8))
+        XCTAssertThrowsError(try flow.consume(completed))
+        let error = try JSONDecoder().decode(ESIMServerMessage.self, from: Data(#"{"type":"error","code":"transfer_result_uncertain"}"#.utf8))
+        try flow.consume(error)
+        try flow.consume(completed)
+        XCTAssertEqual(flow.phase, .failed)
+        XCTAssertEqual(flow.failure?.message, detailText("peer.uncertain"))
+    }
+
     func testSourceChoosesTheProfileAndRequesterTransfersOnTheOriginalConnection() async throws {
         let peer = SigmoTransferPeer()
         let flow = try await makeFlow(peer)
@@ -12,7 +58,7 @@ final class SigmoTransferTests: XCTestCase {
         flow.connectRemote()
         let runID = flow.runID
         let run = Task { await flow.run() }
-        try await wait { flow.stage == "waiting_authorization" }
+        try await wait { flow.stage == .waitingAuthorization }
         XCTAssertTrue(flow.sources.isEmpty)
         await peer.authorize()
         try await wait { flow.phase == .progress && flow.selectedProfile?.id == "se:8901" }
@@ -36,15 +82,19 @@ final class SigmoTransferTests: XCTestCase {
 
     func testLeavingRemoteRequestClosesTheSession() async throws {
         let peer = SigmoTransferPeer()
-        let flow = try await makeFlow(peer)
+        let server = DetailFixtureServer()
+        let flow = try await makeFlow(peer, server: server)
         flow.showRemoteAddress(); flow.remoteAddress = "http://192.168.1.2"; flow.connectRemote()
         let run = Task { await flow.run() }
-        try await wait { flow.stage == "waiting_authorization" }
+        try await wait { flow.stage == .waitingAuthorization }
+        let before = await server.allRequests().count
         flow.interrupt()
         await run.value
         XCTAssertNil(flow.runID)
         let count = await peer.messages.count
         XCTAssertEqual(count, 1)
+        let after = await server.allRequests().count
+        XCTAssertEqual(after, before)
     }
 
     func testTransferResultUncertaintyUsesLocalizedFailure() async throws {
@@ -79,19 +129,23 @@ final class SigmoTransferTests: XCTestCase {
 
     func testDisconnectAfterApprovalHasAnUncertainResult() async throws {
         let peer = SigmoTransferPeer()
-        let flow = try await makeFlow(peer)
+        let server = DetailFixtureServer()
+        let flow = try await makeFlow(peer, server: server)
         flow.showRemoteAddress(); flow.remoteAddress = "https://source.example"; flow.connectRemote()
         defer { flow.interrupt() }
         let run = Task { await flow.run() }
-        try await wait { flow.stage == "waiting_authorization" }
+        try await wait { flow.stage == .waitingAuthorization }
         await peer.authorize()
         try await wait { flow.selectedProfile != nil }
+        let before = await server.allRequests().count
         await peer.disconnect()
         await run.value
         XCTAssertEqual(flow.phase, .failed)
         XCTAssertEqual(flow.failure?.message, detailText("peer.uncertain"))
         let count = await peer.socketCount
         XCTAssertEqual(count, 1)
+        let reads = await server.allRequests().dropFirst(before)
+        XCTAssertEqual(reads.filter { $0.url?.path.hasSuffix("/device-1/esim-profiles") == true }.count, 1)
     }
 
     func testDeclinedApprovalFixtureDoesNotInventASelectedProfile() async throws {
@@ -105,7 +159,7 @@ final class SigmoTransferTests: XCTestCase {
         try await wait { state.current?.needsDecision == true }
         let request = try XCTUnwrap(state.current)
         await state.decide(session: session, request: request, accept: false)
-        try await wait { state.current?.phase == "ended" }
+        try await wait { state.current?.phase == .ended }
         XCTAssertNil(state.current?.profile)
         XCTAssertNil(state.current?.sourceName)
         observer.cancel()
@@ -120,15 +174,15 @@ final class SigmoTransferTests: XCTestCase {
         await session.refresh(force: true)
         let state = session.transferRequests
         let observer = Task { await state.run(session: session) }
-        try await wait { state.current?.phase == "authorization" }
+        try await wait { state.current?.phase == .authorization }
         let request = try XCTUnwrap(state.current)
         XCTAssertNil(request.profile)
         let source = try XCTUnwrap(request.sources?.first)
         let profile = try XCTUnwrap(source.profiles.first)
         let selection = PeerTransferSelection(sourceType: source.source.type, sourceId: source.source.id, profileId: profile.id, sourceImei: nil)
         await state.decide(session: session, request: request, accept: true, selection: selection)
-        try await wait { state.current?.phase == "ended" }
-        XCTAssertEqual(state.current?.outcome, "completed")
+        try await wait { state.current?.phase == .ended }
+        XCTAssertEqual(state.current?.outcome, .completed)
         await state.decide(session: session, request: request, accept: true, selection: selection)
         let decisions = await server.allRequests().filter { $0.url?.path.contains("/decisions") == true }
         XCTAssertEqual(decisions.count, 1)
@@ -137,8 +191,7 @@ final class SigmoTransferTests: XCTestCase {
         XCTAssertNil(state.current)
     }
 
-    private func makeFlow(_ peer: SigmoTransferPeer) async throws -> ESIMFlowState {
-        let server = DetailFixtureServer()
+    private func makeFlow(_ peer: SigmoTransferPeer, server: DetailFixtureServer = DetailFixtureServer()) async throws -> ESIMFlowState {
         let config = BackendConfiguration(name: "Target", address: try BackendAddress.normalize("https://target.example"))
         let api = BackendAPI(configuration: config,
             transport: { try await server.respond($0) }, socketFactory: { try await peer.socket($0) })

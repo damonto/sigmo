@@ -63,6 +63,10 @@ actor DetailFixtureServer {
     private var slot = 1
     private var number = "+8613800000000"
     private var physicalReminder: SIMReminder?
+    private var elements = ["se-a", "se-b"].enumerated().map { index, id in
+        SecureElement(id: id, label: "eUICC \(index == 0 ? "A" : "B")", aid: nil, eid: "8904903200000000000000000000000\(index + 1)", freeSpace: index == 0 ? 65536 : 32768,
+                      sasUp: .init(name: "Example accredited site", region: "CN"), certificates: ["GSMA Root CI"])
+    }
     private var groups: [ESIMProfileGroup]
     private var communicationLines: [CommunicationLine] = []
     private var notifications: [ESIMNotificationGroup]
@@ -78,11 +82,14 @@ actor DetailFixtureServer {
     private var discoveries = [ESIMDiscovery(eventId: "event-1", address: "smdp.example")]
     private(set) var requests: [URLRequest] = []
     private(set) var messages: [Data] = []
-    private var sessions: [UUID: (buffer: DetailFixtureBuffer, kind: String, seID: String)] = [:]
+    private enum SocketKind {
+        case simApplication, download, transfer, sigmoTransfer, peerEvents
+    }
+    private var sessions: [UUID: (buffer: DetailFixtureBuffer, kind: SocketKind, seID: String)] = [:]
     private var nextProfile = 3
     private var holdSuffix: String?
     private var holdSocketSend = false
-    private var previewCancellationResponse: String? = #"{"type":"completed"}"#
+    private var previewCancellationResponse: ESIMServerMessage? = .init(type: .completed)
     private var previewRejected = false
     private var previewRejectionWaiter: CheckedContinuation<Void, Never>?
     private var held: CheckedContinuation<Void, Never>?
@@ -196,14 +203,8 @@ actor DetailFixtureServer {
               isdPAID: "A0000005591010", icon: "", profileName: name, profileNickname: nil, profileState: active ? 1 : 0,
               profileStateName: active ? "enabled" : "disabled", profileClass: "operational", profileOwner: .init(mcc: "460", mnc: "00", gid1: nil, gid2: nil), regionCode: "CN", reminder: nil)
     }
-    static var elements: SecureElements {
-        SecureElements(ses: ["se-a", "se-b"].enumerated().map { index, id in
-            SecureElement(id: id, label: "eUICC \(index == 0 ? "A" : "B")", aid: nil, eid: "8904903200000000000000000000000\(index + 1)", freeSpace: index == 0 ? 65536 : 32768,
-                          sasUp: .init(name: "Example accredited site", region: "CN"), certificates: ["GSMA Root CI"])
-        })
-    }
     static func transferProfile(_ name: String, supported: Bool = true, enabled: Bool = true) -> TransferProfile {
-        TransferProfile(id: name, seId: "se-a", type: "esim", name: name, serviceProviderName: "Example Mobile",
+        TransferProfile(id: name, seId: "se-a", type: .esim, name: name, serviceProviderName: "Example Mobile",
                         iccid: name, icon: nil, regionCode: "CN", enabled: enabled, supported: supported,
                         unsupportedReason: supported ? nil : "Carrier does not support transfer", carrierName: nil)
     }
@@ -213,6 +214,7 @@ actor DetailFixtureServer {
     func setCapabilities(_ value: [String]) { capabilities = value }
     func setModemSettings(_ value: ModemSettingsFixture, modemID: String = "device-1") { modemSettings[modemID] = value }
     func currentModemSettings(_ id: String = "device-1") -> ModemSettingsFixture { settingsFixture(id) }
+    func setElements(_ values: [SecureElement]) { elements = values }
     func setProfilesData(_ data: Data?) { profilesOverride = data }
     func setCommunicationLines(_ lines: [CommunicationLine]) { communicationLines = lines }
     func setTransferProfiles(_ values: [TransferProfile]) { transferProfilesOverride = values }
@@ -220,7 +222,7 @@ actor DetailFixtureServer {
     func setConfirmation(_ value: Bool) { requireConfirmation = value }
     func holdNext(_ suffix: String) { holdSuffix = suffix }
     func holdNextSocketSend() { holdSocketSend = true }
-    func setPreviewCancellationResponse(_ response: String?) { previewCancellationResponse = response }
+    func setPreviewCancellationResponse(_ response: ESIMServerMessage?) { previewCancellationResponse = response }
     func waitForPreviewRejection() async {
         if !previewRejected { await withCheckedContinuation { previewRejectionWaiter = $0 } }
     }
@@ -238,19 +240,19 @@ actor DetailFixtureServer {
             try await Task.sleep(for: .seconds(4))
         }
         if scenario == .peerApprovals, request.httpMethod == "POST", request.url?.path.contains("/esim-transfer-requests/") == true {
-            struct Decision: Decodable { let phase: String; let revision: Int; let accept: Bool; let selection: PeerTransferSelection? }
-            let decision = try JSONDecoder().decode(Decision.self, from: request.httpBody ?? Data())
-            guard peerApprovalRound == 0, decision.phase == "authorization", decision.revision == 1 else {
+            let decision = try JSONDecoder().decode(PeerTransferDecision.self, from: request.httpBody ?? Data())
+            guard peerApprovalRound == 0, decision.phase == .authorization, decision.revision == 1 else {
                 return HTTPProblem.response(status: 409, code: "transfer_request_expired", detail: "Request already answered")
             }
             if decision.accept {
-                guard let selection = decision.selection, selection.sourceType == "modem", selection.sourceId == "device-2", selection.profileId == "Shared line" else {
+                guard let selection = decision.selection, selection.sourceType == .modem, selection.sourceId == "device-2", selection.profileId == "Shared line" else {
                     return HTTPProblem.response(status: 400, code: "transfer_invalid_request", detail: "Source selection required")
                 }
             }
             peerApprovalRound += 1
-            let snapshot = try peerSnapshot(phase: "ended", outcome: decision.accept ? "completed" : "failed")
-            for session in sessions.values where session.kind == "peer_events" { session.buffer.push(snapshot) }
+            let ended = peerRequest(phase: .ended, outcome: decision.accept ? .completed : .failed)
+            let snapshot = try JSONEncoder().encode(PeerTransferSnapshot(type: .requests, requests: [ended]))
+            for session in sessions.values where session.kind == .peerEvents { session.buffer.push(snapshot) }
             return BackendHTTPResponse(data: Data(), status: 204)
         }
         if scenario == .delayedSIMPIN, request.httpMethod == "GET", let path = request.url?.path, path.hasSuffix("/sim-pin"),
@@ -372,7 +374,8 @@ actor DetailFixtureServer {
                                                    iccid: modem(modemID).sim.identifier, airplane: settings.airplaneEnabled) { return result }
         }
         if path.hasSuffix("/secure-elements") {
-            return try reply(scenario == .singleHardware ? SecureElements(ses: Array(Self.elements.ses.prefix(1))) : Self.elements)
+            let visible = scenario == .singleHardware ? Array(elements.prefix(1)) : elements
+            return try reply(SecureElements(ses: visible))
         }
         if path.hasSuffix("/esim-profiles"), method == "GET" {
             if scenario == .unavailableProfiles { return HTTPProblem.response(status: 503, code: "remote_error", detail: "Fixture error") }
@@ -441,11 +444,11 @@ actor DetailFixtureServer {
         }
         if path.hasSuffix("/esim-discoveries") { return try reply(discoveries) }
         if path.hasSuffix("/esim-transfers/sources") {
-            return try reply(TransferSources(sources: [.init(type: "modem", id: "device-2", name: "Source modem", detail: "Example Mobile", requiresSourceImei: false), .init(type: "ccid", id: "reader-1", name: "USB reader", detail: nil, requiresSourceImei: true)], ccidError: nil))
+            return try reply(TransferSources(sources: [.init(type: .modem, id: "device-2", name: "Source modem", detail: "Example Mobile", requiresSourceImei: false), .init(type: .ccid, id: "reader-1", name: "USB reader", detail: nil, requiresSourceImei: true)], ccidError: nil))
         }
         if path.hasSuffix("/esim-transfers/source-profiles") {
             if let transferProfilesOverride { return try reply(transferProfilesOverride) }
-            return try reply([TransferProfile(id: "source-profile", seId: "se-a", type: "esim", name: "Source profile", serviceProviderName: "Example Mobile", iccid: "8986000000000000099", icon: nil, regionCode: "CN", enabled: true, supported: true, unsupportedReason: nil, carrierName: nil)])
+            return try reply([TransferProfile(id: "source-profile", seId: "se-a", type: .esim, name: "Source profile", serviceProviderName: "Example Mobile", iccid: "8986000000000000099", icon: nil, regionCode: "CN", enabled: true, supported: true, unsupportedReason: nil, carrierName: nil)])
         }
         if path.hasSuffix("/notifications") { return try reply(ESIMNotifications(ses: notifications)) }
         if path.contains("/notifications/"), method == "DELETE" {
@@ -469,12 +472,17 @@ actor DetailFixtureServer {
             throw BackendFailure(status: status, code: "socket_handshake", message: "Fixture handshake error")
         }
         let id = UUID(), buffer = DetailFixtureBuffer()
-        let kind = path.contains("esim-transfer-requests") ? "peer_events" : path.contains("sim-application") ? "sim" : (path.contains("esim-transfers") ? "transfer" : "download")
+        let kind: SocketKind
+        if path.contains("esim-transfer-requests") { kind = .peerEvents }
+        else if path.contains("sim-application") { kind = .simApplication }
+        else if path.contains("esim-transfers") { kind = .transfer }
+        else { kind = .download }
         sessions[id] = (buffer, kind, "se-a")
-        if kind == "peer_events" {
-            buffer.push(try scenario == .peerApprovals ? peerSnapshot(phase: "authorization") : Data(#"{"type":"requests","requests":[]}"#.utf8))
+        if kind == .peerEvents {
+            let requests = scenario == .peerApprovals ? [peerRequest(phase: .authorization)] : []
+            buffer.push(try JSONEncoder().encode(PeerTransferSnapshot(type: .requests, requests: requests)))
         }
-        if kind == "sim" { buffer.push(Data(#"{"type":"status","available":true,"profileIccid":"8986000000000000001","menu":{"kind":"root","title":"SIM services","items":[{"id":1,"label":"Balance"},{"id":2,"label":"Enter code"},{"id":3,"label":"Yes or no"},{"id":4,"label":"Confirm"}]}}"#.utf8)) }
+        if kind == .simApplication { buffer.push(Data(#"{"type":"status","available":true,"profileIccid":"8986000000000000001","menu":{"kind":"root","title":"SIM services","items":[{"id":1,"label":"Balance"},{"id":2,"label":"Enter code"},{"id":3,"label":"Yes or no"},{"id":4,"label":"Confirm"}]}}"#.utf8)) }
         return BackendSocket(send: { data in try await self.send(data, sessionID: id) }, receive: { try await buffer.receive() }, close: { buffer.close() })
     }
     private func send(_ data: Data, sessionID: UUID) async throws {
@@ -485,11 +493,17 @@ actor DetailFixtureServer {
         }
         messages.append(data)
         guard var session = sessions[sessionID] else { throw CancellationError() }
-        struct Command: Decodable { let type: String; let seId: String?; let accept: Bool?; let itemId: Int?; let sourceType: String? }
+        struct Command: Decodable {
+            let type: ESIMMessageType
+            let seId: String?
+            let accept: Bool?
+            let itemId: Int?
+            let sourceType: TransferSource.Kind?
+        }
         let command = try JSONDecoder().decode(Command.self, from: data)
-        func emit(_ text: String) { session.buffer.push(Data(text.utf8)) }
-        if command.type == "cancel" { session.buffer.close(); sessions[sessionID] = nil; return }
-        if session.kind == "sim" {
+        if command.type == .cancel { session.buffer.close(); sessions[sessionID] = nil; return }
+        if session.kind == .simApplication {
+            func emit(_ text: String) { session.buffer.push(Data(text.utf8)) }
             switch command.itemId {
             case 1: emit(#"{"type":"display_text","text":"Balance: 10.00","userClear":true}"#)
             case 2: emit(#"{"type":"input","text":"Enter code","minLength":1,"maxLength":8,"hideInput":true}"#)
@@ -499,66 +513,65 @@ actor DetailFixtureServer {
             }
             return
         }
-        if command.type == "source", command.sourceType == "sigmo" {
-            session.kind = "sigmo_transfer"; sessions[sessionID] = session
-            emit(#"{"type":"progress","stage":"waiting_authorization"}"#)
-            struct Selected: Encodable {
-                let type = "source_selected"
-                let version = 1
-                let sourceName = "Source Sigmo"
-                let sourceProfile: TransferProfile
+        func emit(_ message: ESIMServerMessage) throws {
+            session.buffer.push(try JSONEncoder().encode(message))
+        }
+        switch command.type {
+        case .source where command.sourceType == .sigmo:
+            session.kind = .sigmoTransfer
+            sessions[sessionID] = session
+            try emit(.init(type: .progress, stage: .waitingAuthorization))
+            try emit(.init(type: .sourceSelected, version: ESIMFlowProtocol.peerVersion,
+                           sourceProfile: Self.transferProfile("Source profile"), sourceName: "Source Sigmo"))
+            try emit(.init(type: .progress, stage: .preparing))
+            try emit(.init(type: .completed))
+        case .source:
+            try emit(.init(type: .sourceReady, version: ESIMFlowProtocol.remoteCardVersion))
+        case .profiles:
+            try emit(.init(type: .profiles, profiles: [Self.transferProfile("Demo SIM")]))
+        case .start:
+            session.seID = command.seId ?? "se-a"
+            sessions[sessionID] = session
+            try emit(.init(type: .progress, stage: .authenticatingClient))
+            let profile = ESIMPreview(iccid: "8986000000000000003", serviceProviderName: "Example Mobile",
+                                      profileName: "Downloaded", profileNickname: nil, profileState: "disabled",
+                                      profileOwner: .init(mcc: "460", mnc: "00", gid1: nil, gid2: nil), icon: nil, regionCode: nil)
+            try emit(.init(type: .preview, profile: profile))
+            if session.kind == .transfer {
+                let input = TransferPrompt(text: "Confirm transfer", acceptLabel: nil, rejectLabel: nil,
+                                           freeText: true, freeTextHint: "Verification code")
+                try emit(.init(type: .userInput, input: input))
             }
-            session.buffer.push(try JSONEncoder().encode(Selected(sourceProfile: Self.transferProfile("Source profile"))))
-            session.buffer.push(Data(#"{"type":"progress","stage":"preparing"}"#.utf8))
-            session.buffer.push(Data(#"{"type":"completed"}"#.utf8))
-            return
-        }
-        if command.type == "source" {
-            emit(#"{"type":"source_ready","version":1}"#)
-            return
-        }
-        if command.type == "profiles" {
-            struct Profiles: Encodable { let type = "profiles"; let profiles: [TransferProfile] }
-            session.buffer.push(try JSONEncoder().encode(Profiles(profiles: [Self.transferProfile("Demo SIM")])))
-            return
-        }
-
-        if command.type == "start" {
-            session.seID = command.seId ?? "se-a"; sessions[sessionID] = session
-            emit(#"{"type":"progress","stage":"Authenticating Client"}"#)
-            emit(#"{"type":"preview","profile":{"iccid":"8986000000000000003","serviceProviderName":"Example Mobile","profileName":"Downloaded","profileState":"disabled","profileOwner":{"mcc":"460","mnc":"00"}}}"#)
-            if session.kind == "transfer" { emit(#"{"type":"user_input","input":{"text":"Confirm transfer","freeText":true,"freeTextHint":"Verification code"}}"#) }
-            return
-        }
-        if command.type == "confirm", command.accept == false {
+        case .confirm where command.accept == false:
             previewRejected = true
             previewRejectionWaiter?.resume()
             previewRejectionWaiter = nil
-            if let previewCancellationResponse { emit(previewCancellationResponse) }
-            return
-        }
-        if command.type == "confirm", requireConfirmation { emit(#"{"type":"confirmation_code_required"}"#); return }
-        if command.type == "user_input" { emit(#"{"type":"source_deletion","iccid":"8986000000000000099"}"#); return }
-        if command.type == "source_deletion", command.accept == false { emit(#"{"type":"error","message":"Source deletion declined"}"#); return }
-        if ["confirm", "confirmation_code", "source_deletion"].contains(command.type) {
+            if let previewCancellationResponse { try emit(previewCancellationResponse) }
+        case .confirm where requireConfirmation:
+            try emit(.init(type: .confirmationCodeRequired))
+        case .userInput:
+            try emit(.init(type: .sourceDeletion, iccid: "8986000000000000099"))
+        case .sourceDeletion where command.accept == false:
+            try emit(.init(type: .error, message: "Source deletion declined"))
+        case .confirm, .confirmationCode, .sourceDeletion:
             let iccid = "898600000000000000\(nextProfile)"
             nextProfile += 1
             if let g = groups.firstIndex(where: { $0.id == session.seID }) { groups[g].profiles.append(Self.profile(se: session.seID, iccid: iccid, name: "Downloaded", active: false)) }
-            emit(#"{"type":"progress","stage":"Installing"}"#)
-            emit(#"{"type":"completed"}"#)
+            try emit(.init(type: .progress, stage: .installing))
+            try emit(.init(type: .completed))
+        default:
+            break
         }
     }
-    private func peerSnapshot(phase: String, outcome: String? = nil) throws -> Data {
-        struct Snapshot: Encodable { let type = "requests"; let requests: [PeerTransferRequest] }
-        let approved = phase == "running" || outcome == "completed"
-        let request = PeerTransferRequest(id: "fixture-peer-request", revision: phase == "authorization" ? 1 : 3,
+    private func peerRequest(phase: PeerTransferPhase, outcome: PeerTransferOutcome? = nil) -> PeerTransferRequest {
+        let approved = phase == .running || outcome == .completed
+        return PeerTransferRequest(id: "fixture-peer-request", revision: phase == .authorization ? 1 : 3,
             phase: phase, remoteAddress: "192.168.1.2", target: PeerTransferTarget(name: "Remote target", imei: "123456789012345", eid: String(repeating: "1", count: 32)),
             sourceName: approved ? "Source modem" : nil, profile: approved ? Self.transferProfile("Shared line") : nil,
             stage: nil, outcome: outcome, expiresAt: "2099-01-01T00:00:00Z",
-            sources: phase == "authorization" ? [PeerTransferSourceOption(
-                source: TransferSource(type: "modem", id: "device-2", name: "Source modem", detail: nil, requiresSourceImei: false),
+            sources: phase == .authorization ? [PeerTransferSourceOption(
+                source: TransferSource(type: .modem, id: "device-2", name: "Source modem", detail: nil, requiresSourceImei: false),
                 profiles: [Self.transferProfile("Shared line")])] : nil)
-        return try JSONEncoder().encode(Snapshot(requests: [request]))
     }
     private func settingsFixture(_ id: String) -> ModemSettingsFixture {
         if let settings = modemSettings[id] { return settings }
@@ -584,7 +597,7 @@ actor DetailFixtureServer {
         let sim = SIMSlot(slot: slot, active: true, operatorName: "Example Mobile", operatorIdentifier: "46000", regionCode: "CN", identifier: slot == 1 ? profileICCID : "8986000000000000099", icon: icon, reminder: physicalReminder)
         let slots = [SIMSlot(slot: 1, active: slot == 1, operatorName: "Example Mobile", operatorIdentifier: "46000", regionCode: "CN", identifier: "8986000000000000001"), SIMSlot(slot: 2, active: slot == 2, operatorName: "Travel", operatorIdentifier: "23410", regionCode: "GB", identifier: "8986000000000000099")]
         return Modem(id: id, name: settings.device.alias.isEmpty ? defaultName : settings.device.alias, manufacturer: "Quectel", primaryPort: "/dev/cdc-wdm0", firmwareRevision: "1.0", hardwareRevision: "1", number: number, state: locked ? "locked" : "registered", unlockRequired: locked ? "sim-pin" : "none", unlockSupported: locked, sim: sim,
-                     slots: scenario == .singleHardware ? Array(slots.prefix(1)) : slots, accessTechnology: settings.airplaneEnabled ? nil : "lte", registrationState: settings.airplaneEnabled ? "" : connection.registrationState, registeredOperator: connection.registeredOperator, signalQuality: settings.airplaneEnabled ? 0 : 78, airplaneMode: settings.airplaneEnabled, simKind: physical ? "physical" : "euicc", internetConnected: connection.internet.connected && !settings.airplaneEnabled, wifiCallingEnabled: connection.wifi.enabled, wifiCallingConnected: connection.wifi.connected, volteEnabled: connection.volte.enabled, volteConnected: connection.volte.connected && !settings.airplaneEnabled)
+                     slots: scenario == .singleHardware ? Array(slots.prefix(1)) : slots, accessTechnology: settings.airplaneEnabled ? nil : "lte", registrationState: settings.airplaneEnabled ? "" : connection.registrationState, registeredOperator: connection.registeredOperator, signalQuality: settings.airplaneEnabled ? 0 : 78, airplaneMode: settings.airplaneEnabled, simKind: physical ? .physical : .euicc, internetConnected: connection.internet.connected && !settings.airplaneEnabled, wifiCallingEnabled: connection.wifi.enabled, wifiCallingConnected: connection.wifi.connected, volteEnabled: connection.volte.enabled, volteConnected: connection.volte.connected && !settings.airplaneEnabled)
     }
 
     private static func networkCardLogo(slot: Int) -> String {

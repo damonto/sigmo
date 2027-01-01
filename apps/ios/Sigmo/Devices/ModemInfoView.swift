@@ -49,7 +49,7 @@ struct ModemInfoSections: View {
             DetailValue(title: "modem.firmware", value: modem.firmwareRevision)
             DetailValue(title: "modem.hardware", value: modem.hardwareRevision)
         }
-        if modem.simKind == "euicc" {
+        if modem.simKind == .euicc {
             ForEach(elements) { element in
                 Section(secureElementTitle(element.id, elements: elements)) {
                     DetailValue(title: "detail.eid", value: element.eid, copyable: true)
@@ -64,7 +64,7 @@ struct ModemInfoSections: View {
             }
         }
         SIMInfoSections(modem: modem, capabilities: capabilities)
-        Section("detail.features") { DetailValue(title: "modem.simKind", value: modem.simKind) }
+        Section("detail.features") { DetailValue(title: "modem.simKind", value: modem.simKind.rawValue) }
     }
 }
 

@@ -11,7 +11,7 @@ struct ESIMRemoteAddressPage: View {
             }
             Button { state.connectRemote() } label: { Text("peer.request").frame(maxWidth: .infinity) }
                 .glassProminentButtonStyle().controlSize(.large).buttonBorderShape(.capsule)
-                .disabled(state.remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!state.validSE || state.remoteAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("requestPeerTransfer")
         }
     }
@@ -30,7 +30,7 @@ struct ESIMSourceList: View {
                         state.selectSource(source)
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: source.type == "modem" ? "iphone.gen3" : "simcard")
+                            Image(systemName: source.type == .modem ? "iphone.gen3" : "simcard")
                                 .font(.title3).foregroundStyle(.tint).frame(width: 28)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(source.name)
@@ -39,7 +39,7 @@ struct ESIMSourceList: View {
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                         }.foregroundStyle(.primary).padding(.vertical, 16).contentShape(Rectangle())
                     }.accessibilityIdentifier("transferSource-" + source.key)
-                    .disabled(source.type == "client_ccid" && source.cardPresent != true)
+                    .disabled(source.type == .clientCCID && source.cardPresent != true)
                 }
             }
         }

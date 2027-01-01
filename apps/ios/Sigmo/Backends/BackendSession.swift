@@ -294,6 +294,24 @@ final class BackendSession: Identifiable {
         await devices.refreshModem(id, in: self)
     }
 
+    func refreshWhileSwitching(_ id: String) async {
+        let current = generation
+        func stillSwitching() -> Bool {
+            isCurrent(current) && foreground && canAccessDevices
+                && modems.contains { $0.id == id && $0.switching == true }
+        }
+        var delay: Duration = .seconds(2)
+        while stillSwitching() {
+            do { try await clock.sleep(delay) } catch { return }
+            guard stillSwitching() else { return }
+            switch await refreshModem(id) {
+            case .failed: delay = .seconds(5)
+            // A write may invalidate this read while the same SIM switch is still in progress.
+            case .invalidated, .refreshed: delay = .seconds(2)
+            }
+        }
+    }
+
     func createPairing() async { await activation.createPairing(in: self) }
     func observePairing() async { await activation.observePairing(in: self) }
 
@@ -311,12 +329,21 @@ final class BackendSession: Identifiable {
     func contact(for number: String) -> SigmoContact? { cache.contact(for: number) }
 
     func action(_ operation: @escaping @MainActor (Int) async -> Void) async {
+        let task = startAction(operation)
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    // A submitted write can require a final read after its initiating view disappears.
+    // The session still cancels the task on logout, endpoint replacement or shutdown.
+    func startAction(_ operation: @escaping @MainActor (Int) async -> Void) -> Task<Void, Never> {
         let id = UUID()
         let current = generation
-        let task = Task { await operation(current) }
+        let task = Task {
+            defer { self.actionTasks[id] = nil }
+            await operation(current)
+        }
         actionTasks[id] = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        actionTasks[id] = nil
+        return task
     }
 
     func isCurrent(_ value: Int) -> Bool { value == generation && !Task.isCancelled }

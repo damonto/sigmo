@@ -40,7 +40,7 @@ struct ESIMStatusPage<Controls: View>: View {
                         Text("esimRecords.notSaved").font(.footnote).foregroundStyle(.secondary)
                     }
                     if state.phase == .preview {
-                        AsyncActionButton(id: "confirmESIMPreview", contentMaxWidth: .infinity, action: { await state.send(.init(type: "confirm", accept: true)) }) {
+                        AsyncActionButton(id: "confirmESIMPreview", contentMaxWidth: .infinity, action: { await state.send(.init(type: .confirm, accept: true)) }) {
                             Text("detail.confirmDownload")
                         }.glassProminentButtonStyle().disabled(state.sending)
                     } else if state.phase == .completed {
@@ -70,19 +70,21 @@ struct ESIMStatusPage<Controls: View>: View {
     }
 
     private var stageLabel: String {
-        switch state.stage {
-        case "Authenticating Client": detailText("detail.stageClient")
-        case "Authenticating Server": detailText("detail.stageServer")
-        case "Installing": detailText("detail.stageInstalling")
-        case "waiting_authorization": detailText("peer.waitingAuthorization")
-        case "waiting_transfer_approval": detailText("peer.waitingTransfer")
-        case "preparing": detailText("detail.stagePreparing")
-        case "carrier": detailText("detail.stageCarrier")
-        case "downloading": detailText("detail.stageDownloading")
-        case "enabling": detailText("detail.stageEnabling")
-        case "deleting": detailText("detail.stageDeleting")
-        case "completing": detailText("detail.stageCompleting")
-        default: state.stage.isEmpty ? detailText("detail.connecting") : state.stage
+        guard let stage = state.stage, !stage.rawValue.isEmpty else { return detailText("detail.connecting") }
+        return switch stage {
+        case .authenticatingClient: detailText("detail.stageClient")
+        case .authenticatingServer: detailText("detail.stageServer")
+        case .installing: detailText("detail.stageInstalling")
+        case .waitingAuthorization: detailText("peer.waitingAuthorization")
+        case .waitingTransferApproval: detailText("peer.waitingTransfer")
+        case .preparing: detailText("detail.stagePreparing")
+        case .carrier: detailText("detail.stageCarrier")
+        case .websheet: detailText("detail.stageWebsheet")
+        case .downloading: detailText("detail.stageDownloading")
+        case .enabling: detailText("detail.stageEnabling")
+        case .deleting: detailText("detail.stageDeleting")
+        case .completing: detailText("detail.stageCompleting")
+        default: stage.rawValue
         }
     }
 }

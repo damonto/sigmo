@@ -6,7 +6,7 @@ import XCTest
 final class TransferProfilePickerTests: XCTestCase {
     func testLoadingAndLoadedListsHaveTheSameHeight() {
         let profiles = ["Travel", "Work", "Personal"].enumerated().map { index, name in
-            TransferProfile(id: "source-\(index)", seId: "se-a", type: "esim", name: name,
+            TransferProfile(id: "source-\(index)", seId: "se-a", type: .esim, name: name,
                             serviceProviderName: nil, iccid: "898600000000000000\(index)",
                             icon: nil, regionCode: "CN", enabled: false, supported: true,
                             unsupportedReason: nil, carrierName: nil)

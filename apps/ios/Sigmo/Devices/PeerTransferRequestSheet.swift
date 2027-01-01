@@ -16,7 +16,7 @@ struct PeerTransferRequestSheet: View {
     @State private var sourceIMEI = ""
     private var sources: [PeerTransferSourceOption] { request.sources ?? [] }
     private var chosenSource: PeerTransferSourceOption? { sources.first { $0.source.key == sourceKey } }
-    private var profiles: [TransferProfile] { chosenSource?.profiles.filter { $0.supported && $0.type == "esim" } ?? [] }
+    private var profiles: [TransferProfile] { chosenSource?.profiles.filter { $0.supported && $0.type == .esim } ?? [] }
     private var chosenProfile: TransferProfile? { profiles.first { $0.id == profileID } }
     private var displayProfile: TransferProfile? { request.profile ?? chosenProfile }
     private var sourceName: String? { request.sourceName ?? chosenSource?.source.name }
@@ -27,10 +27,10 @@ struct PeerTransferRequestSheet: View {
                                      sourceImei: source.requiresSourceImei ? sourceIMEI : nil)
     }
     private var state: PeerTransferRequestsState { session.transferRequests }
-    private var running: Bool { request.phase == "running" }
-    private var ended: Bool { request.phase == "ended" }
-    private var completed: Bool { ended && request.outcome == "completed" }
-    private var uncertain: Bool { ended && request.outcome == "uncertain" }
+    private var running: Bool { request.phase == .running }
+    private var ended: Bool { request.phase == .ended }
+    private var completed: Bool { ended && request.outcome == .completed }
+    private var uncertain: Bool { ended && request.outcome == .uncertain }
 
     private var tone: Color {
         if completed { return .green }
@@ -40,18 +40,18 @@ struct PeerTransferRequestSheet: View {
     }
     private var appearance: Appearance {
         switch request.phase {
-        case "authorization":
+        case .authorization:
             Appearance(title: "peer.sourceSelectionTitle", message: "peer.sourceSelectionHint",
                        badge: "peer.requestBadge", symbol: "checkmark.shield")
-        case "running":
+        case .running:
             Appearance(title: "peer.runningTitle", message: "peer.running",
                        badge: "peer.runningBadge", symbol: "arrow.left.arrow.right")
         default:
             switch request.outcome {
-            case "completed":
+            case .completed:
                 Appearance(title: "peer.completedTitle", message: "peer.completed",
                            badge: "peer.completedBadge", symbol: "checkmark")
-            case "uncertain":
+            case .uncertain:
                 Appearance(title: "peer.uncertainTitle", message: "peer.uncertainDescription",
                            badge: "peer.uncertainBadge", symbol: "questionmark.circle")
             default:

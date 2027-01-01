@@ -63,7 +63,7 @@ struct ESIMFlowView: View {
         .onChange(of: state.stepID) { _, _ in sourceDeletionPresented = state.phase == .sourceDeletion }
         .task(id: sourceDeletionReply?.id) {
             guard let sourceDeletionReply, sourceDeletionReply.id == state.stepID, state.phase == .sourceDeletion else { return }
-            await state.send(.init(type: "source_deletion", accept: sourceDeletionReply.accepted))
+            await state.send(.init(type: .sourceDeletion, accept: sourceDeletionReply.accepted))
             guard self.sourceDeletionReply?.id == sourceDeletionReply.id, !Task.isCancelled else { return }
             self.sourceDeletionReply = nil
         }

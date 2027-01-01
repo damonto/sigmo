@@ -58,7 +58,8 @@ struct ESIMFlowTransition {
     }
     var confirmation = ""
     var response = ""
-    private(set) var stage = ""
+    private(set) var stage: ESIMProgressStage?
+    private(set) var deletionRequested = false
     // The completed page still shows the profile after leaving the preview step.
     private var summary: ESIMPreview?
     var preview: ESIMPreview? { if case .preview(let profile) = step { profile } else { summary } }
@@ -72,7 +73,7 @@ struct ESIMFlowTransition {
         switch event {
         case .source:
             step = .progress
-            stage = "preparing"
+            stage = .preparing
         case .progress(let value):
             stage = value ?? stage
             if step.phase != .websheet { step = .progress }
@@ -81,7 +82,9 @@ struct ESIMFlowTransition {
             if !transfer { step = .preview(profile) }
         case .confirmation: step = .confirmation
         case .input(let prompt): step = .userInput(prompt)
-        case .deletion(let iccid): step = .sourceDeletion(iccid)
+        case .deletion(let iccid):
+            deletionRequested = true
+            step = .sourceDeletion(iccid)
         case .websheet(let sheet, let url): step = .websheet(sheet, url)
         case .completed: step = .completed
         case .failed: step = .failed

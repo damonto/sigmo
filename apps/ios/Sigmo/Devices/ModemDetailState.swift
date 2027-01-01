@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 struct ModemSIMIdentity: Equatable, Sendable {
-    let kind: String
+    let kind: Modem.SIMKind
     let slot: Int
     let iccid: String
 
@@ -56,12 +56,12 @@ final class ModemDetailState {
     var modem: Modem? { session.modems.first { $0.id == modemID } }
     var simIdentity: ModemSIMIdentity? { modem.map(ModemSIMIdentity.init) }
     var simTarget: ModemSIMTarget { .init(identity: simIdentity, accessRevision: session.accessRevision) }
-    var esim: Bool { modem?.simKind == "euicc" }
+    var esim: Bool { modem?.simKind == .euicc }
     var needsSIMUnlock: Bool { modem?.state == "locked" }
     var needsPIN: Bool { modem?.state == "locked" && modem?.unlockSupported == true }
     var canUseWiFi: Bool { session.capabilities?.contains("wifiCalling") == true }
     var canTransfer: Bool { session.capabilities?.contains("esimTransfer") == true }
-    var canInstall: Bool { esim && !elements.isEmpty && elementsFailure == nil && !loading && !busy && !needsSIMUnlock }
+    var canInstall: Bool { esim && modem?.switching != true && !elements.isEmpty && elementsFailure == nil && !loading && !busy && !needsSIMUnlock }
 
     func automationSummary(profileID: String, seID: String? = nil) -> SIMAutomationSummary? {
         automationSummaries[SIMAutomationLine.key(profileID: profileID, seID: seID)]
@@ -87,7 +87,14 @@ final class ModemDetailState {
     }
 
     func load(force: Bool = true) async {
-        guard !loading, !busy, !Task.isCancelled, session.canAccessDevices else { return }
+        guard !loading else { return }
+        await reloadInventory(force: force)
+    }
+
+    // After a card write, a pending read may still return the previous profiles.
+    func reloadInventory(force: Bool = true) async {
+        guard !busy, !Task.isCancelled, session.canAccessDevices else { return }
+        revision += 1
         loading = true
         let current = revision
         async let schedules: Void = refreshAutomationSummaries()
@@ -116,6 +123,7 @@ final class ModemDetailState {
             return
         }
 
+        guard modem?.switching != true else { return }
         let identity = simIdentity
         if loadedSIM?.slot != identity?.slot || loadedSIM?.kind != identity?.kind
             || (reconciliation == .connection && loadedSIM != identity) {
@@ -196,7 +204,7 @@ final class ModemDetailState {
     func mutate(reconciliation: ModemReconciliation = .inventory, target: ModemSIMTarget? = nil,
                 afterWrite: (@MainActor () async -> Void)? = nil,
                 _ operation: @escaping @Sendable (BackendAPI, String?) async throws -> Void) async -> Bool {
-        guard !busy, !Task.isCancelled, session.canAccessDevices else { return false }
+        guard !busy, modem?.switching != true, !Task.isCancelled, session.canAccessDevices else { return false }
         guard target == nil || target == simTarget else { return false }
         revision += 1
         let current = revision
@@ -240,7 +248,7 @@ final class ModemDetailState {
 
     private func checkTarget(_ target: ModemSIMTarget?) throws {
         try Task.checkCancellation()
-        guard target == nil || target == simTarget else { throw CancellationError() }
+        guard modem?.switching != true, target == nil || target == simTarget else { throw CancellationError() }
     }
 
     func unlock(_ pin: String) async -> Bool {
@@ -308,7 +316,7 @@ final class ModemDetailState {
 
     func isActiveProfile(_ id: String) -> Bool {
         guard let profile = currentProfile(id), profile.enabled,
-              let identity = simIdentity, identity.kind == "euicc", !identity.iccid.isEmpty else { return false }
+              let identity = simIdentity, identity.kind == .euicc, !identity.iccid.isEmpty else { return false }
         return profile.iccid == identity.iccid
     }
 

@@ -261,6 +261,12 @@ private struct ModemDetailScreen: View {
             if !state.loading, !state.busy { refreshID += 1 }
         }
         .onChange(of: state.needsSIMUnlock) { _, _ in updatePINPresentation() }
+        .foregroundTask(id: state.modem?.switching) {
+            if state.modem?.switching == true { await session.refreshWhileSwitching(state.modemID) }
+        }
+        .onChange(of: state.modem?.switching) { previous, current in
+            if previous == true, current != true { refreshID += 1 }
+        }
         .onChange(of: state.busy) { _, busy in
             if !busy { updatePINPresentation() }
         }

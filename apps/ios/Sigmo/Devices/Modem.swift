@@ -25,6 +25,12 @@ struct RegisteredOperator: Codable, Sendable, Equatable {
 }
 
 struct Modem: Codable, Identifiable, Sendable, Equatable {
+    struct SIMKind: RawRepresentable, Codable, Equatable, Sendable {
+        let rawValue: String
+        static let physical = Self(rawValue: "physical")
+        static let euicc = Self(rawValue: "euicc")
+    }
+
     enum CellularRegistration: String {
         case home, roaming, searching, denied, idle, unknown
     }
@@ -46,12 +52,13 @@ struct Modem: Codable, Identifiable, Sendable, Equatable {
     let registeredOperator: RegisteredOperator
     let signalQuality: Int
     let airplaneMode: Bool
-    let simKind: String
+    let simKind: SIMKind
     let internetConnected: Bool?
     let wifiCallingEnabled: Bool?
     let wifiCallingConnected: Bool?
     let volteEnabled: Bool?
     let volteConnected: Bool?
+    var switching: Bool?
 
     var mobileDataStatus: ModemConnectionStatus { .init(connected: airplaneMode ? false : internetConnected) }
     var wifiCallingStatus: ModemConnectionStatus { .init(enabled: wifiCallingEnabled, connected: wifiCallingConnected) }

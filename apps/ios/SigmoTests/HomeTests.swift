@@ -3,6 +3,30 @@ import XCTest
 
 @MainActor
 final class HomeTests: XCTestCase {
+    func testSwitchingModemRetriesInvalidatedReadAndAcceptsLegacyStableSnapshot() async throws {
+        let backend = BackendStub()
+        let stable = PreviewBackendServer.modemJSON()
+        let switching = "{\"switching\":true," + stable.dropFirst()
+        await backend.setModemJSON(switching)
+        let session = try testSession(backend, clock: BackendClock(sleep: { _ in try Task.checkCancellation() }))
+        await session.refresh(force: true)
+        let previous = try XCTUnwrap(session.modems.first)
+        XCTAssertEqual(previous.switching, true)
+        await backend.holdNextModemRequest()
+        let polling = Task { await session.refreshWhileSwitching(previous.id) }
+        await backend.waitForHeldRequest()
+        await backend.setModemJSON(stable)
+        // The invalidated request already captured the switching snapshot.
+        let release = Task { await backend.release() }
+        await session.invalidateModemReads(previous.id)
+        await release.value
+        await polling.value
+        let current = try XCTUnwrap(session.modems.first)
+        XCTAssertNil(current.switching)
+        XCTAssertEqual(current.id, previous.id)
+        XCTAssertEqual(current.sim.identifier, previous.sim.identifier)
+    }
+
     func testCommunicationBackendUsesConfiguredOrderAndKeepsAnExplicitSelection() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -47,7 +47,7 @@ struct ModemDetailToolbar: ToolbarContent {
                     Label("common.settings", systemImage: "gearshape").labelStyle(.iconOnly)
                 }
                 .accessibilityIdentifier("modemSettings")
-                if state.esim || state.modem?.simKind == "physical" {
+                if state.esim || state.modem?.simKind == .physical {
                     NavigationLink { ModemInfoView(state: state) } label: {
                         Label("common.details", systemImage: "info.circle").labelStyle(.iconOnly)
                     }

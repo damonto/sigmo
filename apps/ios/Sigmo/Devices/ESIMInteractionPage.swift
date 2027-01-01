@@ -33,7 +33,7 @@ struct ESIMInteractionPage: View {
     @ViewBuilder private var promptActions: some View {
         if state.phase == .confirmation {
             AsyncActionButton(id: "confirmESIMCode", contentMaxWidth: .infinity, action: {
-                await state.send(.init(type: "confirmation_code", code: state.confirmation.trimmingCharacters(in: .whitespacesAndNewlines)))
+                await state.send(.init(type: .confirmationCode, code: state.confirmation.trimmingCharacters(in: .whitespacesAndNewlines)))
             }) {
                 Text("detail.confirm")
             }
@@ -44,12 +44,12 @@ struct ESIMInteractionPage: View {
         } else if state.phase == .userInput, let prompt = state.prompt {
             VStack(spacing: 12) {
                 AsyncActionButton(contentMaxWidth: .infinity, action: {
-                    await state.send(.init(type: "user_input", accept: true, response: state.response))
+                    await state.send(.init(type: .userInput, accept: true, response: state.response))
                 }) {
                     Text(detailText(prompt.acceptLabel ?? "detail.confirm"))
                 }.glassProminentButtonStyle()
                 AsyncActionButton(contentMaxWidth: .infinity, action: {
-                    await state.send(.init(type: "user_input", accept: false, response: ""))
+                    await state.send(.init(type: .userInput, accept: false, response: ""))
                 }) {
                     Text(detailText(prompt.rejectLabel ?? "common.cancel"))
                 }
