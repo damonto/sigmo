@@ -20,9 +20,9 @@ func WithDeletionApproval(ctx context.Context, confirmedICCID string) context.Co
 	return context.WithValue(ctx, deletionApprovalKey{}, confirmedICCID)
 }
 
-func confirmDeletion(ctx context.Context, profile *sgp22.ProfileInfo) error {
+func confirmDeletion(ctx context.Context, id sgp22.ICCID) error {
 	approved, ok := ctx.Value(deletionApprovalKey{}).(string)
-	if !ok || approved == "" || approved != profile.ICCID.String() {
+	if !ok || approved == "" || approved != id.String() {
 		return errors.New("explicit user confirmation is required for this profile deletion")
 	}
 	return ctx.Err()
@@ -96,7 +96,7 @@ func (l *Client) deleteSelectedProfile(ctx context.Context, id sgp22.ICCID, wait
 	if err != nil {
 		return err
 	}
-	if err := confirmDeletion(ctx, profile); err != nil {
+	if err := confirmDeletion(ctx, profile.ICCID); err != nil {
 		return err
 	}
 	if profile.ProfilePolicyRules.DeletionNotAllowed {

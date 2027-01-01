@@ -15,6 +15,9 @@ import (
 
 	"github.com/damonto/ts43-go"
 	"github.com/gorilla/websocket"
+
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
+	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 type fakePeerBackend struct {
@@ -28,20 +31,30 @@ type fakePeerBackend struct {
 }
 
 func fakePeerCatalog() []peerCatalogSource {
-	return []peerCatalogSource{{Source: SourceResponse{Type: SourceModem, ID: "modem", Name: "Source"}, Profiles: []ProfileResponse{{ID: "se:8901", SEID: "se", ICCID: "8901", Type: ProfileESIM, Name: "Line", Supported: true}}, EIDs: map[string]string{"se:8901": strings.Repeat("1", 32)}}}
+	return []peerCatalogSource{{
+		peerSourceOption: peerSourceOption{
+			Source: SourceResponse{Type: SourceModem, ID: "modem", Name: "Source"},
+			Profiles: []ProfileResponse{{
+				ID: "se:8901", SEID: "se", ICCID: "8901", Type: ProfileESIM, Name: "Line", Supported: true,
+			}},
+		},
+		cards: map[string]ilpa.CardIdentity{
+			"se": {EID: strings.Repeat("1", 32), Reader: mmodem.CardReader{Slot: 1, Managed: true}},
+		},
+	}}
 }
 func (f *fakePeerBackend) peerCatalog(context.Context, string) ([]peerCatalogSource, error) {
 	f.catalogReads.Add(1)
 	return fakePeerCatalog(), nil
 }
-func (f *fakePeerBackend) peerPrepare(_ context.Context, _ peerSelection, p ProfileResponse, eid string) (*sourceConnection, error) {
+func (f *fakePeerBackend) peerPrepare(_ context.Context, a peerApproval) (*sourceConnection, error) {
 	f.preparations.Add(1)
 	if f.changed.Load() {
 		return nil, errors.New("source eUICC changed")
 	}
-	return &sourceConnection{channel: f, device: ts43.Device{ICCID: p.ICCID, EID: eid}, release: func() { f.releases.Add(1) }}, nil
+	return &sourceConnection{channel: f, device: ts43.Device{ICCID: a.profile.ICCID, EID: a.card.EID}, release: func() { f.releases.Add(1) }}, nil
 }
-func (f *fakePeerBackend) peerDelete(context.Context, peerSelection, ProfileResponse, string) error {
+func (f *fakePeerBackend) peerDelete(context.Context, peerApproval) error {
 	f.deletions.Add(1)
 	return nil
 }

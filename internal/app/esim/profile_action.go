@@ -9,6 +9,7 @@ import (
 
 	"github.com/damonto/euicc-go/sgp22"
 
+	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
 	"github.com/damonto/sigmo/internal/pkg/reminder"
@@ -96,6 +97,19 @@ func (s *Service) enableProfile(ctx context.Context, modem *mmodem.Modem, seID s
 
 // DeleteProfile records deletion intent, updates the card, and cleans up reminders.
 func (s *Service) DeleteProfile(ctx context.Context, modem *mmodem.Modem, seID string, iccid sgp22.ICCID) error {
+	// A transfer can disable its last active profile. Serialize the change
+	// across the gap between releasing that lease and verifying deletion.
+	if _, ok := lpa.ApprovedSource(ctx, iccid); ok {
+		ctx, cancel := context.WithTimeout(ctx, enableTimeout)
+		defer cancel()
+		return s.registry.WithSIMChange(ctx, modem, func(ctx context.Context, current *mmodem.Modem) error {
+			return s.deleteProfile(ctx, current, seID, iccid)
+		})
+	}
+	return s.deleteProfile(ctx, modem, seID, iccid)
+}
+
+func (s *Service) deleteProfile(ctx context.Context, modem *mmodem.Modem, seID string, iccid sgp22.ICCID) error {
 	session, err := s.lifecycle.PrepareDelete(ctx, modem, seID, iccid)
 	if errors.Is(err, ErrProfileNotFound) {
 		// Absence confirms only this location; a stale URL must not move history
@@ -149,5 +163,5 @@ func (s *Service) deleteProfileReminder(ctx context.Context, modem *mmodem.Modem
 
 // ProfileInventory reads installed profiles for an already resolved modem.
 func (s *Service) ProfileInventory(ctx context.Context, modem *mmodem.Modem) (*Inventory, error) {
-	return s.profile.List(ctx, modem)
+	return lpa.ReadInventory(ctx, modem, s.registry, s.profile.List)
 }

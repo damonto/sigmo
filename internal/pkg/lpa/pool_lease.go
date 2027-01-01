@@ -89,10 +89,26 @@ func reserveLease(ctx context.Context, entry *poolEntry) (_ *Lease, err error) {
 		default:
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := entry.checkPhysicalOwner(ctx); err != nil {
 		return nil, err
 	}
 	return newPoolLease(ctx, entry, releaseSIMSlot), nil
+}
+
+// An external reader can take ownership while a caller waits for the SIM slot, entry
+// gate or operation lock, without changing the modem's SIM identity.
+func (entry *poolEntry) checkPhysicalOwner(ctx context.Context) error {
+	if entry.modem == nil {
+		return ctx.Err()
+	}
+	reader, err := entry.modem.CardReader(ctx, entry.key.slot)
+	if err != nil {
+		return fmt.Errorf("check pooled eUICC ownership: %w", err)
+	}
+	if reader.Managed {
+		return errSIMSlotChanged
+	}
+	return ctx.Err()
 }
 
 func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) *Lease {
@@ -105,7 +121,7 @@ func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) 
 		previous = raw.HTTP
 		raw.HTTP = previous.WithContext(ctx)
 	}
-	return newLease(entry.client, func(disposition leaseDisposition) error {
+	return newLease(entry.client, modem.CardReader{Slot: entry.key.slot}, func(disposition leaseDisposition) error {
 		if previous != nil {
 			raw.HTTP = previous
 		}

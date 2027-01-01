@@ -1,13 +1,11 @@
 package modem
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"sync"
 
 	"github.com/damonto/euicc-go/driver"
-	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/wwan-go/qcom"
 )
 
@@ -28,7 +26,6 @@ type qmiLPAChannel struct {
 	reader  qmiLPAReader
 	channel uint8
 	closed  bool
-	vesta   *vestaSession
 }
 
 var _ driver.SmartCardChannel = (*qmiLPAChannel)(nil)
@@ -44,7 +41,7 @@ func newQMILPAChannel(reader qmiLPAReader) (driver.SmartCardChannel, error) {
 func (c *qmiLPAChannel) Reusable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.closed && c.vesta.reusable()
+	return !c.closed
 }
 
 func (c *qmiLPAChannel) Connect() error {
@@ -81,11 +78,6 @@ func (c *qmiLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byt
 	if c.channel != 0 {
 		return 0, errors.New("QMI logical channel already open")
 	}
-	if bytes.Equal(aid, lpa.GSMAISDRApplicationAID) {
-		if channel, err := c.openVesta(ctx); channel != 0 || err != nil {
-			return channel, err
-		}
-	}
 	channel, err := c.reader.OpenLogicalChannel(ctx, aid)
 	if err != nil {
 		// Qualcomm maps MMGSDI_SELECT_AID_FAILED to SIM_FILE_NOT_FOUND.
@@ -110,9 +102,6 @@ func (c *qmiLPAChannel) TransmitContext(ctx context.Context, command []byte) ([]
 	}
 	ctx, cancel := context.WithTimeout(ctx, channelOpenTimeout)
 	defer cancel()
-	if c.vesta != nil {
-		return c.vesta.transmit(ctx, command)
-	}
 	return c.reader.SendAPDU(ctx, c.channel, command)
 }
 
@@ -138,7 +127,6 @@ func (c *qmiLPAChannel) closeLogicalChannel(ctx context.Context, channel byte) e
 	}
 	if c.channel == channel {
 		c.channel = 0
-		c.vesta = nil
 	}
 	return nil
 }

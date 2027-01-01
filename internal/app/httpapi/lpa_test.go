@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/damonto/sigmo/internal/pkg/lpa"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 func TestLPAErrorWritesOneProblem(t *testing.T) {
@@ -23,6 +24,7 @@ func TestLPAErrorWritesOneProblem(t *testing.T) {
 		{"secure element required", lpa.ErrSERequired, http.StatusBadRequest, "se_required"},
 		{"secure element absent", lpa.ErrSENotFound, http.StatusNotFound, "se_not_found"},
 		{"unsupported card", lpa.ErrNoSupportedAID, http.StatusNotFound, "euicc_not_supported"},
+		{"reader activating", modem.ErrReaderNotReady, http.StatusServiceUnavailable, "service_unavailable"},
 		{"internal failure", errors.New("private diagnostic"), http.StatusInternalServerError, "delete_esim_failed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

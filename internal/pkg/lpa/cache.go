@@ -125,7 +125,7 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 	}
 	results := make([]T, 0, len(targets))
 	for _, target := range targets {
-		item, err := readCard(ctx, target.entry, identity, target.se, cached, load)
+		item, err := readTarget(ctx, p, m, target, identity, cached, load)
 		if err != nil {
 			return nil, fmt.Errorf("read secure element %s: %w", target.se.ID, err)
 		}
@@ -138,6 +138,28 @@ func readCards[T any](ctx context.Context, p *Pool, m *modem.Modem, cached func(
 		return nil, errSIMSlotChanged
 	}
 	return results, nil
+}
+
+func readTarget[T any](ctx context.Context, p *Pool, m *modem.Modem, target poolTarget, identity modem.SIMIdentity, cached func(SE, *cardReadCache) (T, bool), load func(*clientView, *cardReadCache) error) (result T, err error) {
+	if target.activation == nil {
+		return readCard(ctx, target.entry, identity, target.se, cached, load)
+	}
+	// A managed reader can update its directory independently of a SIM change. Use
+	// the current snapshot without retaining it beyond this operation.
+	client, err := p.acquireTarget(ctx, m, target)
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, client.Close()) }()
+	if m.SIMIdentity() != identity {
+		return result, errSIMSlotChanged
+	}
+	var snapshot cardReadCache
+	if err := load(client.clientView, &snapshot); err != nil {
+		return result, err
+	}
+	result, _ = cached(target.se, &snapshot)
+	return result, ctx.Err()
 }
 
 func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMIdentity, se SE, cached func(SE, *cardReadCache) (T, bool), load func(*clientView, *cardReadCache) error) (result T, err error) {
@@ -154,6 +176,9 @@ func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMId
 		item, ok := cached(se, &entry.cache)
 		entry.gate <- struct{}{}
 		if ok {
+			if err := entry.checkPhysicalOwner(ctx); err != nil {
+				return result, err
+			}
 			return item, entry.checkCardIdentity(ctx, identity)
 		}
 	} else {

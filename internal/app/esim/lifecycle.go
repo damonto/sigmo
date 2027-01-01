@@ -27,6 +27,7 @@ type lifecycle struct {
 	settings         *settings.Settings
 	store            *settings.Store
 	newClient        lifecycleClientFactory
+	modems           func(context.Context) (map[string]*mmodem.Modem, error)
 	ensureSIMVisible func(context.Context, *mmodem.Modem, mmodem.SIMTarget) (*mmodem.Modem, error)
 }
 
@@ -37,24 +38,31 @@ type enableSession struct {
 	iccid           sgp22.ICCID
 	previousICCID   string
 	previousEnabled bool
+	reader          mmodem.CardReader
 	client          lifecycleClient
 	lastSeq         sgp22.SequenceNumber
+	notifications   []sgp22.SequenceNumber
 	eid             []byte
 }
 
 type deleteSession struct {
-	modem  *mmodem.Modem
-	client lifecycleClient
-	iccid  sgp22.ICCID
+	disableSource bool
+	l             *lifecycle
+	seID          string
+	modem         *mmodem.Modem
+	client        lifecycleClient
+	iccid         sgp22.ICCID
 }
 
 type lifecycleClient interface {
+	Reader() mmodem.CardReader
 	EID() ([]byte, error)
 	ListProfile(any, []bertlv.Tag) ([]*sgp22.ProfileInfo, error)
 	ListNotification(...sgp22.NotificationEvent) ([]*sgp22.NotificationMetadata, error)
 	RetrieveNotificationList(any) ([]*sgp22.PendingNotification, error)
 	HandleNotification(*sgp22.PendingNotification) error
 	EnableProfile(any, bool) error
+	DisableSource(context.Context, sgp22.ICCID) error
 	Delete(context.Context, sgp22.ICCID) error
 	RemoveNotificationFromList(sgp22.SequenceNumber) error
 	Invalidate() error
@@ -74,6 +82,7 @@ func newLifecycle(store *settings.Store, registry *mmodem.Registry, clients *lpa
 		store:            store,
 		newClient:        newLifecycleClient(clients),
 		ensureSIMVisible: registry.EnsureSIMVisible,
+		modems:           registry.Modems,
 	}
 }
 
@@ -106,6 +115,7 @@ func (l *lifecycle) PrepareEnable(ctx context.Context, modem *mmodem.Modem, seID
 		seID:          seID,
 		iccid:         iccid,
 		previousICCID: activeModemICCID(modem),
+		reader:        client.Reader(),
 		client:        client,
 	}
 	release := false
@@ -136,15 +146,24 @@ func (l *lifecycle) PrepareEnable(ctx context.Context, modem *mmodem.Modem, seID
 		return nil, fmt.Errorf("read eUICC identity: %w", err)
 	}
 
-	notifications, err := client.ListNotification()
+	session.lastSeq, err = lastNotificationSequence(client)
 	if err != nil {
-		return nil, fmt.Errorf("list notifications: %w", err)
-	}
-	for _, notification := range notifications {
-		session.lastSeq = max(session.lastSeq, notification.SequenceNumber)
+		return nil, err
 	}
 	release = true
 	return session, nil
+}
+
+func lastNotificationSequence(client lifecycleClient) (sgp22.SequenceNumber, error) {
+	notifications, err := client.ListNotification()
+	if err != nil {
+		return 0, fmt.Errorf("list notifications: %w", err)
+	}
+	var last sgp22.SequenceNumber
+	for _, notification := range notifications {
+		last = max(last, notification.SequenceNumber)
+	}
+	return last, nil
 }
 
 func (s *enableSession) Enable(ctx context.Context) (*mmodem.Modem, error) {
@@ -153,13 +172,23 @@ func (s *enableSession) Enable(ctx context.Context) (*mmodem.Modem, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.modem.InvalidateSIMActivation()
-	enableErr := s.client.EnableProfile(s.iccid, true)
+	// Readers that manage activation need the original SIM identity until
+	// the command completes. Other readers require a terminal refresh.
+	refresh := !s.reader.Managed
+	if refresh {
+		s.modem.InvalidateSIMActivation()
+	}
+	enableErr := s.client.EnableProfile(s.iccid, refresh)
+	if s.reader.Managed && !rejectedEnable(enableErr) {
+		s.modem.InvalidateSIMActivation()
+	}
 	if enableErr != nil && !isProfileTransportError(enableErr) {
 		return nil, fmt.Errorf("enable profile %s: %w", s.iccid.String(), enableErr)
 	}
 
-	if err := s.invalidateClient(); err != nil {
+	if s.reader.Managed {
+		s.Close()
+	} else if err := s.invalidateClient(); err != nil {
 		slog.Warn("invalidate LPA client after profile enable", "imei", s.modem.EquipmentIdentifier, "error", err)
 	}
 	active, err := s.waitForEnabled(ctx, s.modem)
@@ -175,33 +204,49 @@ func (s *enableSession) Enable(ctx context.Context) (*mmodem.Modem, error) {
 	return active, nil
 }
 
+func rejectedEnable(err error) bool {
+	var rejection *sgp22.ProfileOperationError
+	return errors.As(err, &rejection) || errors.Is(err, sgp22.ErrCatBusy) ||
+		errors.Is(err, sgp22.ErrPolicyNotAllowed) || errors.Is(err, mmodem.ErrReaderNotReady)
+}
+
 // These transport errors do not establish whether the card accepted Enable.
 // Card-level rejections (including CAT busy and policy errors) remain errors.
 func isProfileTransportError(err error) bool {
-	return mmodem.IsTransientRestartError(err) || errors.Is(err, lpa.ErrModemRetired) ||
+	return errors.Is(err, mmodem.ErrOperationUncertain) || mmodem.IsTransientRestartError(err) ||
+		errors.Is(err, lpa.ErrModemRetired) ||
 		errors.Is(err, qcom.QMIErrorInternal) || errors.Is(err, qcom.QMIErrorInvalidArgument) ||
 		errors.Is(err, qcom.QMIErrorAborted) || errors.Is(err, qcom.QMIErrorInvalidClientID)
 }
 
 func (s *enableSession) waitForEnabled(ctx context.Context, target *mmodem.Modem) (*mmodem.Modem, error) {
+	// A managed SIM can be reported as physical. Wait on its active
+	// slot without asking the modem to activate a fallback SIM.
+	want := mmodem.SIMTarget{
+		ICCID:             s.iccid.String(),
+		PreviousICCID:     s.previousICCID,
+		RequireEUICC:      !s.reader.Managed,
+		AllowLocked:       !s.reader.Managed,
+		RequireActiveSlot: s.reader.Managed,
+	}
+	if s.reader.Managed && s.modem.SIMIdentity().Slot != 0 {
+		want.Slot = uint32(s.reader.Slot)
+	}
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		var err error
-		target, err = s.l.ensureSIMVisible(ctx, target, mmodem.SIMTarget{
-			ICCID:         s.iccid.String(),
-			PreviousICCID: s.previousICCID,
-			RequireEUICC:  true,
-			AllowLocked:   true,
-		})
+		target, err = s.l.ensureSIMVisible(ctx, target, want)
 		if err != nil {
 			return nil, fmt.Errorf("wait for modem readiness: %w", err)
 		}
 		if err = s.confirmEnabled(ctx, target); err == nil {
 			return target, nil
 		}
-		if !isProfileTransportError(err) || attempt == profileConfirmAttempts {
+		// Only retry readback while the reader completes activation.
+		waiting := s.reader.Managed && errors.Is(err, mmodem.ErrReaderNotReady)
+		if !waiting && (!isProfileTransportError(err) || attempt >= profileConfirmAttempts) {
 			return nil, err
 		}
 		if err := waitForProfileRetry(ctx); err != nil {
@@ -211,12 +256,15 @@ func (s *enableSession) waitForEnabled(ctx context.Context, target *mmodem.Modem
 }
 
 func (s *enableSession) notify(ctx context.Context, target *mmodem.Modem, registry modemRegistry) {
+	if s.reader.Managed && len(s.notifications) == 0 {
+		return
+	}
 	var err error
 	for attempt := 1; attempt <= notificationAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return
 		}
-		err = s.l.sendPendingNotifications(ctx, target, s.seID, s.lastSeq, s.eid)
+		err = s.sendPendingNotifications(ctx, target)
 		if err == nil {
 			return
 		}
@@ -247,29 +295,52 @@ func waitForProfileRetry(ctx context.Context) error {
 	}
 }
 
+// Reacquiring the same SE ID after a SIM change can return another card.
+// Check both the reader and the EID before using the fresh lease.
+func (l *lifecycle) reopen(ctx context.Context, modem *mmodem.Modem, seID string, reader mmodem.CardReader, eid []byte) (lifecycleClient, error) {
+	client, err := l.newClient(ctx, modem, l.settingsSnapshot(), seID)
+	if err != nil {
+		return nil, fmt.Errorf("reopen eUICC: %w", err)
+	}
+	if client.Reader() != reader {
+		return nil, errors.Join(errors.New("eUICC reader changed"), client.Close())
+	}
+	current, err := client.EID()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("confirm eUICC identity: %w", err), client.Close())
+	}
+	if !bytes.Equal(current, eid) {
+		return nil, errors.Join(errors.New("eUICC changed"), client.Close())
+	}
+	return client, nil
+}
+
+func closeLifecycleClient(modem *mmodem.Modem, client lifecycleClient) {
+	if err := client.Close(); err != nil {
+		modem.Logger().Warn("close LPA client", "error", err)
+	}
+}
+
 func (s *enableSession) confirmEnabled(ctx context.Context, modem *mmodem.Modem) error {
-	client, err := s.l.newClient(ctx, modem, s.l.settingsSnapshot(), s.seID)
+	client, err := s.l.reopen(ctx, modem, s.seID, s.reader, s.eid)
 	if err != nil {
-		return fmt.Errorf("create LPA client to confirm profile enable: %w", err)
+		return err
 	}
-	defer func() {
-		if err := client.Close(); err != nil {
-			modem.Logger().Warn("close profile confirmation client", "error", err)
-		}
-	}()
-	eid, err := client.EID()
-	if err != nil {
-		return fmt.Errorf("confirm eUICC identity: %w", err)
-	}
-	if !bytes.Equal(eid, s.eid) {
-		return errors.New("eUICC changed during profile enable")
-	}
+	defer closeLifecycleClient(modem, client)
 	profiles, err := client.ListProfile(s.iccid, nil)
 	if err != nil {
 		return fmt.Errorf("confirm enabled profile: %w", err)
 	}
 	if !activeProfile(profiles, s.iccid) {
 		return errors.New("target eSIM profile is not enabled")
+	}
+	if s.reader.Managed {
+		// Capture only this switch's notifications before releasing the
+		// lease. Later requests may add new receipts before delivery.
+		s.notifications, err = notificationSequences(client, s.lastSeq, s.switchNotification)
+		if err != nil {
+			modem.Logger().Warn("list profile switch notifications", "error", err)
+		}
 	}
 	return nil
 }
@@ -289,9 +360,7 @@ func (s *enableSession) Close() {
 	if s == nil || s.client == nil {
 		return
 	}
-	if err := s.client.Close(); err != nil {
-		s.modem.Logger().Warn("failed to close LPA client", "error", err)
-	}
+	closeLifecycleClient(s.modem, s.client)
 	s.client = nil
 }
 
@@ -311,7 +380,7 @@ func (l *lifecycle) PrepareDelete(ctx context.Context, modem *mmodem.Modem, seID
 	if err != nil {
 		return nil, fmt.Errorf("create LPA client: %w", err)
 	}
-	session := &deleteSession{modem: modem, client: client, iccid: iccid}
+	session := &deleteSession{l: l, seID: seID, modem: modem, client: client, iccid: iccid}
 	release := false
 	defer func() {
 		if !release {
@@ -319,7 +388,13 @@ func (l *lifecycle) PrepareDelete(ctx context.Context, modem *mmodem.Modem, seID
 		}
 	}()
 
-	profiles, err := client.ListProfile(nil, nil)
+	reader, approved := lpa.ApprovedSource(ctx, iccid)
+	approvedSource := approved && reader == client.Reader()
+	var tags []bertlv.Tag
+	if approvedSource {
+		tags = []bertlv.Tag{sgp22.TagProfilePolicyRules}
+	}
+	profiles, err := client.ListProfile(nil, tags)
 	if err != nil {
 		return nil, fmt.Errorf("list profiles: %w", err)
 	}
@@ -328,23 +403,24 @@ func (l *lifecycle) PrepareDelete(ctx context.Context, modem *mmodem.Modem, seID
 		return nil, ErrProfileNotFound
 	}
 	if profile.ProfileState == sgp22.ProfileEnabled {
-		return nil, ErrActiveProfileCannotDelete
+		if !approvedSource {
+			return nil, ErrActiveProfileCannotDelete
+		}
+		if profile.ProfilePolicyRules.DisablingNotAllowed || profile.ProfilePolicyRules.DeletionNotAllowed {
+			return nil, sgp22.ErrPolicyNotAllowed
+		}
+		session.disableSource = true
 	}
 	release = true
 	return session, nil
 }
 
-func (s *deleteSession) Delete(ctx context.Context) error {
-	if err := s.client.Delete(ctx, s.iccid); err != nil {
-		return fmt.Errorf("delete profile %s: %w", s.iccid.String(), err)
-	}
-	return nil
-}
-
 func (s *deleteSession) Close() {
-	if err := s.client.Close(); err != nil {
-		s.modem.Logger().Warn("close LPA client", "error", err)
+	if s.client == nil {
+		return
 	}
+	closeLifecycleClient(s.modem, s.client)
+	s.client = nil
 }
 
 func activeProfile(profiles []*sgp22.ProfileInfo, iccid sgp22.ICCID) bool {
@@ -364,46 +440,66 @@ func profileByICCID(profiles []*sgp22.ProfileInfo, iccid sgp22.ICCID) (*sgp22.Pr
 	return nil, false
 }
 
-func (l *lifecycle) sendPendingNotifications(ctx context.Context, modem *mmodem.Modem, seID string, lastSeq sgp22.SequenceNumber, expectedEID []byte) error {
+func (s *enableSession) switchNotification(n *sgp22.NotificationMetadata) bool {
+	// An ICCID is optional in NotificationMetadata.
+	switch n.ProfileManagementOperation {
+	case sgp22.NotificationEventEnable:
+		return len(n.ICCID) == 0 || bytes.Equal(n.ICCID, s.iccid)
+	case sgp22.NotificationEventDisable:
+		return len(n.ICCID) == 0 || n.ICCID.String() == strings.TrimRight(s.previousICCID, "fF")
+	default:
+		return false
+	}
+}
+
+func (s *enableSession) sendPendingNotifications(ctx context.Context, modem *mmodem.Modem) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	currentSettings := l.settingsSnapshot()
-	client, err := l.newClient(ctx, modem, currentSettings, seID)
+	client, err := s.l.reopen(ctx, modem, s.seID, s.reader, s.eid)
 	if err != nil {
-		return fmt.Errorf("create LPA client: %w", err)
+		return err
 	}
-	defer func() {
-		if cerr := client.Close(); cerr != nil {
-			modem.Logger().Warn("failed to close LPA client", "error", cerr)
+	defer closeLifecycleClient(modem, client)
+	sequences := s.notifications
+	if !s.reader.Managed {
+		sequences, err = notificationSequences(client, s.lastSeq, nil)
+		if err != nil {
+			return err
 		}
-	}()
-	eid, err := client.EID()
-	if err != nil {
-		return fmt.Errorf("read notification eUICC identity: %w", err)
 	}
-	if !bytes.Equal(eid, expectedEID) {
-		return errors.New("eUICC changed before notification delivery")
-	}
+	return deliverNotifications(ctx, client, sequences, true)
+}
+
+func notificationSequences(client lifecycleClient, after sgp22.SequenceNumber, match func(*sgp22.NotificationMetadata) bool) ([]sgp22.SequenceNumber, error) {
 	notifications, err := client.ListNotification()
 	if err != nil {
-		return fmt.Errorf("list notifications: %w", err)
+		return nil, fmt.Errorf("list notifications: %w", err)
 	}
+	var sequences []sgp22.SequenceNumber
+	for _, n := range notifications {
+		if n.SequenceNumber > after && (match == nil || match(n)) {
+			sequences = append(sequences, n.SequenceNumber)
+		}
+	}
+	return sequences, nil
+}
+
+// Deletion keeps the on-card receipt, matching Client.Delete. Enabling
+// acknowledges only sequences with every payload successfully delivered.
+func deliverNotifications(ctx context.Context, client lifecycleClient, sequences []sgp22.SequenceNumber, remove bool) error {
 	var errs error
-	for _, notification := range notifications {
+	for _, sequence := range sequences {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
 		}
-		if notification.SequenceNumber <= lastSeq {
-			continue
-		}
-		pending, err := client.RetrieveNotificationList(notification.SequenceNumber)
+		pending, err := client.RetrieveNotificationList(sequence)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("retrieve notification %d: %w", notification.SequenceNumber, err))
+			errs = errors.Join(errs, fmt.Errorf("retrieve notification %d: %w", sequence, err))
 			continue
 		}
 		if len(pending) == 0 {
-			errs = errors.Join(errs, fmt.Errorf("retrieve notification %d: payload not found", notification.SequenceNumber))
+			errs = errors.Join(errs, fmt.Errorf("retrieve notification %d: payload not found", sequence))
 			continue
 		}
 		handled := true
@@ -412,18 +508,18 @@ func (l *lifecycle) sendPendingNotifications(ctx context.Context, modem *mmodem.
 				return errors.Join(errs, err)
 			}
 			if err := client.HandleNotification(item); err != nil {
-				errs = errors.Join(errs, fmt.Errorf("send notification %d: %w", notification.SequenceNumber, err))
+				errs = errors.Join(errs, fmt.Errorf("send notification %d: %w", sequence, err))
 				handled = false
 			}
 		}
-		if !handled {
+		if !handled || !remove {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
 		}
-		if err := client.RemoveNotificationFromList(notification.SequenceNumber); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("remove notification %d: %w", notification.SequenceNumber, err))
+		if err := client.RemoveNotificationFromList(sequence); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("remove notification %d: %w", sequence, err))
 		}
 	}
 	return errs

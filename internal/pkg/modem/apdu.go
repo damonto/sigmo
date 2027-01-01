@@ -15,6 +15,66 @@ const channelOpenTimeout = 30 * time.Second
 // ErrAIDNotSupported indicates that the card rejected application selection.
 var ErrAIDNotSupported = errors.New("AID is not supported")
 
+// ErrReaderNotReady indicates a busy reader or an incomplete activation.
+var ErrReaderNotReady = errors.New("eUICC reader busy or not ready")
+
+// ErrProvisioningUnsupported means the reader lacks online RSP support.
+var ErrProvisioningUnsupported = errors.New("eUICC reader does not support online provisioning")
+
+// ErrOperationUncertain means the card may have committed an operation.
+// Verify the resulting state without replaying the command.
+var ErrOperationUncertain = errors.New("eUICC operation outcome uncertain")
+
+// CardReader identifies how an eUICC is reached on a physical SIM slot.
+// A managed reader owns SIM refresh and the lifetime of each channel.
+type CardReader struct {
+	Slot    uint8
+	Managed bool
+}
+
+// CardReader checks ownership of the selected slot. An error must stop
+// the operation even if another transport could open a channel.
+func (m *Modem) CardReader(ctx context.Context, slot uint8) (CardReader, error) {
+	return m.probeReader(ctx, slot, false)
+}
+
+// ActiveCardReader checks ownership without opening a logical channel.
+// A transfer that already uses a lease can check provisioning on that lease.
+func (m *Modem) ActiveCardReader(ctx context.Context) (CardReader, error) {
+	slot, err := ActiveSIMSlot(m)
+	if err != nil {
+		return CardReader{}, err
+	}
+	return m.CardReader(ctx, slot)
+}
+
+// ProvisioningReader identifies the active reader and, for a managed
+// reader, verifies online RSP support before either subscription changes.
+func (m *Modem) ProvisioningReader(ctx context.Context) (CardReader, error) {
+	slot, err := ActiveSIMSlot(m)
+	if err != nil {
+		return CardReader{}, err
+	}
+	return m.probeReader(ctx, slot, true)
+}
+
+// IsManagedChannel reports whether the opened channel belongs to a
+// managed reader. Ownership can change between discovery and open.
+func IsManagedChannel(channel driver.SmartCardChannel) bool {
+	reader, ok := channel.(interface{ ManagedReader() bool })
+	return ok && reader.ManagedReader()
+}
+
+// CheckProvisioning checks online RSP on the exact managed channel
+// that will carry the operation. A previous probe cannot authorize it.
+func CheckProvisioning(ctx context.Context, channel driver.SmartCardChannel) error {
+	reader, ok := channel.(interface{ CheckProvisioning(context.Context) error })
+	if !ok {
+		return ErrProvisioningUnsupported
+	}
+	return reader.CheckProvisioning(ctx)
+}
+
 type simCleanupKey struct{}
 
 // WithSIMOperation ties a request to a SIM activation. A request timeout
@@ -55,6 +115,13 @@ func (m *Modem) OpenAPDUChannel(ctx context.Context, slot uint8) (driver.SmartCa
 	}
 	if err != nil {
 		return nil, fmt.Errorf("select APDU control port: %w", wwanmodem.ErrNotSupported)
+	}
+	local, err := m.vestaChannel(ctx, port, slot)
+	if err != nil {
+		return nil, fmt.Errorf("discover managed APDU channel: %w", err)
+	}
+	if local != nil {
+		return local, nil
 	}
 	if m.core == nil {
 		return nil, errors.New("open APDU channel: wwan modem is unavailable")

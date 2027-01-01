@@ -88,6 +88,11 @@ func discoverSEsAtSlot(ctx context.Context, m *modem.Modem, slot uint8, openChan
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if reader, err := m.CardReader(ctx, slot); err != nil {
+		return nil, fmt.Errorf("check local eUICC ownership: %w", err)
+	} else if reader.Managed {
+		return []SE{defaultSE}, nil
+	}
 	snapshot := m.Snapshot()
 	sim := snapshot.SIM
 	sameSlot := sim != nil && (sim.Slot == uint32(slot) || (sim.Slot == 0 && (snapshot.PrimarySIMSlot == uint32(slot) || (snapshot.PrimarySIMSlot == 0 && slot == 1))))

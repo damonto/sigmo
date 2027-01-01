@@ -29,6 +29,7 @@ type wsSession struct {
 	onProgress     func(string)
 	readerWG       sync.WaitGroup
 	writeMu        sync.Mutex
+	pendingPrompt  *wsPrompt
 	cardMu         sync.Mutex
 	cardPending    *cardRequest
 	cardReplies    chan cardReply
@@ -36,8 +37,6 @@ type wsSession struct {
 	disconnectCh   chan struct{}
 	disconnectOnce sync.Once
 	startCh        chan wsClientMessage
-	inputCh        chan wsClientMessage
-	deleteCh       chan wsClientMessage
 }
 
 func newWSSession(ctx context.Context, conn *websocket.Conn, cancel context.CancelFunc) *wsSession {
@@ -45,8 +44,6 @@ func newWSSession(ctx context.Context, conn *websocket.Conn, cancel context.Canc
 		conn:         conn,
 		disconnectCh: make(chan struct{}),
 		startCh:      make(chan wsClientMessage, 1),
-		inputCh:      make(chan wsClientMessage, 1),
-		deleteCh:     make(chan wsClientMessage, 1),
 		cardReplies:  make(chan cardReply, 1),
 	}
 	conn.SetReadLimit(128 << 10)
@@ -96,10 +93,10 @@ func (s *wsSession) readLoop(cancel context.CancelFunc) {
 			}
 		case "card_invalidated":
 			return
-		case wsTypeUserInput:
-			sendLatest(s.inputCh, msg)
-		case wsTypeSourceDeletion:
-			sendLatest(s.deleteCh, msg)
+		case wsTypeUserInput, wsTypeSourceDeletion:
+			if !s.acceptPromptReply(msg) {
+				return
+			}
 		case wsTypeCancel:
 			cancel()
 			return
@@ -107,21 +104,13 @@ func (s *wsSession) readLoop(cancel context.CancelFunc) {
 	}
 }
 
-func sendLatest(ch chan wsClientMessage, msg wsClientMessage) {
-	select {
-	case ch <- msg:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		ch <- msg
-	}
-}
-
 func (s *wsSession) send(msg wsServerMessage) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.sendLocked(msg)
+}
+
+func (s *wsSession) sendLocked(msg wsServerMessage) error {
 	select {
 	case <-s.disconnectCh:
 		return errSessionDisconnected

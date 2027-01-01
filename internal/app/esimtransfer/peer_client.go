@@ -2,14 +2,14 @@ package esimtransfer
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
-	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/ts43-go"
+
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
+	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 type peerClient struct {
@@ -161,14 +161,16 @@ func (p *peerClient) delete(ctx context.Context, iccid string) error {
 	if iccid != p.option.ICCID {
 		return errors.New("source deletion is outside the approved transfer")
 	}
-	_, err := p.operation(ctx, peerMessage{Type: "delete", ICCID: iccid})
+	// Allow for both the five-minute fallback activation budget and the
+	// two-minute deletion readback, including the modem restart.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	defer cancel()
+	_, err := p.exchange(ctx, peerMessage{Type: "delete", ICCID: iccid})
 	return err
 }
 func (p *peerClient) closeSource() {
-	ctx, cancel := context.WithTimeout(p.wire.ctx, 30*time.Second)
-	defer cancel()
 	// Teardown never replays an operation whose response may have been lost.
-	_, _ = p.operation(ctx, peerMessage{Type: "close_source"})
+	_, _ = p.operation(p.wire.ctx, peerMessage{Type: "close_source"})
 }
 func (p *peerClient) finish(ctx context.Context, outcome string) error {
 	p.endProgress()
@@ -181,15 +183,19 @@ func (s *transferRunner) peerTarget(ctx context.Context, target *mmodem.Modem, s
 	if err != nil {
 		return peerTarget{}, err
 	}
-	lease, err := s.lpaClients.Acquire(ctx, target, seID)
+	card, err := s.destinationCard(ctx, target, seID)
 	if err != nil {
 		return peerTarget{}, err
 	}
-	eid, readErr := lease.EID()
-	if err := errors.Join(readErr, lease.Close()); err != nil {
-		return peerTarget{}, err
-	}
-	return peerTarget{Name: modemName(s.settingsSnapshot(), target), IMEI: imei, EID: strings.ToUpper(hex.EncodeToString(eid))}, nil
+	return peerTarget{Name: modemName(s.settingsSnapshot(), target), IMEI: imei, EID: card.EID, reader: card.Reader}, nil
+}
+
+func (t peerTarget) card() ilpa.CardIdentity {
+	return ilpa.CardIdentity{EID: t.EID, Reader: t.reader}
+}
+
+func (t peerTarget) matches(imei string, card ilpa.CardIdentity) bool {
+	return t.IMEI == imei && t.card() == card
 }
 
 func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSession, first wsClientMessage, target *mmodem.Modem) (start wsClientMessage, client *peerClient, result error) {
@@ -205,7 +211,7 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 	if err != nil {
 		return start, nil, err
 	}
-	wire := newPeerWire(ctx, conn, s.allowed)
+	wire := newPeerWire(ctx, conn, s.peers.permits)
 	client = newPeerClient(wire)
 	client.target = targetInfo
 	sourceStarted := false
@@ -243,7 +249,10 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 	if err != nil {
 		return start, nil, err
 	}
-	if actual.IMEI != targetInfo.IMEI || actual.EID != targetInfo.EID {
+	if actual.EID == client.expectedEID {
+		return start, nil, ErrSourceIsTarget
+	}
+	if !targetInfo.matches(actual.IMEI, actual.card()) {
 		return start, nil, errors.New("remote transfer target changed")
 	}
 	if err := session.send(wsServerMessage{Type: "source_selected", Version: peerVersion, SourceProfile: &client.option, SourceName: reply.SourceName}); err != nil {
@@ -253,7 +262,7 @@ func (s *transferRunner) requestSigmoSource(ctx context.Context, session *wsSess
 	if err := wire.send(peerMessage{Type: "prepare"}); err != nil {
 		return start, nil, err
 	}
-	reply, err = receivePeerWithin(wire, 45*time.Second)
+	reply, err = receivePeerWithin(wire, 6*time.Minute)
 	if err != nil {
 		return start, nil, err
 	}

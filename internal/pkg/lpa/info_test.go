@@ -2,11 +2,14 @@ package lpa
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	euicclpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/pkg/euicc"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 func TestCardInfo(t *testing.T) {
@@ -20,14 +23,34 @@ func TestCardInfo(t *testing.T) {
 	}
 }
 
+func TestTransferCapacityReadsFreshCardCapabilities(t *testing.T) {
+	card := &inventoryCard{freeSpace: 255, rspCapabilities: 0x80}
+	lease := &Lease{reader: modem.CardReader{Slot: 1, Managed: true}, clientView: &clientView{client: &euicclpa.Client{APDU: card}}}
+	if err := lease.CheckProfileCapacity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A card may have free bytes but no remaining ISD-P or receipt slots.
+	card.rspCapabilities = 0x40
+	if err := lease.CheckProfileCapacity(t.Context()); err == nil {
+		t.Fatal("accepted a full target")
+	}
+	card.readErr = errInventoryCard
+	if err := lease.CheckProfileCapacity(t.Context()); !errors.Is(err, errInventoryCard) {
+		t.Fatalf("capacity probe lost error: %v", err)
+	}
+	lease.reader.Managed = false
+	if err := lease.CheckProfileCapacity(t.Context()); err != nil || card.reads.info != 3 {
+		t.Fatalf("ordinary reader received a managed capacity probe: %v, reads %d", err, card.reads.info)
+	}
+}
+
 func TestDeletionRequiresProfileSpecificApproval(t *testing.T) {
 	id, err := sgp22.NewICCID("8944476500001224158")
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile := &sgp22.ProfileInfo{ICCID: id}
 	for _, ctx := range []context.Context{t.Context(), WithDeletionApproval(t.Context(), "another profile")} {
-		if err := confirmDeletion(ctx, profile); err == nil {
+		if err := confirmDeletion(ctx, id); err == nil {
 			t.Fatal("accepted deletion without approval for the selected profile")
 		}
 	}

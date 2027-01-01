@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
@@ -21,22 +22,33 @@ func smdsDownloadConfig(ctx context.Context, targetLPA targetProfileClient, even
 	if err != nil {
 		return ts43.DownloadConfig{}, fmt.Errorf("discover SM-DS profiles: %w", err)
 	}
-	entry, ok := firstCompleteSMDSEntry(entries)
-	if !ok {
-		return ts43.DownloadConfig{}, errors.New("SM-DS returned no downloadable profiles")
+	entry, err := uniqueDownloadEvent(entries)
+	if err != nil {
+		return ts43.DownloadConfig{}, err
 	}
 	return ts43.DownloadConfig{SMDPFQDN: entry.Address, MatchingID: entry.EventID, IMEI: targetIMEI}, nil
 }
 
-func firstCompleteSMDSEntry(entries []*sgp22.EventEntry) (*sgp22.EventEntry, bool) {
+// Both discovery servers can report the same order. TS.43 provides no
+// matching ID at this stage to choose between distinct pending orders.
+func uniqueDownloadEvent(entries []*sgp22.EventEntry) (*sgp22.EventEntry, error) {
+	var selected *sgp22.EventEntry
 	for _, entry := range entries {
-		if entry == nil {
+		if entry == nil || entry.Address == "" || entry.EventID == "" {
 			continue
 		}
-		if entry.Address == "" || entry.EventID == "" {
+		// SGP.22 v2 omits the event type. In v3 only 1 denotes download.
+		if entry.EventType != 0 && entry.EventType != 1 {
 			continue
 		}
-		return entry, true
+		if selected == nil {
+			selected = entry
+		} else if selected.EventID != entry.EventID || !strings.EqualFold(selected.Address, entry.Address) {
+			return nil, errors.New("SM-DS returned multiple download orders for this eUICC")
+		}
 	}
-	return nil, false
+	if selected == nil {
+		return nil, errors.New("SM-DS returned no downloadable profiles")
+	}
+	return selected, nil
 }

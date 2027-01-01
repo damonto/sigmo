@@ -69,6 +69,7 @@ func TestPoolActiveProfile(t *testing.T) {
 	readErr := errors.New("card unavailable")
 	tests := []struct {
 		name             string
+		padding          string
 		cards            []*profileCard
 		switchSIM        bool
 		cancelBeforeRead bool
@@ -79,6 +80,14 @@ func TestPoolActiveProfile(t *testing.T) {
 	}{
 		{
 			name: "active ICCID", cards: []*profileCard{{profiles: []*sgp22.ProfileInfo{active}}},
+			wantProfile: true, wantReads: []int{1},
+		},
+		{
+			name: "uppercase padding", padding: "F", cards: []*profileCard{{profiles: []*sgp22.ProfileInfo{active}}},
+			wantProfile: true, wantReads: []int{1},
+		},
+		{
+			name: "lowercase padding", padding: "f", cards: []*profileCard{{profiles: []*sgp22.ProfileInfo{active}}},
 			wantProfile: true, wantReads: []int{1},
 		},
 		{
@@ -112,7 +121,7 @@ func TestPoolActiveProfile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			device := &modem.Modem{PrimarySIMSlot: 1, SIM: &modem.SIM{Slot: 1, Active: true, Identifier: iccid.String()}}
+			device := &modem.Modem{PrimarySIMSlot: 1, SIM: &modem.SIM{Slot: 1, Active: true, Identifier: iccid.String() + tt.padding}}
 			pool := &Pool{entries: make(map[poolKey]*poolEntry), secureElems: make(map[poolSEKey][]SE)}
 			seKey := poolSEKey{modem: device, slot: 1}
 			for i, card := range tt.cards {

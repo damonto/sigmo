@@ -73,6 +73,11 @@ func (p *Pool) warmModem(ctx context.Context, m *modem.Modem) {
 		return
 	}
 	for _, slot := range poolSlots(m) {
+		// A local reader has no modem channel to keep warm. A discovery
+		// failure must not trigger a probe against a fallback SIM.
+		if reader, err := m.CardReader(ctx, slot); reader.Managed || err != nil {
+			continue
+		}
 		se, err := p.secureElementsForSlot(ctx, m, slot)
 		if err != nil {
 			m.Logger().Debug("discover eUICC secure elements for LPA pool", "slot", slot, "error", err)

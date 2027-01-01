@@ -15,22 +15,39 @@ import (
 )
 
 type targetProfileClient interface {
+	ilpa.ProvisioningLease
+	CheckProfileCapacity(context.Context) error
 	esim.ProfileDownloader
 	Discovery(context.Context, string) ([]*sgp22.EventEntry, error)
 	Close() error
 }
 
 func (s *transferRunner) downloadAndCompleteActivation(ctx context.Context, session *wsSession, active *transferState, result *ts43.Result, downloadConfig ts43.DownloadConfig) (*ts43.Result, error) {
-	iccid, err := s.downloadProfile(ctx, session, active.target, active.targetLPA, downloadConfig)
-	active.CloseTarget()
+	if active.downloadStarted {
+		return result, errors.New("transfer download already started")
+	}
+	client, err := active.acquireTarget(ctx)
+	if err != nil {
+		return result, err
+	}
+	active.downloadStarted = true
+	iccid, err := s.downloadProfile(ctx, session, active.target, client, downloadConfig)
+	if closeErr := client.Close(); closeErr != nil {
+		return result, errors.Join(err, fmt.Errorf("close transfer target: %w", closeErr))
+	}
 	if err != nil {
 		return result, err
 	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageEnabling})
-	if err := s.enableTargetProfile(ctx, active.target, active.targetSEID, iccid); err != nil {
+	if err := s.enableModemProfile(ctx, active.target, active.targetSEID, iccid, active.targetCard); err != nil {
 		return result, err
 	}
 	active.targetChannel.iccid = iccid.String()
+	if active.targetCard.Reader.Managed {
+		if err := s.verifyActivatedTarget(ctx, active); err != nil {
+			return result, err
+		}
+	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageCompleting})
 	next, err := active.ts43Client.CompleteActivation(ctx, result, ts43.ActivationResult{ICCID: iccid.String()})
 	if err != nil {
@@ -66,13 +83,10 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 			if strong || ctx.Err() != nil {
 				return elpa.ErrPostponed
 			}
-			if err := session.send(wsServerMessage{Type: wsTypeUserInput, Input: &wsUserInputPrompt{
+			reply, err := session.ask(ctx, wsServerMessage{Type: wsTypeUserInput, Input: &wsUserInputPrompt{
 				Text:        fmt.Sprintf("Install %s from %s (%s)?", info.ProfileName, info.ServiceProviderName, info.ICCID),
 				AcceptLabel: "Install", RejectLabel: "Cancel",
-			}}); err != nil {
-				return elpa.ErrPostponed
-			}
-			reply, err := session.waitMessage(ctx, session.inputCh)
+			}})
 			if err != nil || reply.Accept == nil {
 				return elpa.ErrPostponed
 			}
@@ -96,13 +110,6 @@ func (s *transferRunner) downloadProfile(ctx context.Context, session *wsSession
 		return nil, errors.New("transferred profile ICCID is missing")
 	}
 	return result.ICCID, nil
-}
-
-func (s *transferRunner) enableTargetProfile(ctx context.Context, target *mmodem.Modem, seID string, iccid sgp22.ICCID) error {
-	if s.enableProfile == nil {
-		return errors.New("enable profile dependency is missing")
-	}
-	return s.enableProfile(ctx, target, seID, iccid)
 }
 
 func activationCode(downloadConfig ts43.DownloadConfig) (*elpa.ActivationCode, error) {

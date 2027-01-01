@@ -14,6 +14,7 @@ import (
 // refresh credentials, after the LPA lease has been released and SIM enabled.
 // The transfer runner owns it and uses it from a single goroutine.
 type activationChannel struct {
+	reader  mmodem.CardReader
 	modem   *mmodem.Modem
 	iccid   string
 	channel ts43.Channel
@@ -25,7 +26,7 @@ func (c *activationChannel) Identity(ctx context.Context) (*ts43.Identity, error
 		return nil, errors.New("target profile is not installed")
 	}
 	if c.channel == nil {
-		channel, release, err := openModemSource(ctx, c.modem)
+		channel, release, err := openModemSource(ctx, c.modem, c.reader)
 		if err != nil {
 			return nil, fmt.Errorf("open activated target SIM: %w", err)
 		}

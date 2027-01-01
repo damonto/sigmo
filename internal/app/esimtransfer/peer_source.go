@@ -18,8 +18,8 @@ import (
 // and connection teardown with fake cards in local integration tests.
 type peerBackend interface {
 	peerCatalog(context.Context, string) ([]peerCatalogSource, error)
-	peerPrepare(context.Context, peerSelection, ProfileResponse, string) (*sourceConnection, error)
-	peerDelete(context.Context, peerSelection, ProfileResponse, string) error
+	peerPrepare(context.Context, peerApproval) (*sourceConnection, error)
+	peerDelete(context.Context, peerApproval) error
 }
 
 // RemoteSession accepts requests only. An authenticated source-side selection
@@ -95,13 +95,16 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 	if err != nil {
 		return err
 	}
-	selection, option, eid := approved.selection, approved.profile, approved.eid
-	release, err := broker.reserve(string(selection.SourceType) + ":" + selection.SourceID)
+	if approved.card.EID == hello.Target.EID {
+		return ErrSourceIsTarget
+	}
+	selection, option := approved.selection, approved.profile
+	release, err := broker.reserve(sourceLockKey(selection.SourceType, selection.SourceID))
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := w.send(peerMessage{Type: "approved", Version: peerVersion, Profile: &option, SourceName: approved.sourceName, SourceEID: eid}); err != nil {
+	if err := w.send(peerMessage{Type: "approved", Version: peerVersion, Profile: &option, SourceName: approved.sourceName, SourceEID: approved.card.EID}); err != nil {
 		return err
 	}
 	prepare, err := receivePeerWithin(w, 30*time.Second)
@@ -116,7 +119,7 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 	}
 	broker.update(pending, peerPhaseRunning, "")
 	outcome = peerOutcomeUncertain
-	source, err := backend.peerPrepare(w.ctx, selection, option, eid)
+	source, err := backend.peerPrepare(w.ctx, approved)
 	if err != nil {
 		return err
 	}
@@ -126,7 +129,7 @@ func servePeer(w *peerWire, broker *peerBroker, backend peerBackend, remote stri
 		return err
 	}
 	session := peerSourceSession{wire: w, broker: broker, pending: pending, backend: backend,
-		source: source, selection: selection, profile: option, eid: eid}
+		source: source, approval: approved}
 	outcome, err = session.run()
 	return err
 }
@@ -156,14 +159,12 @@ func validPeerIMEI(value string) bool {
 }
 
 type peerSourceSession struct {
-	wire      *peerWire
-	broker    *peerBroker
-	pending   *peerPending
-	backend   peerBackend
-	source    *sourceConnection
-	selection peerSelection
-	profile   ProfileResponse
-	eid       string
+	wire     *peerWire
+	broker   *peerBroker
+	pending  *peerPending
+	backend  peerBackend
+	source   *sourceConnection
+	approval peerApproval
 }
 
 func (s *peerSourceSession) run() (string, error) {
@@ -203,12 +204,12 @@ func (s *peerSourceSession) run() (string, error) {
 		case "close_source":
 			s.source.Close()
 		case "delete":
-			if deleted || message.ICCID != s.profile.ICCID {
+			if deleted || message.ICCID != s.approval.profile.ICCID {
 				return outcome, errors.New("source deletion is outside the approved transfer")
 			}
 			deleted = true
 			s.source.Close()
-			err = s.backend.peerDelete(s.wire.ctx, s.selection, s.profile, s.eid)
+			err = s.backend.peerDelete(s.wire.ctx, s.approval)
 		case "progress":
 			if len(message.Stage) > 64 {
 				return outcome, errors.New("invalid transfer progress")
@@ -254,26 +255,27 @@ func (s *peerSourceSession) identity() (*ts43.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	if identity == nil || identity.ICCID != s.profile.ICCID {
+	if identity == nil || identity.ICCID != s.approval.profile.ICCID {
 		return nil, errors.New("source profile changed")
 	}
 	return identity, nil
 }
 
-func catalogSelection(catalog []peerCatalogSource, selection peerSelection) (ProfileResponse, string, string, bool) {
+func catalogSelection(catalog []peerCatalogSource, selection peerSelection) (ProfileResponse, ilpa.CardIdentity, string, bool) {
 	for _, entry := range catalog {
 		if entry.Source.ID != selection.SourceID || entry.Source.Type != selection.SourceType {
 			continue
 		}
 		option, ok := findSourceProfileOption(entry.Profiles, selection.ProfileID)
-		eid := entry.EIDs[option.ID]
-		return option, eid, entry.Source.Name, ok && option.Supported && option.Type == ProfileESIM && eid != ""
+		card := entry.cards[option.SEID]
+		return option, card, entry.Source.Name, ok && option.Supported && option.Type == ProfileESIM && card.EID != ""
 	}
-	return ProfileResponse{}, "", "", false
+	return ProfileResponse{}, ilpa.CardIdentity{}, "", false
 }
 
-func selectionStart(selection peerSelection) startRequest {
-	return startRequest{SourceType: selection.SourceType, SourceID: selection.SourceID, ProfileID: selection.ProfileID, SourceIMEI: selection.SourceIMEI}
+func (a peerApproval) start() startRequest {
+	selection := a.selection
+	return startRequest{sourceCard: a.card, SourceType: selection.SourceType, SourceID: selection.SourceID, ProfileID: selection.ProfileID, SourceIMEI: selection.SourceIMEI}
 }
 
 func (s *transferRunner) peerCatalog(ctx context.Context, targetIMEI string) ([]peerCatalogSource, error) {
@@ -315,26 +317,26 @@ func (s *transferRunner) peerCatalog(ctx context.Context, targetIMEI string) ([]
 			}
 			profiles = esimOptions(rows, "", config.Entitlements)
 		}
-		entry := peerCatalogSource{Source: source, Profiles: make([]ProfileResponse, 0), EIDs: make(map[string]string)}
-		eids := make(map[string]string)
+		entry := peerCatalogSource{
+			peerSourceOption: peerSourceOption{Source: source},
+			cards:            make(map[string]ilpa.CardIdentity),
+		}
 		for _, profile := range profiles {
 			if !profile.Supported || profile.Type != ProfileESIM {
 				continue
 			}
 			start := startRequest{SourceType: source.Type, SourceID: source.ID, ProfileID: profile.ID, SourceIMEI: targetIMEI}
-			eid, known := eids[profile.SEID]
-			if !known {
-				eid, err = s.sourceEID(ctx, current, start)
+			if _, known := entry.cards[profile.SEID]; !known {
+				card, err := s.sourceCard(ctx, current, start)
 				if err != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
 					continue
 				}
-				eids[profile.SEID] = eid
+				entry.cards[profile.SEID] = card
 			}
 			entry.Profiles = append(entry.Profiles, profile)
-			entry.EIDs[profile.ID] = eid
 		}
 		if len(entry.Profiles) > 0 {
 			catalog = append(catalog, entry)
@@ -343,15 +345,11 @@ func (s *transferRunner) peerCatalog(ctx context.Context, targetIMEI string) ([]
 	return catalog, nil
 }
 
-func (s *transferRunner) verifyPeerProfile(ctx context.Context, selection peerSelection, approved ProfileResponse, eid string) error {
-	start := selectionStart(selection)
-	actualEID, err := s.sourceEID(ctx, s.settingsSnapshot(), start)
-	if err != nil {
+func (s *transferRunner) verifyPeerProfile(ctx context.Context, approval peerApproval) error {
+	if err := s.verifySourceCard(ctx, s.settingsSnapshot(), approval.start()); err != nil {
 		return err
 	}
-	if actualEID != eid {
-		return errors.New("source eUICC changed")
-	}
+	selection, approved := approval.selection, approval.profile
 	options, err := s.sourceProfileOptions(ctx, s.settingsSnapshot(), ProfilesRequest{SourceType: selection.SourceType, SourceID: selection.SourceID, SourceIMEI: selection.SourceIMEI})
 	if err != nil {
 		return err
@@ -363,40 +361,39 @@ func (s *transferRunner) verifyPeerProfile(ctx context.Context, selection peerSe
 	return nil
 }
 
-func (s *transferRunner) peerPrepare(ctx context.Context, selection peerSelection, approved ProfileResponse, eid string) (*sourceConnection, error) {
-	if err := s.verifyPeerProfile(ctx, selection, approved, eid); err != nil {
+func (s *transferRunner) peerPrepare(ctx context.Context, approval peerApproval) (*sourceConnection, error) {
+	if err := s.verifyPeerProfile(ctx, approval); err != nil {
 		return nil, err
 	}
-	start := selectionStart(selection)
-	if err := s.activateSourceProfile(ctx, s.settingsSnapshot(), start, approved); err != nil {
+	start := approval.start()
+	if err := s.activateSourceProfile(ctx, s.settingsSnapshot(), start, approval.profile); err != nil {
 		return nil, err
 	}
 	// Enabling a profile can replace the modem generation. Check its identity
 	// again rather than trusting a reader/modem name that may have been reused.
-	if err := s.verifyPeerProfile(ctx, selection, approved, eid); err != nil {
+	if err := s.verifyPeerProfile(ctx, approval); err != nil {
 		return nil, err
 	}
 	source, err := s.openSource(ctx, s.settingsSnapshot(), start)
 	if err != nil {
 		return nil, err
 	}
-	identity, err := source.channel.Identity(ctx)
-	if err != nil || identity == nil || identity.ICCID != approved.ICCID {
+	source.device.ICCID, source.device.EID = approval.profile.ICCID, approval.card.EID
+	if err := source.verifyIdentity(ctx); err != nil {
 		source.Close()
-		return nil, errors.New("activated source does not match the approved profile")
+		return nil, err
 	}
-	source.device.ICCID, source.device.EID = approved.ICCID, eid
 	source.simType = ts43.SIMTypeESIM
 	return source, nil
 }
 
-func (s *transferRunner) peerDelete(ctx context.Context, selection peerSelection, approved ProfileResponse, eid string) error {
-	if err := s.verifyPeerProfile(ctx, selection, approved, eid); err != nil {
+func (s *transferRunner) peerDelete(ctx context.Context, approval peerApproval) error {
+	if err := s.verifyPeerProfile(ctx, approval); err != nil {
 		return err
 	}
 	// Source-side approval covers deletion of the selected profile if the carrier requires it.
-	ctx = ilpa.WithDeletionApproval(ctx, approved.ICCID)
-	if err := s.deleteSourceProfile(ctx, s.settingsSnapshot(), selectionStart(selection), approved.ICCID); err != nil {
+	ctx = ilpa.WithDeletionApproval(ctx, approval.profile.ICCID)
+	if err := s.deleteSourceProfile(ctx, s.settingsSnapshot(), approval.start(), approval.profile.ICCID); err != nil {
 		return fmt.Errorf("delete approved source profile: %w", err)
 	}
 	return nil

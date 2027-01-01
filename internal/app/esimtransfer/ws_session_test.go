@@ -79,3 +79,53 @@ func TestSessionCancellationInterruptsBackgroundCardOperation(t *testing.T) {
 		t.Fatal("session cancellation left the card operation waiting for its timeout")
 	}
 }
+
+func TestSessionRejectsUnexpectedPromptReplies(t *testing.T) {
+	for _, test := range []struct {
+		name, prompt, reply string
+	}{
+		{"early deletion", "", wsTypeSourceDeletion},
+		{"early installation", "", wsTypeUserInput},
+		{"wrong prompt", wsTypeSourceDeletion, wsTypeUserInput},
+		{"duplicate deletion", wsTypeSourceDeletion, wsTypeSourceDeletion},
+		{"duplicate input", wsTypeUserInput, wsTypeUserInput},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, done := transferSessionPeer(t, func(ctx context.Context, session *wsSession) error {
+				if test.prompt != "" {
+					if _, err := session.ask(ctx, wsServerMessage{Type: test.prompt}); err != nil {
+						return err
+					}
+				}
+				// Keep the socket alive between prompts. No answer may be
+				// queued here to authorize a later operation.
+				_, err := session.waitMessage(ctx, session.startCh)
+				return err
+			})
+			if test.prompt != "" {
+				var prompt wsServerMessage
+				if err := conn.ReadJSON(&prompt); err != nil || prompt.Type != test.prompt {
+					t.Fatalf("prompt type=%q err=%v", prompt.Type, err)
+				}
+			}
+			accept := true
+			reply := wsClientMessage{Type: test.reply, Accept: &accept}
+			if test.prompt == test.reply {
+				if err := conn.WriteJSON(reply); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := conn.WriteJSON(reply); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, errSessionDisconnected) {
+					t.Fatalf("unexpected prompt accepted, err=%v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("unsolicited reply did not end the transfer")
+			}
+		})
+	}
+}

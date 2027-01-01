@@ -12,6 +12,7 @@ import (
 )
 
 func TestDiscoverSEsTriesESTKProductAIDFallback(t *testing.T) {
+	t.Setenv("VESTA_SOCKET_DIR", t.TempDir()+"/missing")
 	tests := []struct {
 		name       string
 		atr        []byte

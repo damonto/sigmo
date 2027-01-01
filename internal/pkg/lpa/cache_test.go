@@ -310,6 +310,7 @@ type inventoryCard struct {
 	eid              byte
 	nickname         string
 	freeSpace        byte
+	rspCapabilities  byte
 	reads            cardReads
 	readErr          error
 	operationErr     error
@@ -350,7 +351,7 @@ func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) 
 		}
 		field := func(n uint64, b ...byte) *bertlv.TLV { return bertlv.NewValue(bertlv.ContextSpecific.Primitive(n), b) }
 		return resp.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(34),
-			field(1, 2, 4, 0), field(2, 2, 5, 0), field(3, 1, 0, 0), field(5, 0, 0), field(8, 0, 0),
+			field(1, 2, 4, 0), field(2, 2, 5, 0), field(3, 1, 0, 0), field(5, 0, 0), field(8, 0, c.rspCapabilities),
 			bertlv.NewValue(bertlv.Universal.Primitive(4), []byte{1, 0, 0}),
 			bertlv.NewChildren(bertlv.ContextSpecific.Constructed(9)),
 			bertlv.NewValue(bertlv.Universal.Primitive(12), []byte("2.4.0")),

@@ -16,8 +16,10 @@ type poolSEKey struct {
 type poolTarget struct {
 	se   SE
 	slot uint8
-	// A replacement SIM may expose the same SE ID before the caller leases it.
-	entry *poolEntry
+	// A replacement SIM can expose the same SE ID. Pin the local
+	// activation or the pooled entry until the caller takes the lease.
+	activation *modem.SIMIdentity
+	entry      *poolEntry
 }
 
 // SecureElements returns usable eUICC targets from the active SIM slot.
@@ -47,6 +49,32 @@ func (p *Pool) targets(ctx context.Context, m *modem.Modem) ([]poolTarget, error
 		errs    error
 	)
 	for _, slot := range poolSlots(m) {
+		identity := m.SIMIdentity()
+		reader, err := m.CardReader(ctx, slot)
+		if err != nil {
+			return nil, fmt.Errorf("check local eUICC ownership: %w", err)
+		}
+		if reader.Managed {
+			// The former physical SIM may still have a cached client or a
+			// negative AID result. Never lend either to a local reader.
+			if err := p.invalidateSIMSlots(ctx, m, uint32(slot)); err != nil {
+				return nil, fmt.Errorf("retire previous SIM clients: %w", err)
+			}
+			p.mu.Lock()
+			closed, retired := p.closeDone != nil, p.isRetiredLocked(m)
+			p.mu.Unlock()
+			if closed {
+				return nil, errPoolClosed
+			}
+			if retired {
+				return nil, errPoolModemRetired
+			}
+			if m.SIMIdentity() != identity {
+				return nil, errSIMSlotChanged
+			}
+			targets = append(targets, poolTarget{se: defaultSE, slot: slot, activation: &identity})
+			continue
+		}
 		// Keep the whole lookup on one activation. Waiters share another
 		// caller's discovery or creation, but must never retry its AID on
 		// the next SIM after that caller releases them.

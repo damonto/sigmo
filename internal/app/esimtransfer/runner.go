@@ -2,10 +2,8 @@ package esimtransfer
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/damonto/sigmo/internal/pkg/carrierconfig"
 	"log/slog"
 	"strings"
 
@@ -14,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/damonto/sigmo/internal/app/websheet"
+	"github.com/damonto/sigmo/internal/pkg/carrierconfig"
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"
@@ -48,7 +47,7 @@ type transferRunner struct {
 	// remote belongs to one connection; shared HTTP runners never have one.
 	remote        *remoteCard
 	peer          *peerClient
-	allowed       func() bool
+	peers         *peerBroker
 	store         *settings.Store
 	records       *storage.Store
 	registry      *mmodem.Registry
@@ -58,7 +57,7 @@ type transferRunner struct {
 	websheets     *websheet.Broker
 }
 
-func newTransferRunner(opts Config) *transferRunner {
+func newTransferRunner(opts Config, peers *peerBroker) *transferRunner {
 	return &transferRunner{
 		store:         opts.Store,
 		records:       opts.Storage,
@@ -68,11 +67,12 @@ func newTransferRunner(opts Config) *transferRunner {
 		enableProfile: opts.EnableProfile,
 		deleteProfile: opts.DeleteProfile,
 		websheets:     opts.Websheets,
-		allowed:       opts.Allowed,
+		peers:         peers,
 	}
 }
 
 type startRequest struct {
+	sourceCard ilpa.CardIdentity
 	SEID       string
 	SourceType SourceType
 	SourceID   string
@@ -96,38 +96,30 @@ func (s *sourceConnection) Close() {
 }
 
 type transferState struct {
+	sourceCard      ilpa.CardIdentity
+	targetCard      ilpa.CardIdentity
+	deletionStarted bool
 	settings        *settings.Settings
 	source          *sourceConnection
 	target          *mmodem.Modem
 	targetSEID      string
-	targetLPA       targetProfileClient
+	openTarget      func(context.Context) (targetProfileClient, error)
 	targetChannel   *activationChannel
 	ts43Client      *ts43.Client
 	logger          *slog.Logger
-	targetLPAClosed bool
+	downloadStarted bool
 }
 
 func (t *transferState) Close() {
 	if t == nil {
 		return
 	}
-	t.CloseTarget()
 	if t.targetChannel != nil {
 		t.targetChannel.Close()
 	}
 	t.source.Close()
 	if t.ts43Client != nil {
 		t.ts43Client.CloseIdleConnections()
-	}
-}
-
-func (t *transferState) CloseTarget() {
-	if t == nil || t.targetLPAClosed || t.targetLPA == nil {
-		return
-	}
-	t.targetLPAClosed = true
-	if cerr := t.targetLPA.Close(); cerr != nil {
-		t.Logger().Warn("close target LPA client", "error", cerr)
 	}
 }
 
@@ -187,6 +179,15 @@ func (s *transferRunner) Serve(ctx context.Context, conn *websocket.Conn, target
 	if err != nil {
 		return nil
 	}
+	// Reserve before asking a remote source to activate a profile. Source and
+	// target use the same registry so opposite transfers never wait on each
+	// other's SIM leases.
+	release, err := s.peers.reserve(sourceLockKey(SourceModem, target.EquipmentIdentifier))
+	if err != nil {
+		session.sendIfConnected(wsServerMessage{Type: wsTypeError, Message: err.Error()})
+		return nil
+	}
+	defer release()
 	// A client reader must be usable while browsing profiles, before start.
 	if startMsg.Type == "source" && startMsg.SourceType == SourceSigmo {
 		local := *s
@@ -263,6 +264,13 @@ func (s *transferRunner) run(ctx context.Context, session *wsSession, target *mm
 	if err := validateTarget(target, start); err != nil {
 		return err
 	}
+	if start.SourceType == SourceModem || start.SourceType == SourceCCID {
+		release, err := s.peers.reserve(sourceLockKey(start.SourceType, start.SourceID))
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stagePreparing})
 
 	active, err := s.prepare(ctx, target, start)
@@ -322,7 +330,23 @@ func validateTarget(target *mmodem.Modem, start startRequest) error {
 	return nil
 }
 
+func (s *transferRunner) enableModemProfile(ctx context.Context, device *mmodem.Modem, seID string, iccid sgp22.ICCID, card ilpa.CardIdentity) error {
+	if s.enableProfile == nil {
+		return errors.New("enable profile dependency is missing")
+	}
+	ctx, err := mutationContext(ctx, device, card)
+	if err != nil {
+		return err
+	}
+	return s.enableProfile(ctx, device, seID, iccid)
+}
+
 func (s *transferRunner) prepare(ctx context.Context, target *mmodem.Modem, start startRequest) (*transferState, error) {
+	// Check capability and pin the selected eUICC before activating a source.
+	targetCard, err := s.destinationCard(ctx, target, start.SEID)
+	if err != nil {
+		return nil, fmt.Errorf("verify target eUICC: %w", err)
+	}
 	currentSettings := s.settingsSnapshot()
 	options, err := s.sourceProfileOptions(ctx, currentSettings, ProfilesRequest{
 		SourceType: start.SourceType,
@@ -336,16 +360,22 @@ func (s *transferRunner) prepare(ctx context.Context, target *mmodem.Modem, star
 	if !ok || !option.Supported {
 		return nil, ErrProfileUnsupported
 	}
-	if err := s.activateSourceProfile(ctx, currentSettings, start, option); err != nil {
-		return nil, err
-	}
-	var sourceEID string
 	if option.Type == ProfileESIM {
-		eid, err := s.sourceEID(ctx, currentSettings, start)
+		start.sourceCard, err = s.sourceCard(ctx, currentSettings, start)
 		if err != nil {
 			return nil, err
 		}
-		sourceEID = eid
+		if start.sourceCard.EID == targetCard.EID {
+			return nil, ErrSourceIsTarget
+		}
+	}
+	if err := s.activateSourceProfile(ctx, currentSettings, start, option); err != nil {
+		return nil, err
+	}
+	if start.SourceType == SourceModem && option.Type == ProfileESIM {
+		if err := s.verifySourceCard(ctx, currentSettings, start); err != nil {
+			return nil, err
+		}
 	}
 
 	source, err := s.openSource(ctx, currentSettings, start)
@@ -354,7 +384,7 @@ func (s *transferRunner) prepare(ctx context.Context, target *mmodem.Modem, star
 	}
 	source.simType = ts43SourceSIMType(option.Type)
 	source.device.ICCID = option.ICCID
-	source.device.EID = sourceEID
+	source.device.EID = start.sourceCard.EID
 	releaseSource := true
 	defer func() {
 		if releaseSource {
@@ -362,34 +392,22 @@ func (s *transferRunner) prepare(ctx context.Context, target *mmodem.Modem, star
 		}
 	}()
 
-	targetLPA, err := s.lpaClients.Acquire(ctx, target, start.SEID)
-	if err != nil {
-		return nil, fmt.Errorf("create target LPA client: %w", err)
-	}
-	releaseTarget := true
-	defer func() {
-		if releaseTarget {
-			if cerr := targetLPA.Close(); cerr != nil {
-				targetLPA.Logger().Warn("close target LPA client", "error", cerr)
-			}
+	if start.sourceCard.Reader.Managed {
+		if err := source.verifyIdentity(ctx); err != nil {
+			return nil, err
 		}
-	}()
-
+	}
 	targetIMEI, err := target.ThreeGPP().IMEI(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read target IMEI: %w", err)
 	}
-	eid, err := targetLPA.EID()
-	if err != nil {
-		return nil, fmt.Errorf("read target EID: %w", err)
-	}
 	targetDevice := ts43Device(targetIMEI)
-	targetDevice.EID = strings.ToUpper(hex.EncodeToString(eid))
-	if s.peer != nil && (targetDevice.EID != s.peer.target.EID || targetDevice.IMEI != s.peer.target.IMEI) {
+	targetDevice.EID = targetCard.EID
+	if s.peer != nil && !s.peer.target.matches(targetIMEI, targetCard) {
 		return nil, errors.New("remote transfer target changed")
 	}
 	logger := transferLogger(targetIMEI, source.device.IMEI)
-	targetChannel := &activationChannel{modem: target}
+	targetChannel := &activationChannel{modem: target, reader: targetCard.Reader}
 	var carriers *ts43.EntitlementConfigs
 	if s.carrierConfig != nil {
 		config, err := s.carrierConfig(ctx)
@@ -413,13 +431,16 @@ func (s *transferRunner) prepare(ctx context.Context, target *mmodem.Modem, star
 	}
 
 	releaseSource = false
-	releaseTarget = false
 	return &transferState{
-		settings:      currentSettings,
-		source:        source,
-		target:        target,
-		targetSEID:    start.SEID,
-		targetLPA:     targetLPA,
+		settings:   currentSettings,
+		sourceCard: start.sourceCard,
+		targetCard: targetCard,
+		source:     source,
+		target:     target,
+		targetSEID: start.SEID,
+		openTarget: func(ctx context.Context) (targetProfileClient, error) {
+			return s.lpaClients.Acquire(ctx, target, start.SEID)
+		},
 		targetChannel: targetChannel,
 		ts43Client:    ts43Client,
 		logger:        logger,
@@ -485,7 +506,17 @@ func (s *transferRunner) handleEvent(ctx context.Context, session *wsSession, ac
 
 func (s *transferRunner) handleSMDSDiscovery(ctx context.Context, session *wsSession, active *transferState, result *ts43.Result, event ts43.SMDSDiscoveryEvent) (*ts43.Result, error) {
 	active.Logger().Info("TS.43 transfer requires SM-DS discovery", "targetEID", event.TargetEID, "subscriptionResult", event.SubscriptionResult)
-	downloadConfig, err := smdsDownloadConfig(ctx, active.targetLPA, event)
+	if event.TargetEID != "" && event.TargetEID != active.targetCard.EID {
+		return result, errors.New("SM-DS target eUICC changed")
+	}
+	client, err := active.acquireTarget(ctx)
+	if err != nil {
+		return result, err
+	}
+	downloadConfig, err := smdsDownloadConfig(ctx, client, event)
+	if closeErr := client.Close(); closeErr != nil {
+		return result, errors.Join(err, fmt.Errorf("close SM-DS target: %w", closeErr))
+	}
 	if err != nil {
 		active.Logger().Warn("resolve TS.43 SM-DS download config", "error", err)
 		return result, err
@@ -498,14 +529,45 @@ func (s *transferRunner) handleSMDSDiscovery(ctx context.Context, session *wsSes
 }
 
 func (s *transferRunner) handleSourceProfileDeletion(ctx context.Context, session *wsSession, active *transferState, start startRequest, result *ts43.Result, event ts43.SourceProfileDeletionEvent) (*ts43.Result, error) {
+	if active.source.simType == ts43.SIMTypePSIM {
+		return result, errPhysicalSourceDeletion
+	}
+	if active.deletionStarted || event.ICCID == "" || event.ICCID != active.source.device.ICCID {
+		return result, errors.New("source deletion is outside the approved transfer")
+	}
 	if start.SourceType != SourceSigmo {
 		if err := session.confirmSourceDeletion(ctx, event.ICCID); err != nil {
 			return result, err
 		}
 		ctx = ilpa.WithDeletionApproval(ctx, event.ICCID)
 	}
-	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageDeleting})
+	// A prompt can outlive the original activation. A carrier websheet can
+	// also ask for deletion after the download lease has already closed.
+	if active.downloadStarted {
+		if err := s.verifyActivatedTarget(ctx, active); err != nil {
+			return result, err
+		}
+	} else {
+		target, err := active.acquireTarget(ctx)
+		if err != nil {
+			return result, err
+		}
+		defer target.Close()
+	}
+	start.sourceCard = active.sourceCard
+	if start.sourceCard.Reader.Managed {
+		if err := active.source.verifyIdentity(ctx); err != nil {
+			return result, err
+		}
+	}
 	active.source.Close()
+	if start.SourceType != SourceSigmo {
+		if err := s.verifySourceCard(ctx, active.settings, start); err != nil {
+			return result, err
+		}
+	}
+	active.deletionStarted = true
+	session.sendIfConnected(wsServerMessage{Type: wsTypeProgress, Stage: stageDeleting})
 	if err := s.deleteSourceProfile(ctx, active.settings, start, event.ICCID); err != nil {
 		return result, err
 	}

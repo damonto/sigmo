@@ -9,6 +9,7 @@ import (
 	"github.com/damonto/euicc-go/bertlv"
 	euicclpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 type leaseDisposition uint8
@@ -64,14 +65,9 @@ func (c *clientView) SetNickname(iccid sgp22.ICCID, nickname string) error {
 
 func (c *clientView) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
 	defer c.cache.invalidateProfileData()
-	result, err := c.client.DownloadProfile(ctx, activationCode, opts)
-	if result != nil && errors.Is(err, euicclpa.ErrNotificationPending) {
-		if retryErr := c.client.SendNotifications(); retryErr != nil {
-			return result, errors.Join(err, retryErr)
-		}
-		return result, result.Valid()
-	}
-	return result, err
+	// euicc-go delivers the signed receipt in recipient order. Preserve a
+	// pending result for the caller without draining unrelated notifications.
+	return c.client.DownloadProfile(ctx, activationCode, opts)
 }
 
 // Lease grants serialized access to a pooled eUICC client. Close returns the
@@ -80,6 +76,7 @@ func (c *clientView) DownloadProfile(ctx context.Context, activationCode *euiccl
 type Lease struct {
 	*clientView
 	owner   *Client
+	reader  modem.CardReader
 	release func(leaseDisposition) error
 	finish  func()
 
@@ -87,15 +84,15 @@ type Lease struct {
 	closeErr  error
 }
 
-func newLease(owner *Client, release func(leaseDisposition) error) *Lease {
+func newLease(owner *Client, reader modem.CardReader, release func(leaseDisposition) error) *Lease {
 	var view *clientView
 	if owner != nil {
 		view = owner.clientView
 	}
-	return &Lease{clientView: view, owner: owner, release: release}
+	return &Lease{clientView: view, owner: owner, reader: reader, release: release}
 }
 
-// Close returns the persistent client to the pool for reuse.
+// Close returns a pooled client for reuse or closes a local session.
 func (l *Lease) Close() error {
 	return l.releaseWith(leaseReusable)
 }
@@ -151,6 +148,9 @@ func (l *Lease) bindContext(ctx context.Context) (context.Context, func()) {
 
 // DownloadProfile downloads on the leased channel until cancellation or retirement.
 func (l *Lease) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
+	if err := l.CheckProvisioning(ctx); err != nil {
+		return nil, err
+	}
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
 	return l.clientView.DownloadProfile(ctx, activationCode, opts)
@@ -159,10 +159,18 @@ func (l *Lease) DownloadProfile(ctx context.Context, activationCode *euicclpa.Ac
 func (l *Lease) Delete(ctx context.Context, id sgp22.ICCID) error {
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
+	// A local delete ends the activation. The application must confirm
+	// absence and deliver notifications using a fresh, verified lease.
+	if l.reader.Managed {
+		return l.owner.deleteSelectedProfile(ctx, id, nil)
+	}
 	return l.owner.Delete(ctx, id)
 }
 
 func (l *Lease) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
+	if l.reader.Managed {
+		return errors.New("managed source deletion requires a separate activation for readback")
+	}
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
 	return l.owner.DeleteSource(ctx, id)
@@ -173,12 +181,14 @@ func (l *Lease) SendNotification(searchCriteria any, delete bool) error {
 }
 
 func (l *Lease) Download(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) error {
-	ctx, cancel := l.bindContext(ctx)
-	defer cancel()
-	return l.owner.Download(ctx, activationCode, opts)
+	_, err := l.DownloadProfile(ctx, activationCode, opts)
+	return err
 }
 
 func (l *Lease) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntry, error) {
+	if err := l.CheckProvisioning(ctx); err != nil {
+		return nil, err
+	}
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
 	return l.owner.Discovery(ctx, imei)

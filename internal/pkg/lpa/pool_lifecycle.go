@@ -36,11 +36,16 @@ func (p *Pool) handleModemEvent(ctx context.Context, event modem.ModemEvent) {
 type poolOperation struct {
 	key    poolSEKey
 	cancel context.CancelCauseFunc
+	local  bool
 }
 
 func (p *Pool) beginOperationLocked(ctx context.Context, key poolSEKey) (context.Context, func()) {
+	return p.trackOperationLocked(ctx, key, false)
+}
+
+func (p *Pool) trackOperationLocked(ctx context.Context, key poolSEKey, local bool) (context.Context, func()) {
 	ctx, cancel := modem.WithSIMOperation(ctx)
-	op := &poolOperation{key: key, cancel: cancel}
+	op := &poolOperation{key: key, cancel: cancel, local: local}
 	if p.operations == nil {
 		p.operations = make(map[*poolOperation]struct{})
 	}
@@ -68,6 +73,11 @@ func (p *Pool) detachEntriesLocked(m *modem.Modem, slots []uint8, reason error) 
 		cause = errors.Join(reason, modem.ErrSIMActivationChanged)
 	}
 	for op := range p.operations {
+		// Local management deliberately withdraws the offered SIM. A
+		// retired modem generation must still stop its local operations.
+		if op.local && reason == errSIMSlotChanged {
+			continue
+		}
 		if matches(op.key.modem, op.key.slot) {
 			op.cancel(cause)
 		}

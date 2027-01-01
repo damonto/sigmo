@@ -1,6 +1,7 @@
 package esimtransfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/driver"
 	eccid "github.com/damonto/euicc-go/driver/ccid"
 	"github.com/damonto/euicc-go/driver/iso7816"
@@ -25,48 +27,54 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/settings"
 )
 
-func (s *transferRunner) sourceEID(ctx context.Context, currentSettings *settings.Settings, start startRequest) (string, error) {
-	// Both modem leases and CCID clients expose these operations. Release the
-	// LPA connection before opening the source SIM for TS.43 authentication.
-	var sourceLPA interface {
-		EID() ([]byte, error)
-		Close() error
-	}
+func (s *transferRunner) sourceCard(ctx context.Context, currentSettings *settings.Settings, start startRequest) (ilpa.CardIdentity, error) {
 	switch start.SourceType {
 	case SourceSigmo:
 		if s.peer == nil {
-			return "", ErrSourceUnsupported
+			return ilpa.CardIdentity{}, ErrSourceUnsupported
 		}
-		return s.peer.device.EID, nil
+		return ilpa.CardIdentity{EID: s.peer.device.EID}, nil
 	case SourceModem:
 		modem, err := s.registry.Find(ctx, start.SourceID)
 		if err != nil {
-			return "", err
+			return ilpa.CardIdentity{}, err
 		}
-		client, err := s.lpaClients.Acquire(ctx, modem, sourceProfileSEID(start.ProfileID))
-		if err != nil {
-			return "", fmt.Errorf("open source eUICC: %w", err)
-		}
-		sourceLPA = client
+		return s.modemCard(ctx, modem, sourceProfileSEID(start.ProfileID))
 	case SourceCCID, SourceClientCCID:
 		client, err := s.newCCIDLPAClient(ctx, currentSettings, start)
 		if err != nil {
-			return "", fmt.Errorf("open source eUICC: %w", err)
+			return ilpa.CardIdentity{}, fmt.Errorf("open source eUICC: %w", err)
 		}
-		sourceLPA = client
+		eid, err := client.EID()
+		if err := errors.Join(err, client.Close()); err != nil {
+			return ilpa.CardIdentity{}, fmt.Errorf("read source EID: %w", err)
+		}
+		return ilpa.CardIdentity{EID: strings.ToUpper(hex.EncodeToString(eid))}, nil
 	default:
-		return "", ErrSourceUnsupported
+		return ilpa.CardIdentity{}, ErrSourceUnsupported
 	}
-	defer func() {
-		if err := sourceLPA.Close(); err != nil {
-			sourceLogger(start).Warn("close source eUICC after reading EID", "error", err)
-		}
-	}()
-	eid, err := sourceLPA.EID()
+}
+
+func (s *transferRunner) verifySourceCard(ctx context.Context, current *settings.Settings, start startRequest) error {
+	card, err := s.sourceCard(ctx, current, start)
 	if err != nil {
-		return "", fmt.Errorf("read source EID: %w", err)
+		return err
 	}
-	return strings.ToUpper(hex.EncodeToString(eid)), nil
+	if card != start.sourceCard {
+		return errors.New("source eUICC changed")
+	}
+	return nil
+}
+
+func (s *sourceConnection) verifyIdentity(ctx context.Context) error {
+	identity, err := s.channel.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	if identity == nil || identity.ICCID != s.device.ICCID {
+		return errors.New("activated source does not match the approved profile")
+	}
+	return nil
 }
 
 func (s *transferRunner) openSource(ctx context.Context, currentSettings *settings.Settings, start startRequest) (*sourceConnection, error) {
@@ -81,7 +89,16 @@ func (s *transferRunner) openSource(ctx context.Context, currentSettings *settin
 		if err != nil {
 			return nil, err
 		}
-		channel, release, err := openModemSource(ctx, modem)
+		reader := start.sourceCard.Reader
+		if start.sourceCard.EID == "" {
+			// A physical SIM has no EID. It must still use a modem reader.
+			slot, err := mmodem.ActiveSIMSlot(modem)
+			if err != nil {
+				return nil, err
+			}
+			reader = mmodem.CardReader{Slot: slot}
+		}
+		channel, release, err := openModemSource(ctx, modem, reader)
 		if err != nil {
 			return nil, err
 		}
@@ -111,9 +128,38 @@ func (s *transferRunner) openSource(ctx context.Context, currentSettings *settin
 	}
 }
 
-func openModemSource(ctx context.Context, modem *mmodem.Modem) (ts43.Channel, func(), error) {
+func openModemSource(ctx context.Context, modem *mmodem.Modem, expected mmodem.CardReader) (ts43.Channel, func(), error) {
+	if expected.Managed {
+		release, err := modem.ReserveSIMSlot(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer release()
+	}
+	if err := checkTransferReader(ctx, modem, expected); err != nil {
+		return nil, nil, err
+	}
 	logger := modem.Logger()
 	device, err := mmodem.OpenDevice(modem)
+	if expected.Managed {
+		if err != nil {
+			return nil, nil, err
+		}
+		// USIM would call ActivateSlot, which can switch back to a physical SIM.
+		identity := modem.SIMIdentity()
+		if !modem.MatchesSIMActivation(identity) {
+			return nil, nil, mmodem.ErrSIMActivationChanged
+		}
+		reader, err := device.ActiveUSIM(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		channel, release, err := sourceFromReader(ctx, reader, logger)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &boundUSIM{modem: modem, reader: expected, activation: identity, channel: channel}, release, nil
+	}
 	if err == nil {
 		reader, err := device.USIM(ctx)
 		if err != nil {
@@ -202,7 +248,7 @@ func (s *transferRunner) activateSourceProfile(ctx context.Context, currentSetti
 		if err != nil {
 			return err
 		}
-		return s.enableModemSourceProfile(ctx, modem, option.SEID, iccid)
+		return s.enableModemProfile(ctx, modem, option.SEID, iccid, start.sourceCard)
 	case SourceCCID, SourceClientCCID:
 		return s.enableCCIDSourceProfile(ctx, currentSettings, start, iccid)
 	default:
@@ -265,17 +311,52 @@ func (s *transferRunner) deleteModemSourceProfile(ctx context.Context, currentSe
 	if err != nil {
 		return err
 	}
+	seID := sourceProfileSEID(start.ProfileID)
+	if err := checkTransferReader(ctx, modem, start.sourceCard.Reader); err != nil {
+		return err
+	}
+	if start.sourceCard.Reader.Managed && !wwan.ICCIDMatches(modem.SIMIdentity().ICCID, iccid.String()) {
+		return mmodem.ErrSIMActivationChanged
+	}
 	if fallback, ok := fallbackModemProfile(profiles, iccid); ok {
-		if err := s.enableModemSourceProfile(ctx, modem, fallback.seID, fallback.profile.ICCID); err != nil {
+		source, err := s.lpaClients.Acquire(ctx, modem, seID)
+		if err != nil {
+			return fmt.Errorf("open source before fallback: %w", err)
+		}
+		if source.Reader() != start.sourceCard.Reader {
+			return errors.Join(mmodem.ErrSIMActivationChanged, source.Close())
+		}
+		if err := errors.Join(checkSourceFallback(source, start.sourceCard, iccid), source.Close()); err != nil {
+			return err
+		}
+		card := start.sourceCard
+		if fallback.seID != seID {
+			if card.Reader.Managed {
+				return mmodem.ErrSIMActivationChanged
+			}
+			card, err = s.modemCard(ctx, modem, fallback.seID)
+			if err != nil {
+				return err
+			}
+			if card.Reader != start.sourceCard.Reader {
+				return mmodem.ErrSIMActivationChanged
+			}
+		}
+		if err := s.enableModemProfile(ctx, modem, fallback.seID, fallback.profile.ICCID, card); err != nil {
 			return err
 		}
 		modem, err = s.registry.Find(ctx, start.SourceID)
 		if err != nil {
 			return err
 		}
-		return s.deleteModemProfile(ctx, modem, sourceProfileSEID(start.ProfileID), iccid)
+		return s.deleteModemProfile(ctx, modem, seID, iccid, start.sourceCard)
 	}
-	sourceLPA, err := s.lpaClients.Acquire(ctx, modem, sourceProfileSEID(start.ProfileID))
+	if start.sourceCard.Reader.Managed {
+		// Disabling the last active profile invalidates the local channel.
+		// The application reopens the original eUICC before deleting it.
+		return s.deleteModemProfile(ctx, modem, seID, iccid, start.sourceCard)
+	}
+	sourceLPA, err := s.lpaClients.Acquire(ctx, modem, seID)
 	if err != nil {
 		return fmt.Errorf("create source LPA client: %w", err)
 	}
@@ -284,6 +365,13 @@ func (s *transferRunner) deleteModemSourceProfile(ctx context.Context, currentSe
 			sourceLPA.Logger().Warn("close source LPA client", "error", cerr)
 		}
 	}()
+	card, err := ilpa.ReadCardIdentity(ctx, sourceLPA)
+	if err != nil {
+		return err
+	}
+	if card != start.sourceCard {
+		return mmodem.ErrSIMActivationChanged
+	}
 	if err := sourceLPA.DeleteSource(ctx, iccid); err != nil {
 		return fmt.Errorf("delete source profile: %w", err)
 	}
@@ -296,6 +384,10 @@ type sourceModemProfile struct {
 }
 
 func (s *transferRunner) sourceModemProfiles(ctx context.Context, modem *mmodem.Modem, _ *settings.Settings) ([]sourceModemProfile, error) {
+	reader, err := modem.ActiveCardReader(ctx)
+	if err != nil {
+		return nil, err
+	}
 	ses, err := s.lpaClients.SecureElements(ctx, modem)
 	if err != nil {
 		return nil, fmt.Errorf("discover source eUICC SEs: %w", err)
@@ -306,33 +398,30 @@ func (s *transferRunner) sourceModemProfiles(ctx context.Context, modem *mmodem.
 		if err != nil {
 			return nil, fmt.Errorf("create source LPA client for %s: %w", se.ID, err)
 		}
+		if sourceLPA.Reader() != reader {
+			return nil, errors.Join(mmodem.ErrSIMActivationChanged, sourceLPA.Close())
+		}
+		if err := sourceLPA.CheckProvisioning(ctx); err != nil {
+			return nil, errors.Join(err, sourceLPA.Close())
+		}
 		profiles, err := sourceLPA.ListProfile(nil, nil)
-		if err != nil {
-			if cerr := sourceLPA.Close(); cerr != nil {
-				sourceLPA.Logger().Warn("close source LPA client", "error", cerr)
-			}
+		if err := errors.Join(err, sourceLPA.Close()); err != nil {
 			return nil, fmt.Errorf("list source profiles for %s: %w", se.ID, err)
 		}
 		for _, profile := range profiles {
 			out = append(out, sourceModemProfile{seID: se.ID, profile: profile})
 		}
-		if cerr := sourceLPA.Close(); cerr != nil {
-			sourceLPA.Logger().Warn("close source LPA client", "error", cerr)
-		}
 	}
 	return out, nil
 }
 
-func (s *transferRunner) enableModemSourceProfile(ctx context.Context, modem *mmodem.Modem, seID string, iccid sgp22.ICCID) error {
-	if s.enableProfile == nil {
-		return errors.New("enable profile dependency is missing")
-	}
-	return s.enableProfile(ctx, modem, seID, iccid)
-}
-
-func (s *transferRunner) deleteModemProfile(ctx context.Context, modem *mmodem.Modem, seID string, iccid sgp22.ICCID) error {
+func (s *transferRunner) deleteModemProfile(ctx context.Context, modem *mmodem.Modem, seID string, iccid sgp22.ICCID, card ilpa.CardIdentity) error {
 	if s.deleteProfile == nil {
 		return errors.New("delete profile dependency is missing")
+	}
+	ctx, err := mutationContext(ctx, modem, card)
+	if err != nil {
+		return err
 	}
 	return s.deleteProfile(ctx, modem, seID, iccid)
 }
@@ -352,12 +441,44 @@ func (s *transferRunner) deleteCCIDSourceProfile(ctx context.Context, currentSet
 		return fmt.Errorf("list source profiles: %w", err)
 	}
 	if fallback, ok := fallbackProfile(profiles, iccid); ok && fallback.ProfileState != sgp22.ProfileEnabled {
+		if err := checkSourceFallback(sourceLPA, start.sourceCard, iccid); err != nil {
+			return err
+		}
 		if err := sourceLPA.EnableProfile(fallback.ICCID, true); err != nil {
 			return fmt.Errorf("enable source fallback profile: %w", err)
 		}
 	}
 	if err := sourceLPA.DeleteSource(ctx, iccid); err != nil {
 		return fmt.Errorf("delete source profile: %w", err)
+	}
+	return nil
+}
+
+type sourceProfileReader interface {
+	EID() ([]byte, error)
+	ListProfile(any, []bertlv.Tag) ([]*sgp22.ProfileInfo, error)
+}
+
+// Switching to a fallback disables the source before Delete can check its
+// policy. Read the approved profile's rules on its original eUICC first.
+func checkSourceFallback(client sourceProfileReader, card ilpa.CardIdentity, iccid sgp22.ICCID) error {
+	eid, err := client.EID()
+	if err != nil {
+		return fmt.Errorf("read source EID before fallback: %w", err)
+	}
+	if len(eid) != 16 || !strings.EqualFold(hex.EncodeToString(eid), card.EID) {
+		return mmodem.ErrSIMActivationChanged
+	}
+	profiles, err := client.ListProfile(iccid, []bertlv.Tag{sgp22.TagProfilePolicyRules})
+	if err != nil {
+		return fmt.Errorf("read source profile policy: %w", err)
+	}
+	if len(profiles) != 1 || profiles[0] == nil || !bytes.Equal(profiles[0].ICCID, iccid) || profiles[0].ProfileState != sgp22.ProfileEnabled {
+		return mmodem.ErrSIMActivationChanged
+	}
+	rules := profiles[0].ProfilePolicyRules
+	if rules.DisablingNotAllowed || rules.DeletionNotAllowed {
+		return sgp22.ErrPolicyNotAllowed
 	}
 	return nil
 }

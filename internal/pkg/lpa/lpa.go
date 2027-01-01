@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -43,10 +44,12 @@ func NewWithAID(ctx context.Context, m *modem.Modem, currentSettings *settings.S
 }
 
 type modemClientConfig struct {
-	modem    *modem.Modem
-	settings *settings.Settings
-	slot     uint8
-	aid      []byte
+	modem      *modem.Modem
+	settings   *settings.Settings
+	reader     modem.CardReader
+	activation *modem.SIMIdentity // If set, reserve only this reader and activation.
+	aid        []byte
+	open       ChannelFactory
 }
 
 func newModemClient(ctx context.Context, cfg modemClientConfig) (*Client, error) {
@@ -54,27 +57,59 @@ func newModemClient(ctx context.Context, cfg modemClientConfig) (*Client, error)
 	if err != nil {
 		return nil, err
 	}
-	cfg.slot = reservation.slot
+	if cfg.activation == nil {
+		cfg.reader, err = cfg.modem.CardReader(ctx, reservation.slot)
+		if err != nil {
+			reservation.release()
+			return nil, err
+		}
+	} else if reservation.slot != cfg.reader.Slot || cfg.modem.SIMIdentity() != *cfg.activation {
+		// Waiting for the reservation may span reactivation of the same ICCID.
+		reservation.release()
+		return nil, errSIMSlotChanged
+	}
 	instance, err := newClientForSlot(ctx, cfg)
 	if err != nil {
 		reservation.release()
 		return nil, err
 	}
 	instance.release = reservation.release
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, errors.Join(cause, instance.Close())
+	}
+	if cfg.activation != nil && cfg.modem.SIMIdentity() != *cfg.activation {
+		return nil, errors.Join(errSIMSlotChanged, instance.discard())
+	}
 	return instance, nil
 }
 
 // newClientForSlot creates a client while the caller owns the modem's SIM slot
 // reservation and the corresponding LPA lock.
 func newClientForSlot(ctx context.Context, cfg modemClientConfig) (*Client, error) {
+	if cfg.reader.Managed && len(cfg.aid) == 0 {
+		cfg.aid = lpa.GSMAISDRApplicationAID
+	}
+	open := cfg.open
+	if open == nil {
+		open = func(ctx context.Context) (driver.SmartCardChannel, error) {
+			return cfg.modem.OpenAPDUChannel(ctx, cfg.reader.Slot)
+		}
+	}
 	return newWithChannelFactoryLocked(ctx, ChannelConfig{
-		requireAIDRejection: cfg.modem.PrimaryPortType() == wwanmodem.PortQMI,
+		requireAIDRejection: cfg.reader.Managed || cfg.modem.PrimaryPortType() == wwanmodem.PortQMI,
 		ConfigID:            cfg.modem.EquipmentIdentifier,
 		AID:                 cfg.aid,
 		Settings:            cfg.settings,
 		Logger:              cfg.modem.Logger(),
 	}, func(ctx context.Context) (driver.SmartCardChannel, error) {
-		return cfg.modem.OpenAPDUChannel(ctx, cfg.slot)
+		channel, err := open(ctx)
+		if err != nil || channel == nil {
+			return channel, err
+		}
+		if cfg.reader.Managed != modem.IsManagedChannel(channel) {
+			return nil, errors.Join(errSIMSlotChanged, channel.Disconnect())
+		}
+		return channel, nil
 	})
 }
 

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/ts43-go"
 
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
 	"github.com/damonto/sigmo/internal/pkg/lpa/lpatest"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/storage"
@@ -19,6 +21,7 @@ type transferDownloadClient struct {
 	receipt         *sgp22.LoadBoundProfilePackageResponse
 	notificationErr error
 	closed          bool
+	capacityErr     error
 }
 
 func (client *transferDownloadClient) DownloadProfile(ctx context.Context, _ *elpa.ActivationCode, opts *elpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
@@ -28,6 +31,18 @@ func (client *transferDownloadClient) DownloadProfile(ctx context.Context, _ *el
 	}
 	return client.receipt, errors.Join(ctx.Err(), client.notificationErr)
 }
+
+func (client *transferDownloadClient) CheckProfileCapacity(context.Context) error {
+	return client.capacityErr
+}
+
+func targetOpener(client targetProfileClient) func(context.Context) (targetProfileClient, error) {
+	return func(context.Context) (targetProfileClient, error) { return client, nil }
+}
+
+func (*transferDownloadClient) CheckProvisioning(ctx context.Context) error { return ctx.Err() }
+func (*transferDownloadClient) Reader() mmodem.CardReader                   { return mmodem.CardReader{Slot: 1} }
+func (*transferDownloadClient) EID() ([]byte, error)                        { return make([]byte, 16), nil }
 
 func (*transferDownloadClient) Discovery(context.Context, string) ([]*sgp22.EventEntry, error) {
 	return nil, errors.New("unexpected SM-DS discovery")
@@ -81,7 +96,12 @@ func TestDownloadRecordSurvivesTransferFailure(t *testing.T) {
 				},
 			}
 			conn, done := transferSessionPeer(t, func(ctx context.Context, session *wsSession) error {
-				_, err := runner.downloadAndCompleteActivation(ctx, session, &transferState{targetLPA: client}, &ts43.Result{}, config)
+				active := &transferState{
+					target:     &mmodem.Modem{},
+					openTarget: targetOpener(client),
+					targetCard: ilpa.CardIdentity{Reader: client.Reader(), EID: strings.Repeat("0", 32)},
+				}
+				_, err := runner.downloadAndCompleteActivation(ctx, session, active, &ts43.Result{}, config)
 				return err
 			})
 			for _, want := range []string{wsTypeProgress, wsTypePreview, wsTypeUserInput} {

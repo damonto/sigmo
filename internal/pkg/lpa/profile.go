@@ -7,6 +7,7 @@ import (
 
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/sigmo/internal/pkg/modem"
+	"github.com/damonto/sigmo/internal/pkg/modem/wwan"
 )
 
 // ActiveProfile reads only the snapshot's ICCID from each secure element. A SIM
@@ -30,12 +31,12 @@ func (p *Pool) ActiveProfile(ctx context.Context, m *modem.Modem, identity modem
 		if m.Snapshot().SIMIdentity != identity {
 			return nil, nil
 		}
-		profiles, err := target.entry.profileInfo(ctx, identity)
+		profiles, err := p.profileInfo(ctx, m, target, identity)
 		if err != nil {
 			return nil, fmt.Errorf("read active profile from %s: %w", target.se.ID, err)
 		}
 		for _, profile := range profiles {
-			if profile.ICCID.String() != identity.ICCID || profile.ProfileState != sgp22.ProfileEnabled {
+			if !wwan.ICCIDMatches(profile.ICCID.String(), identity.ICCID) || profile.ProfileState != sgp22.ProfileEnabled {
 				continue
 			}
 			if active != nil {
@@ -52,7 +53,7 @@ func (p *Pool) ActiveProfile(ctx context.Context, m *modem.Modem, identity modem
 
 // profileInfo releases each lease before another SE is read. Keeping defer in
 // this function prevents leases from accumulating in ActiveProfile's loop.
-func (entry *poolEntry) profileInfo(ctx context.Context, identity modem.SIMIdentity) (_ []*sgp22.ProfileInfo, err error) {
+func (p *Pool) profileInfo(ctx context.Context, m *modem.Modem, target poolTarget, identity modem.SIMIdentity) (_ []*sgp22.ProfileInfo, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -60,7 +61,7 @@ func (entry *poolEntry) profileInfo(ctx context.Context, identity modem.SIMIdent
 	if err != nil {
 		return nil, fmt.Errorf("parse active ICCID: %w", err)
 	}
-	client, err := lease(ctx, entry)
+	client, err := p.acquireTarget(ctx, m, target)
 	if err != nil {
 		return nil, fmt.Errorf("acquire client: %w", err)
 	}
@@ -73,7 +74,7 @@ func (entry *poolEntry) profileInfo(ctx context.Context, identity modem.SIMIdent
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if entry.modem.Snapshot().SIMIdentity != identity {
+	if m.Snapshot().SIMIdentity != identity {
 		return nil, nil
 	}
 	profiles, err := client.ListProfile(iccid, nil)

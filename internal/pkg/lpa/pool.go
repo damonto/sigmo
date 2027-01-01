@@ -159,7 +159,14 @@ func (p *Pool) Acquire(ctx context.Context, m *modem.Modem, seID string) (*Lease
 	}
 	for _, target := range targets {
 		if target.se.ID == seID {
-			return lease(ctx, target.entry)
+			client, err := p.acquireTarget(ctx, m, target)
+			if err != nil {
+				return nil, err
+			}
+			if err := client.checkTransferTarget(ctx); err != nil {
+				return nil, errors.Join(err, client.Close())
+			}
+			return client, nil
 		}
 	}
 	return nil, fmt.Errorf("%w: %s", ErrSENotFound, seID)
@@ -244,7 +251,7 @@ func (p *Pool) openAndLease(ctx context.Context, key poolKey, aid []byte) (*Leas
 	client, err := newClientForSlot(ctx, modemClientConfig{
 		modem:    key.modem,
 		settings: &current,
-		slot:     key.slot,
+		reader:   modem.CardReader{Slot: key.slot},
 		aid:      aid,
 	})
 	p.mu.Lock()

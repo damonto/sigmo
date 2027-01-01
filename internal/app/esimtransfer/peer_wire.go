@@ -44,12 +44,6 @@ type peerMessage struct {
 	Requests    []peerRequest    `json:"requests,omitempty"`
 }
 
-type peerCatalogSource struct {
-	Source   SourceResponse    `json:"source"`
-	Profiles []ProfileResponse `json:"profiles"`
-	EIDs     map[string]string `json:"eids"`
-}
-
 type peerSelection struct {
 	SourceType SourceType `json:"sourceType"`
 	SourceID   string     `json:"sourceId"`

@@ -86,6 +86,39 @@ With host networking, the container and host can share the same proxy.
 Keep the device mounts in [compose.yaml](compose.yaml) so Sigmo can discover
 and access the modem.
 
+### Local Vesta cards on Linux
+
+A modem can use a remote USIM even when its firmware cannot route eSIM
+management commands to that card. Enable the reader's Unix socket to send
+those commands directly to Vesta while the modem continues to handle USIM
+authentication. The QMI proxy needs no extensions.
+
+- Add `--uim-remote-unix-socket --slot 1` to the Vesta Remote UIM command.
+  Use a single-port card and configure a download identity for provisioning.
+- Give both processes access to the same device nodes and private runtime
+  directory under the same UID. Bind-mount the directory into any container.
+  The default is `/run/vesta`. Set `VESTA_SOCKET_DIR` on both sides to
+  use a different absolute path.
+- Wait for the first acknowledged card response and check the EID and active
+  ICCID. An inventory read can wait up to six extra seconds during activation.
+  If the reader stays busy, the request returns HTTP 503.
+
+The service remembers a reader assignment until it restarts. A missing
+reader or conflicting EID blocks management to avoid writing to a different
+SIM. To return to a physical SIM, stop the reader, check for stale sockets,
+restart the service and verify the card again.
+
+Reads, notification delivery, SM-DS discovery and downloads can run online.
+Enabling, disabling, renaming or deleting a profile interrupts service.
+After a lost reply, check the profile list and pending notifications before
+trying again. The service never automatically replays a write.
+
+For TS.43 transfers, use an independent network connection. The carrier
+may require source deletion before installation. Confirm the exact source
+ICCID before approving deletion. With no fallback profile, the source
+modem may lose service. Check both cards and the carrier order after an
+interruption.
+
 ## Build from source
 
 Install the Go version in [go.mod](go.mod), plus Node.js and Bun as described

@@ -15,10 +15,11 @@ type Service struct {
 
 // New creates a transfer service using the shared eSIM lifecycle operations.
 func New(cfg Config) *Service {
+	peers := newPeerBroker(cfg.Allowed)
 	return &Service{
 		registry: cfg.Registry,
-		runner:   newTransferRunner(cfg),
-		peers:    newPeerBroker(cfg.Allowed),
+		runner:   newTransferRunner(cfg, peers),
+		peers:    peers,
 	}
 }
 

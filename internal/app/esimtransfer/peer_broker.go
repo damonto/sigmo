@@ -8,6 +8,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
+	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 )
 
 const (
@@ -35,9 +38,10 @@ const (
 )
 
 type peerTarget struct {
-	Name string `json:"name"`
-	IMEI string `json:"imei"`
-	EID  string `json:"eid"`
+	reader mmodem.CardReader // Local only, never supplied by a peer.
+	Name   string            `json:"name"`
+	IMEI   string            `json:"imei"`
+	EID    string            `json:"eid"`
 }
 
 type peerRequest struct {
@@ -66,11 +70,17 @@ type peerSourceOption struct {
 	Profiles []ProfileResponse `json:"profiles"`
 }
 
+// Only the source options are displayed. Card bindings stay with the broker.
+type peerCatalogSource struct {
+	peerSourceOption
+	cards map[string]ilpa.CardIdentity
+}
+
 type peerApproval struct {
 	selection  peerSelection
 	profile    ProfileResponse
 	sourceName string
-	eid        string
+	card       ilpa.CardIdentity
 }
 
 type peerPending struct {
@@ -187,7 +197,7 @@ func (b *peerBroker) awaitApproval(ctx context.Context, p *peerPending, catalog 
 	// enumeration time is part of the same authorization timeout.
 	p.catalog = catalog
 	for _, entry := range catalog {
-		p.request.Sources = append(p.request.Sources, peerSourceOption{Source: entry.Source, Profiles: entry.Profiles})
+		p.request.Sources = append(p.request.Sources, entry.peerSourceOption)
 	}
 	p.request.Phase = peerPhaseAuthorization
 	p.request.Revision++
@@ -245,14 +255,14 @@ func (b *peerBroker) decide(id string, decision peerDecision) error {
 			return ErrProfileUnsupported
 		}
 		selection := *decision.Selection
-		profile, eid, name, ok := catalogSelection(p.catalog, selection)
+		profile, card, name, ok := catalogSelection(p.catalog, selection)
 		if !ok {
 			return ErrProfileUnsupported
 		}
 		if selection.SourceType == SourceCCID && !validPeerIMEI(selection.SourceIMEI) {
 			return ErrSourceIMEIRequired
 		}
-		approval = &peerApproval{selection: selection, profile: profile, sourceName: name, eid: eid}
+		approval = &peerApproval{selection: selection, profile: profile, sourceName: name, card: card}
 		p.request.SourceName, p.request.Profile = name, &profile
 	}
 	// Change phase under the same lock so a second UI cannot approve it again.
@@ -281,7 +291,7 @@ func (b *peerBroker) reserve(key string) (func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.busy[key] {
-		return nil, errors.New("transfer source is busy")
+		return nil, errors.New("transfer device is busy")
 	}
 	b.busy[key] = true
 	return func() { b.mu.Lock(); delete(b.busy, key); b.mu.Unlock() }, nil
