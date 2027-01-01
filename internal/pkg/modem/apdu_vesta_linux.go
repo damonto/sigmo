@@ -31,14 +31,10 @@ type vestaDevice struct {
 var vestaOwners sync.Map // vestaDevice -> [16]byte EID (zero while starting)
 
 func (m *Modem) vestaKey(port ModemPort) vestaDevice {
-	dir := os.Getenv("VESTA_SOCKET_DIR")
-	if dir == "" {
-		dir = "/run/vesta"
-	}
 	// Match the registry's physical identity. Kernel control nodes can be
 	// renumbered or reused by another modem across a reset.
 	return vestaDevice{
-		directory: filepath.Clean(dir),
+		directory: cmp.Or(port.testSocketDir, "/run/vesta"),
 		device:    cmp.Or(m.EquipmentIdentifier, m.Path(), port.Device),
 	}
 }
@@ -56,9 +52,6 @@ func (m *Modem) vestaChannel(ctx context.Context, port ModemPort, slot uint8) (*
 	// discovery, but the existing assignment applies to either transport.
 	var channel *vestaChannel
 	if port.PortType == wwanmodem.PortQMI {
-		if !filepath.IsAbs(key.directory) {
-			return nil, errors.New("Vesta socket directory must be absolute")
-		}
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		var err error

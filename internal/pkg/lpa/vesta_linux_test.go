@@ -11,17 +11,15 @@ import (
 	"time"
 
 	"github.com/damonto/sigmo/internal/pkg/modem"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 	"golang.org/x/sys/unix"
 )
 
 func TestVestaTakesOverPooledCard(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("VESTA_SOCKET_DIR", dir)
 	const port = "/dev/null"
 	m := &modem.Modem{
 		PrimaryPort: port, PrimarySIMSlot: 1,
-		Ports: []modem.ModemPort{{Device: port, PortType: wwanmodem.PortQMI}},
+		Ports: []modem.ModemPort{modem.NewTestQMIPort(port, dir)},
 		SIM:   &modem.SIM{Identifier: "8901234567890123456"},
 	}
 	p := newInventoryPool()

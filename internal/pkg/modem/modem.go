@@ -171,6 +171,13 @@ type ModemPort struct {
 	ControlPath string // Device node that owns this network port, if known.
 
 	interfaceNumber uint32
+	testSocketDir   string
+}
+
+// NewTestQMIPort creates a simulated port with isolated reader discovery.
+// Use the same temporary directory for all generations of a test modem.
+func NewTestQMIPort(device, socketDir string) ModemPort {
+	return ModemPort{PortType: wwanmodem.PortQMI, Device: device, testSocketDir: socketDir}
 }
 
 func (m *Modem) Path() string {

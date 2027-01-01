@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/damonto/sigmo/internal/pkg/modem"
-	wwan "github.com/damonto/wwan-go/modem"
 )
 
 type inventoryFinder struct{ current *modem.Modem }
@@ -18,13 +17,12 @@ func (f inventoryFinder) Find(context.Context, string) (*modem.Modem, error) { r
 
 func TestVestaInventoryDuringActivation(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("VESTA_SOCKET_DIR", dir)
 	device := func(id string, slot uint32) *modem.Modem {
 		return &modem.Modem{
 			EquipmentIdentifier: id,
 			PrimarySIMSlot:      slot,
 			PrimaryPort:         "/dev/null",
-			Ports:               []modem.ModemPort{{Device: "/dev/null", PortType: wwan.PortQMI}},
+			Ports:               []modem.ModemPort{modem.NewTestQMIPort("/dev/null", dir)},
 		}
 	}
 	m := device("one", 1)

@@ -8,11 +8,10 @@ import (
 
 	"github.com/damonto/euicc-go/driver"
 	"github.com/damonto/sigmo/internal/pkg/modem"
-	wwanmodem "github.com/damonto/wwan-go/modem"
 )
 
 func TestDiscoverSEsTriesESTKProductAIDFallback(t *testing.T) {
-	t.Setenv("VESTA_SOCKET_DIR", t.TempDir()+"/missing")
+	missingDir := t.TempDir() + "/missing"
 	tests := []struct {
 		name       string
 		atr        []byte
@@ -87,7 +86,7 @@ func TestDiscoverSEsTriesESTKProductAIDFallback(t *testing.T) {
 			}
 			if len(tt.atr) == 0 || tt.targetSlot != 0 {
 				current.PrimaryPort = "/dev/cdc-wdm0"
-				current.Ports = []modem.ModemPort{{PortType: wwanmodem.PortQMI, Device: current.PrimaryPort}}
+				current.Ports = []modem.ModemPort{modem.NewTestQMIPort(current.PrimaryPort, missingDir)}
 			}
 			got, err := discoverSEsAtSlot(t.Context(), current, targetSlot, func(context.Context, *modem.Modem) (driver.SmartCardChannel, error) {
 				return tt.channel, nil

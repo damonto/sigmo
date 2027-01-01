@@ -95,10 +95,10 @@ authentication. The QMI proxy needs no extensions.
 
 - Add `--uim-remote-unix-socket --slot 1` to the Vesta Remote UIM command.
   Use a single-port card and configure a download identity for provisioning.
-- Give both processes access to the same device nodes and private runtime
-  directory under the same UID. Bind-mount the directory into any container.
-  The default is `/run/vesta`. Set `VESTA_SOCKET_DIR` on both sides to
-  use a different absolute path.
+- Run both processes under the same UID with access to the same device
+  nodes and the same private directory at `/run/vesta`. If Vesta cannot
+  create it, pre-create it with mode `0700` and the reader's UID as owner.
+  Bind-mount this directory at `/run/vesta` in any container.
 - Wait for the first acknowledged card response and check the EID and active
   ICCID. An inventory read can wait up to six extra seconds during activation.
   If the reader stays busy, the request returns HTTP 503.

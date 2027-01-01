@@ -25,15 +25,13 @@ import (
 
 func vestaFixture(t *testing.T) (*Modem, string, []byte) {
 	t.Helper()
-	t.Setenv("VESTA_SOCKET_DIR", t.TempDir())
-	return vestaFixtureFor(t, "/dev/null")
+	return vestaFixtureFor(t, t.TempDir(), "/dev/null")
 }
 
-func vestaFixtureFor(t *testing.T, device string) (*Modem, string, []byte) {
+func vestaFixtureFor(t *testing.T, dir, device string) (*Modem, string, []byte) {
 	t.Helper()
-	dir := os.Getenv("VESTA_SOCKET_DIR")
 	m := &Modem{
-		Ports:       []ModemPort{{Device: device, PortType: wwanmodem.PortQMI}},
+		Ports:       []ModemPort{NewTestQMIPort(device, dir)},
 		PrimaryPort: device, PrimarySIMSlot: 2,
 		SIM: &SIM{Identifier: "8901234567890123456"},
 	}
@@ -332,7 +330,7 @@ func TestVestaReenumeration(t *testing.T) {
 			if reader, err := m.CardReader(t.Context(), 2); !reader.Managed || err != nil {
 				t.Fatalf("initial discovery: %v, %v", reader, err)
 			}
-			replacement, _, _ := vestaFixtureFor(t, "/dev/zero")
+			replacement, _, _ := vestaFixtureFor(t, filepath.Dir(path), "/dev/zero")
 			replacement.EquipmentIdentifier, replacement.deviceKey = imei, m.deviceKey
 			if imei != "" {
 				replacement.deviceKey = "usb-2"
@@ -350,7 +348,7 @@ func TestVestaReenumeration(t *testing.T) {
 			if _, err := replacement.OpenAPDUChannel(t.Context(), 2); !errors.Is(err, ErrReaderNotReady) {
 				t.Fatalf("same modem, MBIM open: %v", err)
 			}
-			other, _, _ := vestaFixtureFor(t, m.PrimaryPort)
+			other, _, _ := vestaFixtureFor(t, filepath.Dir(path), m.PrimaryPort)
 			other.deviceKey = "usb-3"
 			if imei != "" {
 				other.EquipmentIdentifier = "other-imei"
@@ -368,7 +366,7 @@ func TestVestaReenumeration(t *testing.T) {
 
 func TestVestaConcurrentFirstProbe(t *testing.T) {
 	first, path, desc := vestaFixture(t)
-	second, path2, desc2 := vestaFixtureFor(t, "/dev/zero")
+	second, path2, desc2 := vestaFixtureFor(t, filepath.Dir(path), "/dev/zero")
 	first.EquipmentIdentifier, second.EquipmentIdentifier = "test-imei", "test-imei"
 	desc2[41]++
 	serveVesta(t, path, desc)

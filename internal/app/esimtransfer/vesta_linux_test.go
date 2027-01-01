@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/sgp22"
-	"github.com/damonto/wwan-go/modem"
 	"golang.org/x/sys/unix"
 
 	ilpa "github.com/damonto/sigmo/internal/pkg/lpa"
@@ -20,9 +19,8 @@ import (
 // transfer step. A stale socket must never redirect that step to the modem.
 func TestTransferRechecksVestaOwnership(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("VESTA_SOCKET_DIR", dir)
 	const device = "/dev/null"
-	m := &mmodem.Modem{PrimaryPort: device, Ports: []mmodem.ModemPort{{Device: device, PortType: modem.PortQMI}}}
+	m := &mmodem.Modem{PrimaryPort: device, Ports: []mmodem.ModemPort{mmodem.NewTestQMIPort(device, dir)}}
 	ctx := t.Context()
 	card := ilpa.CardIdentity{Reader: mmodem.CardReader{Slot: 1}, EID: "89898989898989898989898989898989"}
 	if err := checkTransferReader(ctx, m, card.Reader); err != nil {
