@@ -97,30 +97,19 @@ func (c *Controller) CarrierConfig(ctx context.Context) (*carrierconfig.Config, 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	var remote *apierror.Error
+	if errors.As(err, &remote) && explicitAuthorizationError(remote) {
+		if attempt != nil {
+			if revoked, removeErr := c.revokeConfigurationLocked(attempt.SessionID, attempt.Generation); revoked {
+				return nil, errors.Join(errExplicitUnauthorized, err, removeErr)
+			}
+		}
+		return nil, err
+	}
 	if s.denied || !c.Authorized() {
 		return nil, errExplicitUnauthorized
 	}
 	if err != nil {
-		var remote *apierror.Error
-		if errors.As(err, &remote) && explicitAuthorizationError(remote) {
-			c.mu.Lock()
-			sameSession := attempt != nil && c.session != nil && c.session.SessionID == attempt.SessionID && c.session.Generation == attempt.Generation
-			if sameSession {
-				c.clearLeaseLocked()
-			}
-			c.mu.Unlock()
-			if !sameSession {
-				return nil, err
-			}
-			s.current = nil
-			s.grant = configurationGrant{}
-			s.denied = true
-			c.notifyLeaseChanged()
-			if removeErr := os.Remove(s.path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				return nil, errors.Join(err, fmt.Errorf("remove revoked configuration: %w", removeErr))
-			}
-			return nil, errors.Join(errExplicitUnauthorized, err)
-		}
 		var requestErr *url.Error
 		temporary := errors.As(err, &requestErr) || (remote != nil && (remote.StatusCode >= 500 || remote.StatusCode == http.StatusTooManyRequests))
 		if config := s.cached(time.Now()); config != nil && temporary {
@@ -139,6 +128,32 @@ func (c *Controller) CarrierConfig(ctx context.Context) (*carrierconfig.Config, 
 		return nil, fmt.Errorf("save encrypted carrier configuration: %w", err)
 	}
 	return s.current, nil
+}
+
+// revokeConfigurationLocked runs with configuration.mu held through cache
+// removal. It reports whether the rejection applied to the current session.
+func (c *Controller) revokeConfigurationLocked(sessionID string, generation int64) (bool, error) {
+	c.mu.Lock()
+	if c.session == nil || c.session.SessionID != sessionID || c.session.Generation != generation {
+		c.mu.Unlock()
+		return false, nil
+	}
+	changed := c.lease != nil || !c.configurationDeadline.IsZero()
+	c.clearLeaseLocked()
+	s := &c.configuration
+	s.current = nil
+	s.grant = configurationGrant{}
+	s.retryAt = time.Time{}
+	s.denied = true
+	c.mu.Unlock()
+
+	if changed {
+		c.notifyLeaseChanged()
+	}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, fmt.Errorf("remove revoked configuration: %w", err)
+	}
+	return true, nil
 }
 
 // cached runs with mu held and returns only an unexpired, verified snapshot.

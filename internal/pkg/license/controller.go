@@ -187,7 +187,7 @@ func (c *Controller) refresh(ctx context.Context) error {
 		Generation: session.Generation,
 	}, "", &challengeResponse)
 	if err != nil {
-		return c.classifyAuthorizationError(err)
+		return c.handleRotationError(session, err)
 	}
 	if _, err := decodeKey(challengeResponse.Challenge); err != nil {
 		return fmt.Errorf("decode license challenge: %w", err)
@@ -207,57 +207,48 @@ func (c *Controller) refresh(ctx context.Context) error {
 	var proof signedLease
 	_, err = c.doJSON(ctx, http.MethodPost, "/v1/license-leases", rotation, "", &proof)
 	if err != nil {
-		return c.classifyAuthorizationError(err)
+		return c.handleRotationError(session, err)
 	}
 	lease, err := c.verifyLease(proof, session.SessionID, session.Generation+1)
 	if err != nil {
 		return err
 	}
-	next := storedSession{
-		SessionID:    session.SessionID,
-		Generation:   session.Generation + 1,
-		RefreshToken: session.Pending.NextRefreshToken,
-	}
-	if err := c.saveSession(ctx, next); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	c.session = cloneSession(&next)
-	c.mu.Unlock()
-	c.setLease(lease, &proof)
-	return nil
+	return c.commitLease(ctx, lease, &proof, session.Pending.NextRefreshToken)
 }
 
+// prepareRotation runs with rotationMu held. Readers can keep using the
+// previous session while its pending rotation is written to storage.
 func (c *Controller) prepareRotation(ctx context.Context) (*storedSession, error) {
-	c.mu.Lock()
-	if c.session == nil {
-		c.mu.Unlock()
+	session := c.currentSession()
+	if session == nil {
 		return nil, errors.New("device authorization session is unavailable")
 	}
-	if c.session.Pending == nil {
-		rotationID, err := randomToken(24)
-		if err != nil {
-			c.mu.Unlock()
-			return nil, err
-		}
-		nextToken, err := randomToken(32)
-		if err != nil {
-			c.mu.Unlock()
-			return nil, err
-		}
-		c.session.Pending = &pendingRotation{ID: rotationID, NextRefreshToken: nextToken}
+	if session.Pending != nil {
+		// Published pending rotations are already durable, including after restart.
+		return session, ctx.Err()
 	}
-	session := cloneSession(c.session)
-	c.mu.Unlock()
+	rotationID, err := randomToken(24)
+	if err != nil {
+		return nil, err
+	}
+	nextToken, err := randomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	session.Pending = &pendingRotation{ID: rotationID, NextRefreshToken: nextToken}
 	if err := c.saveSession(ctx, *session); err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	c.session = cloneSession(session)
+	c.mu.Unlock()
 	return session, nil
 }
 
-func (c *Controller) classifyAuthorizationError(err error) error {
+func (c *Controller) handleRotationError(session *storedSession, err error) error {
 	var remote *serviceError
 	if errors.As(err, &remote) && explicitAuthorizationError(remote) {
+		c.revokeConfiguration(session)
 		return fmt.Errorf("%w: %w", errExplicitUnauthorized, err)
 	}
 	return err
@@ -306,13 +297,35 @@ func (c *Controller) verifyLease(proof signedLease, sessionID string, generation
 	return &lease, nil
 }
 
+// commitLease runs with rotationMu held and a verified lease. A failed write
+// leaves the previous authorization available, including any pending rotation.
+func (c *Controller) commitLease(ctx context.Context, lease *Lease, proof *signedLease, refreshToken string) error {
+	next := storedSession{
+		SessionID:    lease.SessionID,
+		Generation:   lease.Generation,
+		RefreshToken: refreshToken,
+	}
+	if err := c.saveSession(ctx, next); err != nil {
+		return err
+	}
+	c.publishLease(&next, lease, proof)
+	return nil
+}
+
 func (c *Controller) setLease(lease *Lease, proof *signedLease) {
+	c.publishLease(nil, lease, proof)
+}
+
+func (c *Controller) publishLease(session *storedSession, lease *Lease, proof *signedLease) {
 	receivedAt := time.Now()
 	refreshAt := receivedAt.Add(lease.RefreshAfter.Sub(lease.IssuedAt))
 	deadline := receivedAt.Add(lease.ExpiresAt.Sub(lease.IssuedAt))
 	c.configuration.mu.Lock()
 	defer c.configuration.mu.Unlock()
 	c.mu.Lock()
+	if session != nil {
+		c.session = cloneSession(session)
+	}
 	c.lease = cloneLease(lease)
 	if proof == nil {
 		c.leaseProof = nil
@@ -331,19 +344,9 @@ func (c *Controller) setLease(lease *Lease, proof *signedLease) {
 		c.configuration.grant = configurationGrant{}
 		c.configuration.retryAt = time.Time{}
 	}
-	c.mu.Unlock()
 	c.configuration.denied = false
-	c.notifyLeaseChanged()
-}
-
-func (c *Controller) clearLease() {
-	c.mu.Lock()
-	changed := c.lease != nil || !c.configurationDeadline.IsZero()
-	c.clearLeaseLocked()
 	c.mu.Unlock()
-	if changed {
-		c.notifyLeaseChanged()
-	}
+	c.notifyLeaseChanged()
 }
 
 func (c *Controller) clearLeaseLocked() {

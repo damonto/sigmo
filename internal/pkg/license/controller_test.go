@@ -26,6 +26,23 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func TestRotationMessageMatchesWorker(t *testing.T) {
+	data, err := os.ReadFile("../../../api/test/fixtures/license-rotation.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Request leaseRotationRequest
+		Message string
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if got := rotationMessage(fixture.Request); got != fixture.Message {
+		t.Fatalf("rotation message = %q, want %q", got, fixture.Message)
+	}
+}
+
 func TestIdentityPersistsOutsideStorage(t *testing.T) {
 	db := openTestStorage(t)
 	identityPath := filepath.Join(t.TempDir(), "device.identity")

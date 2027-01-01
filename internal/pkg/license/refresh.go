@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"time"
 )
 
@@ -17,7 +16,6 @@ func (c *Controller) Run(ctx context.Context) error {
 		if lease != nil && time.Now().Before(refreshAt) {
 			delay = time.Until(refreshAt)
 		} else if c.currentSession() != nil && c.baseURL != "" && len(c.licensePublicKey) != 0 {
-			attemptSession := c.currentSession()
 			requestCtx, cancel := context.WithTimeout(ctx, metadataRequestTimeout)
 			err := c.refresh(requestCtx)
 			cancel()
@@ -27,9 +25,7 @@ func (c *Controller) Run(ctx context.Context) error {
 			if err == nil {
 				_, refreshAt, _ := c.currentLeaseState()
 				delay = max(time.Second, time.Until(refreshAt))
-			} else if errors.Is(err, errExplicitUnauthorized) {
-				c.revokeConfiguration(attemptSession)
-			} else {
+			} else if !errors.Is(err, errExplicitUnauthorized) {
 				slog.Warn("refresh service authorization", "error", err)
 				var remote *serviceError
 				if errors.As(err, &remote) {
@@ -50,20 +46,12 @@ func (c *Controller) Run(ctx context.Context) error {
 }
 
 func (c *Controller) revokeConfiguration(attempt *storedSession) {
-	c.rotationMu.Lock()
-	defer c.rotationMu.Unlock()
-	c.configuration.mu.Lock()
-	defer c.configuration.mu.Unlock()
-	current := c.currentSession()
-	if attempt == nil || current == nil || (current.SessionID != attempt.SessionID || current.Generation != attempt.Generation) {
+	if attempt == nil {
 		return
 	}
-	c.clearLease()
-	c.configuration.current = nil
-	c.configuration.grant = configurationGrant{}
-	c.configuration.denied = true
-	removeErr := os.Remove(c.configuration.path)
-	if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-		slog.Warn("remove revoked configuration cache", "error", removeErr)
+	c.configuration.mu.Lock()
+	defer c.configuration.mu.Unlock()
+	if _, err := c.revokeConfigurationLocked(attempt.SessionID, attempt.Generation); err != nil {
+		slog.Warn("remove revoked configuration cache", "error", err)
 	}
 }

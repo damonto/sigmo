@@ -1,6 +1,7 @@
 package license
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -93,9 +94,7 @@ func (c *Controller) GetPairing(ctx *echo.Context) error {
 	if err != nil {
 		var problem *serviceError
 		if errors.As(err, &problem) && pairingUnavailable(problem) {
-			c.mu.Lock()
-			delete(c.pairings, id)
-			c.mu.Unlock()
+			c.forgetPairing(id, session)
 		}
 		return httpapi.UpstreamError(ctx, "license_pairing_failed", err)
 	}
@@ -111,30 +110,12 @@ func (c *Controller) GetPairing(ctx *echo.Context) error {
 		if err != nil {
 			return httpapi.Error(ctx, http.StatusBadGateway, "license_lease_invalid", "license lease is invalid")
 		}
-		saved := storedSession{
-			SessionID:    lease.SessionID,
-			Generation:   lease.Generation,
-			RefreshToken: session.InitialRefreshToken,
-		}
-		// A background rotation must finish before this pairing replaces the
-		// session, so it cannot persist an old refresh token over the new one.
-		c.rotationMu.Lock()
-		defer c.rotationMu.Unlock()
-		if err := c.saveSession(ctx.Request().Context(), saved); err != nil {
+		if err := c.activatePairing(ctx.Request().Context(), id, session, lease, remote.Lease); err != nil {
 			return httpapi.Internal(ctx, "license_save_failed", err)
 		}
-		c.mu.Lock()
-		c.session = cloneSession(&saved)
-		c.mu.Unlock()
-		c.setLease(lease, remote.Lease)
-		c.mu.Lock()
-		delete(c.pairings, id)
-		c.mu.Unlock()
 	}
 	if remote.Status == "expired" {
-		c.mu.Lock()
-		delete(c.pairings, id)
-		c.mu.Unlock()
+		c.forgetPairing(id, session)
 	}
 	if err := ctx.JSON(http.StatusOK, pairingResponse{
 		ID:            remote.ID,
@@ -145,6 +126,33 @@ func (c *Controller) GetPairing(ctx *echo.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (c *Controller) activatePairing(ctx context.Context, id string, attempt pairingSession, lease *Lease, proof *signedLease) error {
+	c.rotationMu.Lock()
+	defer c.rotationMu.Unlock()
+
+	// Another poll may have committed this activation while the request was
+	// in flight. Replaying it could overwrite a subsequent renewal.
+	c.mu.RLock()
+	pending, ok := c.pairings[id]
+	c.mu.RUnlock()
+	if !ok || pending != attempt {
+		return nil
+	}
+	if err := c.commitLease(ctx, lease, proof, attempt.InitialRefreshToken); err != nil {
+		return err
+	}
+	c.forgetPairing(id, attempt)
+	return nil
+}
+
+func (c *Controller) forgetPairing(id string, attempt pairingSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pairings[id] == attempt {
+		delete(c.pairings, id)
+	}
 }
 
 func (c *Controller) prunePairingsLocked(now time.Time) {

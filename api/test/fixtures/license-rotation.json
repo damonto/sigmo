@@ -1,0 +1,12 @@
+{
+  "request": {
+    "deviceId": "fixture-device",
+    "sessionId": "fixture-session",
+    "generation": 12,
+    "challenge": "fixture-challenge",
+    "rotationId": "fixture-rotation",
+    "nextRefreshTokenHash": "fixture-next-hash",
+    "fingerprintHash": "fixture-fingerprint"
+  },
+  "message": "sigmo-license-v1\nfixture-device\nfixture-session\n12\nfixture-challenge\nfixture-rotation\nfixture-next-hash\nfixture-fingerprint"
+}

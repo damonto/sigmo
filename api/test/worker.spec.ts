@@ -13,11 +13,11 @@ import {
   TEXT_ENCODER,
 } from '../src/security/crypto';
 import worker from '../src/index';
-import { deviceId } from '../src/license/service';
+import { deviceId, rotationMessage } from '../src/license/service';
 import { Database } from '../src/storage/authorization';
-import { rotationMessage } from '../src/license/service';
 import { telegramAdmins } from '../src/telegram/access';
 import type { SignedLease } from '../src/license/types';
+import rotationFixture from './fixtures/license-rotation.json';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
@@ -1312,6 +1312,12 @@ describe('Telegram pairing', () => {
 });
 
 describe('device authorization', () => {
+  it('uses the same rotation message as the Go client', () => {
+    expect(rotationMessage(rotationFixture.request)).toBe(
+      rotationFixture.message,
+    );
+  });
+
   it('preserves Telegram IDs beyond signed 32-bit range', async () => {
     const telegramId = 4_000_000_001;
     const { proof } = await authorizedDevice(telegramId);
