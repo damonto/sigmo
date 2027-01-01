@@ -47,7 +47,7 @@ func validAPN(value string) bool {
 }
 
 func (c *Connector) supportsDual(m *mmodem.Modem) bool {
-	return m != nil && !c.qualcomm410SelectedFor(m.EquipmentIdentifier) && modemlink.SupportsQMAP(m)
+	return m != nil && !c.sessions.qualcomm410SelectedFor(m.EquipmentIdentifier) && modemlink.SupportsQMAP(m)
 }
 
 func (c *Connector) describeDualDial(access modemAccess, result *Connection) {
@@ -188,7 +188,7 @@ func (d *dualConnection) addSecondaryFamily(primary []*modemlink.QMAPSession, re
 }
 
 func (d *dualConnection) activate(ctx context.Context, c *Connector, q *qmapConnection) {
-	q.primary.watch(q.primary.tracked.diagnostics.lifetime, c.wakeDual)
+	q.primary.watch(q.primary.tracked.diagnostics.lifetime, c.recovery.wakeDual)
 	d.configureSecond(ctx, c, q)
 	d.reconcile(ctx, c, q)
 }
@@ -199,9 +199,9 @@ func (d *dualConnection) configureSecond(ctx context.Context, c *Connector, q *q
 		err := d.secondary.configure(ctx, c, q.modem.EquipmentIdentifier, Preferences{APN: d.apn})
 		if err == nil {
 			tracked := &d.secondary.tracked
-			tracked.traffic = c.startConnectionTraffic(tracked.interfaceName)
+			tracked.traffic = c.diagnostics.startConnectionTraffic(tracked.interfaceName)
 			d.revision++
-			d.secondary.watch(q.primary.tracked.diagnostics.lifetime, c.wakeDual)
+			d.secondary.watch(q.primary.tracked.diagnostics.lifetime, c.recovery.wakeDual)
 			return
 		}
 		slog.Warn("configure second Internet PDN", "error", err)
@@ -250,20 +250,20 @@ func (d *dualConnection) snapshot(q *qmapConnection, primary, secondary trafficR
 	return status
 }
 
-func (d *dualConnection) release(ctx context.Context, c *Connector) error {
-	return errors.Join(d.ipv4.release(ctx, c), d.ipv6.release(ctx, c), d.closeSecond(ctx, c))
+func (d *dualConnection) release(ctx context.Context, c *Connector, keepInterface string) error {
+	return errors.Join(d.ipv4.release(ctx, c), d.ipv6.release(ctx, c), d.secondary.close(ctx, c, keepInterface))
 }
 
 // The caller releases the mux separately, either for redial or together
 // with the primary mux when restoring the original data format.
 func (d *dualConnection) closeSecond(ctx context.Context, c *Connector) error {
-	last := c.readTraffic(d.secondary.tracked).totals
+	last := c.diagnostics.readTraffic(d.secondary.tracked).totals
 	d.carriedRX += last.RXBytes
 	d.carriedTX += last.TXBytes
-	return d.secondary.close(ctx, c)
+	return d.secondary.close(ctx, c, "")
 }
 
-func (c *Connector) wakeDual() {
+func (c *connectionRecovery) wakeDual() {
 	select {
 	case c.dualWake <- struct{}{}:
 	default:
@@ -271,16 +271,16 @@ func (c *Connector) wakeDual() {
 }
 
 func (c *Connector) refreshDual(ctx context.Context, shutdown bool) {
-	c.mu.Lock()
+	c.sessions.mu.Lock()
 	var devices []*mmodem.Modem
-	for _, s := range c.modems {
+	for _, s := range c.sessions.modems {
 		if s.qmap != nil && s.qmap.dual != nil {
 			devices = append(devices, s.qmap.modem)
 		}
 	}
-	c.mu.Unlock()
+	c.sessions.mu.Unlock()
 	for _, m := range devices {
-		lock := c.modemLock(m.EquipmentIdentifier)
+		lock := c.sessions.modemLock(m.EquipmentIdentifier)
 		if shutdown {
 			if err := lock.Acquire(ctx, 1); err != nil {
 				return
@@ -296,22 +296,22 @@ func (c *Connector) refreshDual(ctx context.Context, shutdown bool) {
 }
 
 func (c *Connector) refreshDualLocked(ctx context.Context, m *mmodem.Modem, shutdown bool) {
-	c.mu.Lock()
-	state := c.modems[m.EquipmentIdentifier]
+	c.sessions.mu.Lock()
+	state := c.sessions.modems[m.EquipmentIdentifier]
 	owned := state != nil && state.qmap != nil && state.qmap.modem == m && state.qmap.dual != nil
-	c.mu.Unlock()
+	c.sessions.mu.Unlock()
 	if !owned {
 		return
 	}
-	q := c.qmapConnection(m)
+	q := c.sessions.qmapConnection(m)
 	if shutdown || q == nil || q.primary.monitor.lost() {
 		if err := c.disconnectQMAPLocked(ctx, m); err != nil {
 			slog.Warn("release dual dial", "error", err)
 		}
 		return
 	}
-	defer c.lockRoutes()()
-	if current := c.qmapConnection(m); current != nil {
+	defer c.host.lockRoutes()()
+	if current := c.sessions.qmapConnection(m); current != nil {
 		current.dual.reconcile(ctx, c, current)
 	}
 }
@@ -323,13 +323,13 @@ func (d *dualConnection) retrySecond(ctx context.Context, c *Connector, q *qmapC
 		return nil
 	}
 	if d.ipv4.ownsRoutes() || d.ipv6.ownsRoutes() {
-		c.wakeDual()
+		c.recovery.wakeDual()
 		return nil
 	}
 	d.retry = time.Now().Add(secondaryRetryInterval)
 	m := q.modem
 	target := m.SIMIdentity()
-	if !m.MatchesSIMActivation(target) || q.primary.tracked.profileID != target.ICCID {
+	if !m.MatchesSIMActivation(target) || q.primary.tracked.activation != target {
 		return mmodem.ErrSIMChanged
 	}
 	if err := errors.Join(d.closeSecond(ctx, c), c.removeSecondary(ctx, m)); err != nil {
@@ -339,10 +339,10 @@ func (d *dualConnection) retrySecond(ctx context.Context, c *Connector, q *qmapC
 		return err
 	}
 	d.openSecond(ctx, c, q, q.primary.tracked.prefs)
-	defer c.lockRoutes()()
+	defer c.host.lockRoutes()()
 	// A different modem may have changed default route ownership while
 	// the call was opening. Use the newly published route snapshot.
-	current := c.qmapConnection(m)
+	current := c.sessions.qmapConnection(m)
 	if current == nil || current.dual != d || !m.MatchesSIMActivation(target) || !current.primary.monitor.connected() || ctx.Err() != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 		defer cancel()
@@ -361,7 +361,7 @@ func (d *dualConnection) policy(family int) *ecmpPolicy {
 }
 
 func (d *dualConnection) reconcile(ctx context.Context, c *Connector, q *qmapConnection) {
-	routes, err := c.routeOperationSet().defaultRoutes()
+	routes, err := c.host.routeOperationSet().defaultRoutes()
 	for _, family := range []int{netlink.FamilyIPv4, netlink.FamilyIPv6} {
 		policy := d.policy(family)
 		primary, secondary, ready := d.paths(q, family)

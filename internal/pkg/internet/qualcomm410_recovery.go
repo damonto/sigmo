@@ -15,18 +15,18 @@ func (c *Connector) retryQualcomm410ReconnectLocked(ctx context.Context, access 
 	if err := c.qualcomm410OperationSet().reconnectBearer(ctx, c, access, state.reconnectPreferences); err != nil {
 		return err
 	}
-	state = c.qualcomm410StateFor(access.id())
+	state = c.sessions.qualcomm410StateFor(access.id())
 	state.clearReconnect()
-	c.setQualcomm410State(access.id(), state)
+	c.sessions.setQualcomm410State(access.id(), state)
 	return nil
 }
 
 func (c *Connector) resumeQualcomm410AfterReloadLocked(ctx context.Context, access internetModem) error {
-	state := c.qualcomm410StateFor(access.id())
+	state := c.sessions.qualcomm410StateFor(access.id())
 	var closeErr error
 	if state.lease != nil {
 		closeErr = state.releaseLease()
-		c.setQualcomm410State(access.id(), state)
+		c.sessions.setQualcomm410State(access.id(), state)
 	}
 	enableErr := c.enableQualcomm410Locked(ctx, access, state)
 	if closeErr != nil {
@@ -41,19 +41,19 @@ func (c *Connector) prepareQualcomm410AfterReloadLocked(ctx context.Context, acc
 		return state, fmt.Errorf("read Internet bearer after Qualcomm 410 reload: %w", err)
 	}
 
-	unlockRoutes := c.lockRoutes()
-	if tracked, ok := c.connection(access.id()); ok {
-		if !state.reconnectPending && tracked.profileID == access.profileID() {
-			state.scheduleReconnect(tracked.profileID, tracked.prefs)
-			c.setQualcomm410State(access.id(), state)
+	unlockRoutes := c.host.lockRoutes()
+	if tracked, ok := c.sessions.connection(access.id()); ok {
+		if !state.reconnectPending && tracked.activation.ICCID == access.profileID() {
+			state.scheduleReconnect(tracked.activation.ICCID, tracked.prefs)
+			c.sessions.setQualcomm410State(access.id(), state)
 		}
 		cleanupErr := c.cleanupTracked(ctx, access.id(), tracked)
-		cleanupErr = errors.Join(cleanupErr, restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{modemID: access.id()}, c.routeOperationSet()))
+		cleanupErr = errors.Join(cleanupErr, restoreStaleDefaultRouteStatesWithStore(ctx, c.host.persistence, routeStateRestoreTarget{modemID: access.id()}, c.host.routeOperationSet()))
 		if cleanupErr != nil {
 			unlockRoutes()
 			return state, fmt.Errorf("clean invalidated Qualcomm 410 bearer network: %w", cleanupErr)
 		}
-		c.deleteConnection(access.id())
+		c.sessions.deleteConnection(access.id())
 		unlockRoutes()
 	} else {
 		unlockRoutes()
@@ -63,16 +63,16 @@ func (c *Connector) prepareQualcomm410AfterReloadLocked(ctx context.Context, acc
 	}
 
 	if current.connected {
-		state = c.qualcomm410StateFor(access.id())
+		state = c.sessions.qualcomm410StateFor(access.id())
 		state.scheduleReconnect(access.profileID(), c.bearerMigrationPreferences(ctx, access, current.bearer))
-		c.setQualcomm410State(access.id(), state)
+		c.sessions.setQualcomm410State(access.id(), state)
 		if err := current.bearer.Disconnect(ctx); err != nil {
 			return state, fmt.Errorf("disconnect invalidated Qualcomm 410 Internet bearer: %w", err)
 		}
 	}
 
 	state.reloadPending = false
-	c.setQualcomm410State(access.id(), state)
+	c.sessions.setQualcomm410State(access.id(), state)
 	return state, nil
 }
 
@@ -83,23 +83,23 @@ func (c *Connector) recoverConnectedBearer(ctx context.Context, modem internetMo
 		ok      bool
 		err     error
 	)
-	ops := c.routeOperationSet()
-	ops.skipRecoveryTakeover = c.systemDNS != nil
-	if !c.qualcomm410SelectedFor(modem.id()) {
-		tracked, metric, ok, err = recoverTrackedConnection(ctx, c.persistence, modem.id(), bearer, fallback, ops)
+	ops := c.host.routeOperationSet()
+	ops.skipRecoveryTakeover = c.host.systemDNS != nil
+	if !c.sessions.qualcomm410SelectedFor(modem.id()) {
+		tracked, metric, ok, err = recoverTrackedConnection(ctx, c.host.persistence, modem.id(), bearer, fallback, ops)
 	} else {
-		tracked, metric, ok, err = recoverQualcomm410TrackedConnection(ctx, c.persistence, modem.id(), bearer, fallback, ops)
+		tracked, metric, ok, err = recoverQualcomm410TrackedConnection(ctx, c.host.persistence, modem.id(), bearer, fallback, ops)
 	}
 	if ok {
 		tracked.modemGeneration = modem.generation()
-		previous, exists := c.connection(modem.id())
+		previous, exists := c.sessions.connection(modem.id())
 		if exists && previous.modemGeneration == tracked.modemGeneration &&
 			previous.bearerPath == tracked.bearerPath && previous.interfaceName == tracked.interfaceName &&
-			previous.profileID == modem.profileID() && previous.traffic != nil {
+			previous.activation == modem.simIdentity() && previous.traffic != nil {
 			tracked.traffic = previous.traffic
 			tracked.diagnostics = previous.diagnostics
 		} else {
-			c.startConnectionMonitoring(&tracked)
+			c.diagnostics.startConnectionMonitoring(&tracked)
 		}
 	}
 	return tracked, metric, ok, err
@@ -164,8 +164,8 @@ func recoverQualcomm410TrackedConnection(ctx context.Context, stateStore connect
 }
 
 func (c *Connector) cleanupConnectedBearer(ctx context.Context, modem internetModem, bearer *mmodem.Bearer, prefs Preferences) error {
-	if !c.qualcomm410SelectedFor(modem.id()) {
-		return cleanupBearer(ctx, c.persistence, modem.id(), bearer, prefs, c.routeOperationSet())
+	if !c.sessions.qualcomm410SelectedFor(modem.id()) {
+		return cleanupBearer(ctx, c.host.persistence, modem.id(), bearer, prefs, c.host.routeOperationSet())
 	}
 	interfaceName, err := bearer.Interface(ctx)
 	if err != nil {
@@ -194,12 +194,12 @@ func (c *Connector) cleanupConnectedBearer(ctx context.Context, modem internetMo
 	if !routeState.Found {
 		routes = nil
 	}
-	routeChanges, _, err := c.persistence.loadRouteStateForModem(ctx, modem.id(), interfaceName)
+	routeChanges, _, err := c.host.persistence.loadRouteStateForModem(ctx, modem.id(), interfaceName)
 	if err != nil {
 		return fmt.Errorf("load default route state: %w", err)
 	}
-	return cleanupAppliedWithRouteOps(ctx, c.persistence, trackedConnection{
+	return cleanupAppliedWithRouteOps(ctx, c.host.persistence, trackedConnection{
 		interfaceName: interfaceName, addresses: addresses, peers: peers,
 		routes: routes, routeChanges: routeChanges,
-	}, c.routeOperationSet())
+	}, c.host.routeOperationSet())
 }

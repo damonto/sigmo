@@ -27,7 +27,7 @@ func (c *Connector) RunDefaultRouteRecovery(ctx context.Context) error {
 			c.refreshDual(cleanup, true)
 			cancel()
 			return nil
-		case <-c.dualWake:
+		case <-c.recovery.dualWake:
 			c.refreshDual(ctx, false)
 		case <-ticker.C:
 			routeCtx, cancelRoutes := context.WithTimeout(ctx, connectionCleanupTimeout)
@@ -57,7 +57,7 @@ type routePromotion struct {
 	Added     []routeStateRoute `json:"added"`
 }
 
-func (c *Connector) loadRoutePromotion(ctx context.Context) (*routePromotion, error) {
+func (c *hostNetwork) loadRoutePromotion(ctx context.Context) (*routePromotion, error) {
 	var pending routePromotion
 	if err := c.state.Get(ctx, "system", routePromotionKey, &pending); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -69,7 +69,7 @@ func (c *Connector) loadRoutePromotion(ctx context.Context) (*routePromotion, er
 }
 
 func (c *Connector) beginRoutePromotion(ctx context.Context, modemID string, tracked trackedConnection) (*routePromotion, error) {
-	ops := c.routeOperationSet()
+	ops := c.host.routeOperationSet()
 	current, err := ops.defaultRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("list default routes: %w", err)
@@ -82,7 +82,7 @@ func (c *Connector) beginRoutePromotion(ctx context.Context, modemID string, tra
 	if c.state == nil {
 		return nil, nil
 	}
-	if pending, err := c.loadRoutePromotion(ctx); err != nil {
+	if pending, err := c.host.loadRoutePromotion(ctx); err != nil {
 		return nil, err
 	} else if pending != nil {
 		return nil, fmt.Errorf("%w: a previous route change is awaiting recovery", ErrDefaultRouteConflict)
@@ -104,7 +104,7 @@ func (c *Connector) beginRoutePromotion(ctx context.Context, modemID string, tra
 	return pending, nil
 }
 
-func (c *Connector) finishRoutePromotion(ctx context.Context) error {
+func (c *hostNetwork) finishRoutePromotion(ctx context.Context) error {
 	if err := c.state.Delete(ctx, "system", routePromotionKey); err != nil {
 		return fmt.Errorf("clear pending default route: %w", err)
 	}
@@ -112,7 +112,7 @@ func (c *Connector) finishRoutePromotion(ctx context.Context) error {
 }
 
 func (c *Connector) rollbackRoutePromotion(ctx context.Context, pending routePromotion) error {
-	ops := c.routeOperationSet()
+	ops := c.host.routeOperationSet()
 	id, err := ops.linkID(pending.Interface)
 	if errors.Is(err, os.ErrNotExist) && id.Boot == pending.Link.Boot {
 		return c.restoreOrphanedRouteState(ctx, pending.Modem, pending.Interface)
@@ -134,7 +134,7 @@ func (c *Connector) rollbackRoutePromotion(ctx context.Context, pending routePro
 	if err := deleteDefaultRoutesWithOps(existingDefaultRoutes(added, current), ops); err != nil {
 		return err
 	}
-	changes, found, err := c.persistence.loadRouteStateForModem(ctx, pending.Modem, pending.Interface)
+	changes, found, err := c.host.persistence.loadRouteStateForModem(ctx, pending.Modem, pending.Interface)
 	if err != nil {
 		return err
 	}
@@ -154,17 +154,17 @@ func (c *Connector) rollbackRoutePromotion(ctx context.Context, pending routePro
 		return err
 	}
 	if found {
-		return c.persistence.deleteRouteState(ctx, pending.Interface)
+		return c.host.persistence.deleteRouteState(ctx, pending.Interface)
 	}
 	return nil
 }
 
 func (c *Connector) restoreOrphanedRouteState(ctx context.Context, modemID, interfaceName string) error {
-	changes, found, err := c.persistence.loadRouteStateForModem(ctx, modemID, interfaceName)
+	changes, found, err := c.host.persistence.loadRouteStateForModem(ctx, modemID, interfaceName)
 	if err != nil || !found {
 		return err
 	}
-	ops := c.routeOperationSet()
+	ops := c.host.routeOperationSet()
 	routes, err := ops.defaultRoutes()
 	if err != nil {
 		return err
@@ -180,15 +180,15 @@ func (c *Connector) restoreOrphanedRouteState(ctx context.Context, modemID, inte
 	if err := c.syncDefaultRouteRestore(ctx, changes); err != nil {
 		return err
 	}
-	return c.persistence.deleteRouteState(ctx, interfaceName)
+	return c.host.persistence.deleteRouteState(ctx, interfaceName)
 }
 
 func (c *Connector) recoverDefaultRoutes(ctx context.Context) error {
 	if c.state == nil {
 		return nil
 	}
-	defer c.lockRoutes()()
-	pending, err := c.loadRoutePromotion(ctx)
+	defer c.host.lockRoutes()()
+	pending, err := c.host.loadRoutePromotion(ctx)
 	if err != nil {
 		return err
 	}
@@ -196,16 +196,16 @@ func (c *Connector) recoverDefaultRoutes(ctx context.Context) error {
 		if err := c.rollbackRoutePromotion(ctx, *pending); err != nil {
 			return err
 		}
-		if err := c.finishRoutePromotion(ctx); err != nil {
+		if err := c.host.finishRoutePromotion(ctx); err != nil {
 			return err
 		}
 	}
 
-	entries, err := c.persistence.loadAllRouteStates(ctx)
+	entries, err := c.host.persistence.loadAllRouteStates(ctx)
 	if err != nil {
 		return err
 	}
-	ops := c.routeOperationSet()
+	ops := c.host.routeOperationSet()
 	for name, entry := range entries {
 		if _, err := ops.linkID(name); errors.Is(err, os.ErrNotExist) {
 			if err := c.restoreOrphanedRouteState(ctx, entry.ModemID, name); err != nil {
@@ -217,14 +217,12 @@ func (c *Connector) recoverDefaultRoutes(ctx context.Context) error {
 }
 
 func (c *Connector) reconcileDefaultRouteOwners(ctx context.Context) error {
-	c.mu.Lock()
-	owners := c.routeOwnersLocked()
-	c.mu.Unlock()
+	owners := c.sessions.routeOwners()
 	maps.DeleteFunc(owners, func(_ string, tracked trackedConnection) bool { return !tracked.prefs.DefaultRoute })
 	if len(owners) == 0 {
 		return nil
 	}
-	ops := c.routeOperationSet()
+	ops := c.host.routeOperationSet()
 	routes, err := ops.defaultRoutes()
 	if err != nil {
 		return err
@@ -245,15 +243,15 @@ func (c *Connector) reconcileDefaultRouteOwners(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		c.mu.Lock()
+		c.sessions.mu.Lock()
 		c.setRouteOwnerLocked(modemID, updated)
-		c.modemStateLocked(modemID).cachePreferences(updated.profileID, updated.prefs)
-		c.mu.Unlock()
+		c.sessions.modemStateLocked(modemID).cachePreferences(updated.activation.ICCID, updated.prefs)
+		c.sessions.mu.Unlock()
 		slog.Warn("released conflicting system default route", "interface", tracked.interfaceName)
 		// Demotion can restore another owner's routes. Refresh the snapshot on
 		// the next pass before deciding whether that owner should be demoted.
-		err = c.saveInternetPreferences(ctx, updated.profileID, updated.prefs)
-		c.releaseSystemDNS(ctx, tracked.interfaceName)
+		err = c.saveInternetPreferences(ctx, updated.activation.ICCID, updated.prefs)
+		c.host.releaseSystemDNS(ctx, tracked.interfaceName)
 		return err
 	}
 	return nil

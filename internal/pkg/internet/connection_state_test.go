@@ -48,8 +48,8 @@ func TestDBConnectionStateProxy(t *testing.T) {
 				t.Fatalf("proxyInterfacesForModem() = %#v, want %#v", interfaces, []string{tt.interfaceName})
 			}
 
-			if err := state.deleteProxyState(ctx, tt.interfaceName); err != nil {
-				t.Fatalf("deleteProxyState() error = %v", err)
+			if err := state.deleteProxyStateForModem(ctx, tt.modemID, tt.interfaceName); err != nil {
+				t.Fatalf("delete proxy state: %v", err)
 			}
 			if _, ok, err := state.loadProxyStateForModem(ctx, tt.modemID, tt.interfaceName); err != nil || ok {
 				t.Fatalf("loadProxyStateForModem() after delete = ok %t, err %v; want false, nil", ok, err)

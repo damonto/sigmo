@@ -18,7 +18,7 @@ func (s *modemState) cachePreferences(profileID string, prefs Preferences) {
 	s.preferences = profilePreferences{profileID: profileID, prefs: normalizePreferences(prefs)}
 }
 
-func (c *Connector) cachedPreferences(modemID, profileID string) Preferences {
+func (c *modemSessions) cachedPreferences(modemID, profileID string) Preferences {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modems[modemID]
@@ -38,30 +38,38 @@ func (c *Connector) preferenceForProfile(ctx context.Context, modemID, profileID
 			return saved
 		}
 	}
-	return c.cachedPreferences(modemID, profileID)
+	return c.sessions.cachedPreferences(modemID, profileID)
 }
 
 func (c *Connector) clearAlwaysOnState(ctx context.Context, modem internetModem) error {
+	// Route handoff can update the same profile from another modem.
+	defer c.host.lockRoutes()()
 	modemID := modem.id()
 	profileID := modem.profileID()
-	prefs := c.preferenceForProfile(ctx, modemID, profileID)
+	prefs, found, err := c.loadInternetPreferences(ctx, profileID)
+	if err != nil {
+		return fmt.Errorf("read internet preferences before clearing always on: %w", err)
+	}
+	if !found {
+		prefs = c.sessions.cachedPreferences(modemID, profileID)
+	}
 	prefs.AlwaysOn = false
 	if err := c.saveInternetPreferences(ctx, profileID, prefs); err != nil {
 		return fmt.Errorf("clear always on state: %w", err)
 	}
-	c.setAlwaysOnPreferenceInMemory(modemID, profileID, prefs)
+	c.sessions.setAlwaysOnPreferenceInMemory(modemID, profileID, prefs)
 	return nil
 }
 
-func (c *Connector) setAlwaysOnPreferenceInMemory(modemID, profileID string, prefs Preferences) {
+func (c *modemSessions) setAlwaysOnPreferenceInMemory(modemID, profileID string, prefs Preferences) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	state := c.modemStateLocked(modemID)
-	if tracked := state.bearer; tracked != nil && tracked.profileID == profileID {
+	if tracked := state.bearer; tracked != nil && tracked.activation.ICCID == profileID {
 		tracked.prefs.AlwaysOn = false
 	}
-	if connection := state.qmap; connection != nil && connection.primary.tracked.profileID == profileID {
+	if connection := state.qmap; connection != nil && connection.primary.tracked.activation.ICCID == profileID {
 		updated := cloneQMAPConnection(connection)
 		updated.primary.tracked.prefs.AlwaysOn = false
 		state.qmap = updated
@@ -94,8 +102,8 @@ func (c *Connector) connectionPreferences(ctx context.Context, modem internetMod
 }
 
 func (c *Connector) bearerMigrationPreferences(ctx context.Context, modem internetModem, bearer *mmodem.Bearer) Preferences {
-	if tracked, ok := c.connection(modem.id()); ok && tracked.modemGeneration == modem.generation() &&
-		tracked.profileID == modem.profileID() && tracked.bearerPath == bearer.Path() {
+	if tracked, ok := c.sessions.connection(modem.id()); ok && tracked.modemGeneration == modem.generation() &&
+		tracked.activation == modem.simIdentity() && tracked.bearerPath == bearer.Path() {
 		return tracked.prefs
 	}
 	return recoverPreferences(ctx, bearer, c.savedPreference(ctx, modem))

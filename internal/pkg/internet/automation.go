@@ -23,7 +23,7 @@ func (c *Connector) WithAutomationConnection(ctx context.Context, modem *mmodem.
 	}
 	defer release()
 	access := modemAccess{modem: modem}
-	unlock, err := c.acquireModem(ctx, access.id())
+	unlock, err := c.sessions.acquireModem(ctx, access.id())
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (c *Connector) WithAutomationConnection(ctx context.Context, modem *mmodem.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 		defer cancel()
 		var err error
-		if c.qmapConnection(modem) != nil {
+		if c.sessions.qmapConnection(modem) != nil {
 			err = c.disconnectQMAPLocked(cleanup, modem)
 		} else {
 			err = c.disconnect(cleanup, access, false)
@@ -80,7 +80,7 @@ func (c *Connector) RestoreAutomationConnection(ctx context.Context, modem *mmod
 	}
 	defer release()
 	access := modemAccess{modem: modem}
-	unlock, err := c.acquireModem(ctx, access.id())
+	unlock, err := c.sessions.acquireModem(ctx, access.id())
 	if err != nil {
 		return err
 	}
@@ -103,8 +103,8 @@ func (c *Connector) RestoreAutomationConnection(ctx context.Context, modem *mmod
 }
 
 func (c *Connector) automationCurrent(ctx context.Context, access modemAccess) (*Connection, error) {
-	if connection := c.qmapConnection(access.modem); connection != nil {
-		if connection.primary.tracked.profileID != access.profileID() {
+	if connection := c.sessions.qmapConnection(access.modem); connection != nil {
+		if connection.primary.tracked.activation != access.simIdentity() {
 			return nil, ErrAutomationProfileChanged
 		}
 		return c.qmapConnectionResponse(access.id(), connection), nil

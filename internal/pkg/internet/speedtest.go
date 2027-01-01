@@ -93,10 +93,10 @@ func (c *Connector) runSpeedTest(ctx context.Context, modem *mmodem.Modem, iccid
 	if identity.ICCID != iccid || !modem.MatchesSIMActivation(identity) {
 		return SpeedTestStatus{}, mmodem.ErrSIMChanged
 	}
-	if !c.beginSpeedTest(iccid) {
+	if !c.diagnostics.beginSpeedTest(iccid) {
 		return SpeedTestStatus{}, ErrOperationInProgress
 	}
-	defer c.endSpeedTest(iccid)
+	defer c.diagnostics.endSpeedTest(iccid)
 	ctx, cancel := context.WithTimeout(ctx, size.timeout())
 	defer cancel()
 
@@ -139,7 +139,7 @@ func (c *Connector) withSpeedTestTarget(ctx context.Context, modem *mmodem.Modem
 	}
 	defer release()
 	access := modemAccess{modem: modem}
-	unlock, err := c.acquireModem(ctx, access.id())
+	unlock, err := c.sessions.acquireModem(ctx, access.id())
 	if err != nil {
 		return err
 	}
@@ -157,7 +157,7 @@ func (c *Connector) withSpeedTestTarget(ctx context.Context, modem *mmodem.Modem
 	return use(connection, diagnostics)
 }
 
-func (c *Connector) beginSpeedTest(iccid string) bool {
+func (c *diagnosticMonitor) beginSpeedTest(iccid string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, running := c.speedTests[iccid]; running {
@@ -170,7 +170,7 @@ func (c *Connector) beginSpeedTest(iccid string) bool {
 	return true
 }
 
-func (c *Connector) endSpeedTest(iccid string) {
+func (c *diagnosticMonitor) endSpeedTest(iccid string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.speedTests, iccid)

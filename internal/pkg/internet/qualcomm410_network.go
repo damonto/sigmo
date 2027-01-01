@@ -60,10 +60,10 @@ func systemQualcomm410NetworkOperations() qualcomm410NetworkOps {
 }
 
 func (c *Connector) configureConnectedBearer(ctx context.Context, modemID string, bearer *mmodem.Bearer, prefs Preferences) (trackedConnection, error) {
-	if c.qualcomm410SelectedFor(modemID) {
-		return configureQualcomm410Bearer(ctx, c.persistence, modemID, bearer, prefs)
+	if c.sessions.qualcomm410SelectedFor(modemID) {
+		return configureQualcomm410Bearer(ctx, c.host.persistence, modemID, bearer, prefs)
 	}
-	return configureBearer(ctx, c.persistence, modemID, bearer, prefs, c.routeOperationSet())
+	return configureBearer(ctx, c.host.persistence, modemID, bearer, prefs, c.host.routeOperationSet())
 }
 
 func configureQualcomm410Bearer(ctx context.Context, state connectionStateStore, modemID string, bearer *mmodem.Bearer, prefs Preferences) (trackedConnection, error) {

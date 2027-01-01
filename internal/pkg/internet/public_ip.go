@@ -40,7 +40,7 @@ func (c *Connector) Public(ctx context.Context, modem *mmodem.Modem) (PublicIPIn
 	access := modemAccess{modem: modem}
 	identity := modem.SIMIdentity()
 	lockCtx, cancel := context.WithTimeout(ctx, publicIPLockTimeout)
-	unlock, err := c.acquireModem(lockCtx, access.id())
+	unlock, err := c.sessions.acquireModem(lockCtx, access.id())
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {

@@ -29,7 +29,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
 					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
-				c.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
+				c.sessions.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
 			},
 			wantState: true,
 			wantPrefs: Preferences{APN: "internet", DefaultRoute: true, ProxyEnabled: true, AlwaysOn: true},
@@ -62,7 +62,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 				if err := c.saveInternetPreferences(t.Context(), profileID, Preferences{APN: "internet"}); err != nil {
 					t.Fatalf("saveInternetPreferences() error = %v", err)
 				}
-				c.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: Preferences{APN: "internet"}}}
+				c.sessions.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: Preferences{APN: "internet"}}}
 			},
 			wantPrefs: Preferences{APN: "internet"},
 		},
@@ -98,7 +98,7 @@ func TestConnectorAlwaysOnStatePolicy(t *testing.T) {
 			if got := restarted.savedPreference(t.Context(), active); !reflect.DeepEqual(got, Preferences{}) {
 				t.Fatalf("other SIM preferences = %+v, want defaults", got)
 			}
-			if got := c.cachedPreferences(modemID, profileID); !reflect.DeepEqual(got, tt.wantPrefs) {
+			if got := c.sessions.cachedPreferences(modemID, profileID); !reflect.DeepEqual(got, tt.wantPrefs) {
 				t.Fatalf("preference() = %#v, want %#v", got, tt.wantPrefs)
 			}
 		})
@@ -151,7 +151,7 @@ func TestAlwaysOnStateUsesCurrentProfile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewConnector() error = %v", err)
 			}
-			c.modems[tt.modem.id()] = &modemState{preferences: profilePreferences{profileID: tt.modem.profileID(), prefs: Preferences{APN: "runtime"}}}
+			c.sessions.modems[tt.modem.id()] = &modemState{preferences: profilePreferences{profileID: tt.modem.profileID(), prefs: Preferences{APN: "runtime"}}}
 			for profileID, prefs := range tt.states {
 				if err := c.saveInternetPreferences(t.Context(), profileID, prefs); err != nil {
 					t.Fatalf("saveInternetPreferences(%s) error = %v", profileID, err)
@@ -270,5 +270,28 @@ func TestRestoreAlwaysOnRespectsManualClear(t *testing.T) {
 	}
 	if ok {
 		t.Fatal("loadAlwaysOnStateForProfile() ok = true, want false")
+	}
+}
+
+func TestDisconnectPreservesUnreadablePreferences(t *testing.T) {
+	c, err := NewConnector(ConnectorConfig{State: testStore(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fakeInternetModem{modemID: "modem", iccidValue: "profile"}
+	saved := Preferences{APN: "existing-apn", AlwaysOn: true, CustomDNS: []string{"invalid-dns"}}
+	ctx := t.Context()
+	if err := c.state.Put(ctx, profileScope(m.profileID()), internetPreferencesKey, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.disconnect(ctx, m, true); !errors.Is(err, ErrInvalidCustomDNS) {
+		t.Errorf("disconnect error = %v, want invalid saved DNS", err)
+	}
+	var got Preferences
+	if err := c.state.Get(ctx, profileScope(m.profileID()), internetPreferencesKey, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, saved) {
+		t.Fatalf("disconnect overwrote saved preferences: %+v", got)
 	}
 }

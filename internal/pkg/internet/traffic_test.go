@@ -47,14 +47,14 @@ func TestSampleTrafficDistinguishesMissingLinkFromUnavailableCounters(t *testing
 		{name: "unavailable counters", readErr: errors.New("read failed"), connected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			connector := Connector{readLinkBytes: func(string) (netlink.LinkBytes, error) {
+			connector := Connector{diagnostics: diagnosticMonitor{readLinkBytes: func(string) (netlink.LinkBytes, error) {
 				return tc.link, tc.readErr
-			}}
+			}}}
 			tracked := trackedConnection{
 				interfaceName: "wwan0",
 				traffic:       &connectionTraffic{id: "session-1", last: netlink.LinkBytes{Index: 1}},
 			}
-			status := connector.readTraffic(tracked).status()
+			status := connector.diagnostics.readTraffic(tracked).status()
 			if status.Connected != tc.connected || status.Sample != nil {
 				t.Fatalf("sampleTraffic() = %+v, want connected=%t and no sample", status, tc.connected)
 			}
@@ -73,17 +73,17 @@ func TestDualDialTrafficDuringCounterLoss(t *testing.T) {
 	modem := &mmodem.Modem{EquipmentIdentifier: "modem-1"}
 	counts := map[string]netlink.LinkBytes{"primary": {Index: 1}, "secondary": {Index: 2}}
 	var readErr error
-	c := &Connector{readLinkBytes: func(name string) (netlink.LinkBytes, error) {
+	c := &Connector{diagnostics: diagnosticMonitor{readLinkBytes: func(name string) (netlink.LinkBytes, error) {
 		if name == "secondary" && readErr != nil {
 			return netlink.LinkBytes{}, readErr
 		}
 		return counts[name], nil
-	}}
+	}}}
 	pdn := func(name, addr string) qmapPDN {
 		monitor := &pdnMonitor{}
 		monitor.ipv4.Store(pdnOnline)
 		return qmapPDN{monitor: monitor, tracked: trackedConnection{
-			interfaceName: name, traffic: c.startConnectionTraffic(name),
+			activation: modem.SIMIdentity(), interfaceName: name, traffic: c.diagnostics.startConnectionTraffic(name),
 			addresses: []netip.Prefix{netip.MustParsePrefix(addr)},
 		}}
 	}
@@ -91,7 +91,7 @@ func TestDualDialTrafficDuringCounterLoss(t *testing.T) {
 		secondary: pdn("secondary", "10.0.0.2/32"), ipv4: ecmpPolicy{status: DialActive},
 	}}
 	q.primary.tracked.traffic.started = time.Now().Add(-time.Minute)
-	c.modemStateLocked(modem.EquipmentIdentifier).qmap = q
+	c.sessions.modemStateLocked(modem.EquipmentIdentifier).qmap = q
 	counts["primary"] = netlink.LinkBytes{Index: 1, RXBytes: 100, TXBytes: 20}
 	counts["secondary"] = netlink.LinkBytes{Index: 2, RXBytes: 200, TXBytes: 40}
 	sessionID := q.primary.tracked.sessionID()

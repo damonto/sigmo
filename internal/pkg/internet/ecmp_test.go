@@ -232,14 +232,14 @@ func checkECMPRecovery(t *testing.T, c *Connector, lease *ecmpLease) {
 	d := &dualConnection{}
 
 	d.policy(lease.Group.Family).lease = lease
-	c.modems = map[string]*modemState{"active": {qmap: &qmapConnection{dual: d}}}
+	c.sessions.modems = map[string]*modemState{"active": {qmap: &qmapConnection{dual: d}}}
 	if err := c.recoverECMP(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := lease.check(true); err != nil {
 		t.Fatal("recovery removed an active policy", err)
 	}
-	c.modems = nil
+	c.sessions.modems = nil
 	if err := c.recoverECMP(ctx); err != nil {
 		t.Fatal(err)
 	}

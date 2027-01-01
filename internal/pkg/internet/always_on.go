@@ -15,8 +15,9 @@ const (
 	alwaysOnRestoreTimeout  = 30 * time.Second
 )
 
+// RunAlwaysOn reconciles Internet sessions and restores only saved Always On connections.
 func (c *Connector) RunAlwaysOn(ctx context.Context, registry *mmodem.Registry) {
-	c.restoreAlwaysOnModems(ctx, registry)
+	c.reconcileModems(ctx, registry)
 
 	ticker := time.NewTicker(alwaysOnMonitorInterval)
 	defer ticker.Stop()
@@ -24,15 +25,15 @@ func (c *Connector) RunAlwaysOn(ctx context.Context, registry *mmodem.Registry) 
 		select {
 		case <-ctx.Done():
 			return
-		case modem := <-c.alwaysOnRestore:
-			c.restoreAlwaysOnModem(ctx, modem)
+		case modem := <-c.recovery.alwaysOnRestore:
+			c.reconcileModem(ctx, modem)
 		case <-ticker.C:
-			c.restoreAlwaysOnModems(ctx, registry)
+			c.reconcileModems(ctx, registry)
 		}
 	}
 }
 
-func (c *Connector) restoreAlwaysOnModems(ctx context.Context, registry *mmodem.Registry) {
+func (c *Connector) reconcileModems(ctx context.Context, registry *mmodem.Registry) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
@@ -42,11 +43,11 @@ func (c *Connector) restoreAlwaysOnModems(ctx context.Context, registry *mmodem.
 		return
 	}
 	for _, modem := range modems {
-		c.restoreAlwaysOnModem(ctx, modem)
+		c.reconcileModem(ctx, modem)
 	}
 }
 
-func (c *Connector) requestAlwaysOnRestore(modem *mmodem.Modem) {
+func (c *connectionRecovery) requestAlwaysOnRestore(modem *mmodem.Modem) {
 	if modem == nil {
 		return
 	}
@@ -58,20 +59,20 @@ func (c *Connector) requestAlwaysOnRestore(modem *mmodem.Modem) {
 	}
 }
 
-func (c *Connector) restoreAlwaysOnModem(ctx context.Context, modem *mmodem.Modem) {
+func (c *Connector) reconcileModem(ctx context.Context, modem *mmodem.Modem) {
 	if modem == nil || ctx.Err() != nil {
 		return
 	}
 	restoreCtx, cancel := context.WithTimeout(ctx, alwaysOnRestoreTimeout)
 	defer cancel()
 	if err := c.restoreAlwaysOn(restoreCtx, modem); err != nil {
-		slog.Warn("restore internet always on connection", "imei", modem.EquipmentIdentifier, "error", err)
+		slog.Warn("reconcile internet connection", "imei", modem.EquipmentIdentifier, "error", err)
 	}
 }
 
 func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) error {
 	access := modemAccess{modem: modem}
-	lock := c.modemLock(access.id())
+	lock := c.sessions.modemLock(access.id())
 	// A busy modem can wait for the next pass. Read the active card's settings
 	// under the same lock used by manual connect and disconnect.
 	if !lock.TryAcquire(1) {
@@ -79,22 +80,35 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 	}
 	defer lock.Release(1)
 	target := modem.SIMIdentity()
-	prefs, ok, err := c.loadAlwaysOnStateForProfile(ctx, target.ICCID)
+	prefs, alwaysOn, err := c.loadAlwaysOnStateForProfile(ctx, target.ICCID)
 	if err != nil {
 		return fmt.Errorf("load always on state: %w", err)
 	}
-	if !ok || !modem.MatchesSIMActivation(target) {
+	if !access.matches(target) {
 		return nil
+	}
+	if !alwaysOn {
+		// Keep manual sessions under observation too, but don't open an
+		// adapter or touch host state for an idle modem on every pass.
+		if c.sessions.qmapConnection(modem) != nil {
+			return nil
+		}
+		tracked, found := c.sessions.connection(access.id())
+		if found {
+			prefs = tracked.prefs
+		} else {
+			if modem.Snapshot().Status.OwnBearers == 0 {
+				return nil
+			}
+			prefs = c.preferenceForProfile(ctx, access.id(), target.ICCID)
+		}
 	}
 	airplaneMode, err := c.airplaneModeEnabled(ctx, modem)
-	if err != nil || airplaneMode {
+	if err != nil || airplaneMode || !access.matches(target) {
 		return err
 	}
-	if !modem.MatchesSIMActivation(target) {
-		return nil
-	}
-	if prefs.DualDialEnabled || access.modem.PrimaryPortType() == wwanmodem.PortQMI && c.qmapEnabledFor(access.id()) {
-		if q := c.qmapConnectionFor(access.id(), access.generation(), target.ICCID); q != nil {
+	if alwaysOn && (prefs.DualDialEnabled || modem.PrimaryPortType() == wwanmodem.PortQMI && c.sessions.qmapEnabledFor(access.id())) {
+		if q := c.sessions.qmapConnectionFor(access.id(), access.generation(), target); q != nil {
 			if q.dual != nil && q.primary.tracked.prefs.AlwaysOn {
 				return q.dual.retrySecond(ctx, c, q)
 			}
@@ -103,27 +117,7 @@ func (c *Connector) restoreAlwaysOn(ctx context.Context, modem *mmodem.Modem) er
 		_, err := c.connectLocked(ctx, access, target, prefs, connectPersistent)
 		return err
 	}
-	current, err := currentBearer(ctx, access)
-	if err != nil {
-		return err
-	}
-	if current.bearer != nil && current.connected {
-		if !modem.MatchesSIMActivation(target) {
-			return nil
-		}
-		if tracked, ok := c.connection(access.id()); ok &&
-			tracked.modemGeneration == access.generation() && tracked.profileID == target.ICCID &&
-			tracked.bearerPath == current.bearer.Path() && tracked.prefs.AlwaysOn {
-			return nil
-		}
-		return c.recoverAlwaysOn(ctx, access, current.bearer, target.ICCID, prefs)
-	}
-
-	if !modem.MatchesSIMActivation(target) {
-		return nil
-	}
-	_, err = c.connectBearerLocked(ctx, access, target, prefs, connectPersistent)
-	return err
+	return c.reconcileBearer(ctx, access, target, prefs, alwaysOn)
 }
 
 func (c *Connector) loadAlwaysOnStateForProfile(ctx context.Context, profileID string) (Preferences, bool, error) {
@@ -132,27 +126,4 @@ func (c *Connector) loadAlwaysOnStateForProfile(ctx context.Context, profileID s
 		return Preferences{}, false, err
 	}
 	return prefs, true, nil
-}
-
-func (c *Connector) recoverAlwaysOn(ctx context.Context, modem internetModem, bearer *mmodem.Bearer, profileID string, prefs Preferences) error {
-	defer c.lockRoutes()()
-	modemID := modem.id()
-	tracked, _, ok, err := c.recoverConnectedBearer(ctx, modem, bearer, prefs)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrUnsupportedIPMethod
-	}
-	tracked.profileID = profileID
-	tracked.prefs.AlwaysOn = true
-	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), tracked.prefs); err != nil {
-		return err
-	}
-	if err := c.saveInternetPreferences(ctx, profileID, tracked.prefs); err != nil {
-		return fmt.Errorf("sync always on state: %w", err)
-	}
-	c.adoptSystemDNS(ctx, modemID, tracked)
-	c.storeBearerAndPreferences(modemID, tracked)
-	return nil
 }

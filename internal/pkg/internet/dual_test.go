@@ -165,28 +165,28 @@ func TestSecondarySessionAndTraffic(t *testing.T) {
 				return
 			}
 			counts := map[string]netlink.LinkBytes{"pdn1": {Index: 1}, "pdn2": {Index: 2}}
-			c.readLinkBytes = func(name string) (netlink.LinkBytes, error) {
+			c.diagnostics.readLinkBytes = func(name string) (netlink.LinkBytes, error) {
 				link, ok := counts[name]
 				if !ok {
 					return netlink.LinkBytes{}, netlink.ErrInterfaceNotFound
 				}
 				return link, nil
 			}
-			q.primary.tracked = trackedConnection{interfaceName: "pdn1", traffic: c.startConnectionTraffic("pdn1")}
-			d.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.startConnectionTraffic("pdn2")}
+			q.primary.tracked = trackedConnection{interfaceName: "pdn1", traffic: c.diagnostics.startConnectionTraffic("pdn1")}
+			d.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.diagnostics.startConnectionTraffic("pdn2")}
 			q.primary.monitor = &pdnMonitor{}
 			d.secondary.monitor = &pdnMonitor{}
 			q.primary.monitor.ipv4.Store(pdnOnline)
 			d.secondary.monitor.ipv4.Store(pdnOnline)
 			counts["pdn1"] = netlink.LinkBytes{Index: 1, RXBytes: 100, TXBytes: 50}
 			counts["pdn2"] = netlink.LinkBytes{Index: 2, RXBytes: 200, TXBytes: 25}
-			result := c.readQMAPTraffic(q).status()
+			result := c.diagnostics.readQMAPTraffic(q).status()
 			if result.Sample.RXBytes != 300 || result.Sample.TXBytes != 75 || result.DualDial.Primary.RXBytes != 100 || result.DualDial.Secondary.TXBytes != 25 {
 				t.Fatal(result.Sample, result.DualDial)
 			}
 			route := netlink.DefaultRoute{Interface: "pdn1", Family: netlink.FamilyIPv4, Source: netip.MustParseAddr("10.0.0.2"), Metric: 1000}
 			q.primary.tracked.routes = []netlink.DefaultRoute{route}
-			c.routes.defaultRoutes = func() ([]netlink.DefaultRoute, error) {
+			c.host.routes.defaultRoutes = func() ([]netlink.DefaultRoute, error) {
 				return []netlink.DefaultRoute{route, {Interface: "ens18", Family: netlink.FamilyIPv4}}, nil
 			}
 			d.reconcile(t.Context(), c, q)
@@ -200,7 +200,7 @@ func TestSecondarySessionAndTraffic(t *testing.T) {
 			}
 			delete(counts, "pdn2")
 			counts["pdn1"] = netlink.LinkBytes{Index: 1, RXBytes: 120, TXBytes: 55}
-			offline := c.readQMAPTraffic(q).status()
+			offline := c.diagnostics.readQMAPTraffic(q).status()
 			if offline.Sample == nil || offline.Sample.RXBytes != 320 || offline.Sample.TXBytes != 80 {
 				t.Fatalf("session totals with the secondary mux missing = %+v", offline)
 			}
@@ -211,7 +211,7 @@ func TestSecondarySessionAndTraffic(t *testing.T) {
 				if err := d.closeSecond(t.Context(), c); err != nil {
 					t.Fatal(err)
 				}
-				current := c.readQMAPTraffic(q).status()
+				current := c.diagnostics.readQMAPTraffic(q).status()
 				path := current.DualDial.Secondary
 				if path.Connected || path.InterfaceName != "" || path.RXBytes != 240 || path.TXBytes != 30 {
 					t.Fatalf("released secondary path = %+v", path)
@@ -222,17 +222,17 @@ func TestSecondarySessionAndTraffic(t *testing.T) {
 			}
 			// A replacement mux gets its own baseline even when the kernel reuses its name.
 			counts["pdn2"] = netlink.LinkBytes{Index: 3, RXBytes: 1000, TXBytes: 400}
-			d.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.startConnectionTraffic("pdn2")}
+			d.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.diagnostics.startConnectionTraffic("pdn2")}
 			counts["pdn2"] = netlink.LinkBytes{Index: 3, RXBytes: 1020, TXBytes: 410}
-			current := c.readQMAPTraffic(q).status()
+			current := c.diagnostics.readQMAPTraffic(q).status()
 			if current.SessionID != result.SessionID || current.Sample == nil || current.Sample.RXBytes != 380 || current.Sample.TXBytes != 95 {
 				t.Fatalf("session totals after secondary redial = %+v", current)
 			}
 			// Starting a new primary session clears both paths' accumulated bytes.
 			next := &qmapConnection{dual: &dualConnection{}}
-			next.primary.tracked = trackedConnection{interfaceName: "pdn1", traffic: c.startConnectionTraffic("pdn1")}
-			next.dual.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.startConnectionTraffic("pdn2")}
-			current = c.readQMAPTraffic(next).status()
+			next.primary.tracked = trackedConnection{interfaceName: "pdn1", traffic: c.diagnostics.startConnectionTraffic("pdn1")}
+			next.dual.secondary.tracked = trackedConnection{interfaceName: "pdn2", traffic: c.diagnostics.startConnectionTraffic("pdn2")}
+			current = c.diagnostics.readQMAPTraffic(next).status()
 			if current.SessionID == result.SessionID || current.Sample == nil || current.Sample.RXBytes != 0 || current.Sample.TXBytes != 0 {
 				t.Fatalf("new session inherited traffic: %+v", current)
 			}

@@ -92,8 +92,8 @@ func newDNSConnector(t *testing.T, resolver *testSystemDNS, routes *[]netlink.De
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.systemDNS = resolver
-	c.routes = defaultRouteOps{
+	c.host.systemDNS = resolver
+	c.host.routes = defaultRouteOps{
 		linkID:        resolver.linkID,
 		defaultRoutes: func() ([]netlink.DefaultRoute, error) { return slices.Clone(*routes), nil },
 		addDefaultRoute: func(route netlink.DefaultRoute) error {
@@ -140,13 +140,13 @@ func TestBearerCleanupReleasesDNSDespiteProxyError(t *testing.T) {
 	tracked := dnsTestConnection(route, "10.0.0.53")
 	tracked.modemGeneration = modem.generation()
 	tracked.prefs.DefaultRoute = true
-	c.storeBearerAndPreferences(modem.id(), tracked)
-	c.configureDefaultRouteDNS(ctx, modem.id(), tracked)
+	c.sessions.storeBearerAndPreferences(modem.id(), tracked)
+	c.host.configureDefaultRouteDNS(ctx, modem.id(), tracked)
 	if !dnsConfigured(resolver.configs[1]) {
 		t.Fatal("test requires active DNS")
 	}
 	want := errors.New("proxy cleanup")
-	c.persistence = proxyCleanupErrorStore{connectionStateStore: c.persistence, err: want}
+	c.host.persistence = proxyCleanupErrorStore{connectionStateStore: c.host.persistence, err: want}
 	if err := c.disconnect(ctx, modem, false); !errors.Is(err, want) {
 		t.Fatalf("disconnect() = %v, want proxy failure", err)
 	}
@@ -163,7 +163,7 @@ func TestSystemDNSUpdatesCurrentOwner(t *testing.T) {
 	c := newDNSConnector(t, resolver, &routes)
 	tracked := dnsTestConnection(route, "10.0.0.53")
 	tracked.prefs.DefaultRoute = true
-	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	c.host.configureDefaultRouteDNS(ctx, "modem", tracked)
 	assertServers := func(want ...netip.Addr) {
 		t.Helper()
 		if got := resolver.configs[1].servers; !slices.Equal(got, want) {
@@ -175,27 +175,27 @@ func TestSystemDNSUpdatesCurrentOwner(t *testing.T) {
 	assertServers(carrier)
 	tracked.prefs.CustomDNS = []string{custom.String(), "2001:db8::53"}
 	resolver.failAfterServerWrite = true
-	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	c.host.configureDefaultRouteDNS(ctx, "modem", tracked)
 	assertServers(carrier)
-	state, err := c.loadSystemDNS(ctx)
+	state, err := c.host.loadSystemDNS(ctx)
 	if err != nil || state.Pending != nil || len(state.Owners) != 1 || !slices.Equal(state.Owners[0].Servers, []netip.Addr{carrier}) {
 		t.Fatalf("DNS state after rollback = %+v, %v", state, err)
 	}
-	c.storeBearerAndPreferences("modem", tracked)
+	c.sessions.storeBearerAndPreferences("modem", tracked)
 	if err := c.recoverSystemDNS(ctx); err != nil {
 		t.Fatal(err)
 	}
 	assertServers(custom)
 	tracked.prefs.CustomDNS = []string{"2001:db8::53"}
-	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	c.host.configureDefaultRouteDNS(ctx, "modem", tracked)
 	assertServers()
 	tracked.prefs.CustomDNS = nil
-	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	c.host.configureDefaultRouteDNS(ctx, "modem", tracked)
 	assertServers(carrier)
 	vpn := linkDNS{servers: []netip.Addr{netip.MustParseAddr("192.0.2.53")}, domains: []dnsDomain{rootDNSDomain}}
 	resolver.configs[2] = vpn
 	tracked.prefs.CustomDNS = []string{custom.String()}
-	c.configureDefaultRouteDNS(ctx, "modem", tracked)
+	c.host.configureDefaultRouteDNS(ctx, "modem", tracked)
 	assertServers()
 	if got := resolver.configs[2]; !slices.Equal(got.servers, vpn.servers) || !slices.Equal(got.domains, vpn.domains) {
 		t.Fatalf("VPN DNS changed: %+v", got)
@@ -211,14 +211,14 @@ func TestSystemDNSUpdatesPreviousOwnerWithoutTakingOver(t *testing.T) {
 	c := newDNSConnector(t, resolver, &routes)
 	first := dnsTestConnection(ipv4, "10.0.0.53")
 	second := dnsTestConnection(ipv6, "2001:db8::53")
-	c.configureDefaultRouteDNS(ctx, "first", first)
-	c.configureDefaultRouteDNS(ctx, "second", second)
+	c.host.configureDefaultRouteDNS(ctx, "first", first)
+	c.host.configureDefaultRouteDNS(ctx, "second", second)
 	first.prefs.CustomDNS = []string{"9.9.9.9"}
-	c.refreshDefaultRouteDNS(ctx, "first", first)
+	c.host.refreshDefaultRouteDNS(ctx, "first", first)
 	if dnsConfigured(resolver.configs[1]) || !slices.Equal(resolver.configs[2].servers, []netip.Addr{netip.MustParseAddr("2001:db8::53")}) {
 		t.Fatalf("updating the previous owner took over host DNS: %+v", resolver.configs)
 	}
-	c.releaseSystemDNS(ctx, second.interfaceName)
+	c.host.releaseSystemDNS(ctx, second.interfaceName)
 	if dnsConfigured(resolver.configs[2]) || !slices.Equal(resolver.configs[1].servers, []netip.Addr{netip.MustParseAddr("9.9.9.9")}) {
 		t.Fatalf("updated DNS was not restored: %+v", resolver.configs)
 	}
@@ -264,7 +264,7 @@ func TestDefaultRouteDoesNotRequireDNS(t *testing.T) {
 			if got := resolver.configs[2]; !slices.Equal(got.servers, hostDNS.servers) || !slices.Equal(got.domains, hostDNS.domains) {
 				t.Fatalf("host DNS changed: %+v", got)
 			}
-			state, err := c.loadSystemDNS(t.Context())
+			state, err := c.host.loadSystemDNS(t.Context())
 			if err != nil || state.Pending != nil || len(state.Owners) != 0 {
 				t.Fatalf("rollback state = %+v, %v", state, err)
 			}
@@ -284,11 +284,11 @@ func TestDefaultRouteRollbackRetriesIncompleteRouteRestoration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.storeBearerAndPreferences("a", active)
+	c.sessions.storeBearerAndPreferences("a", active)
 
-	addRoute := c.routes.addDefaultRoute
+	addRoute := c.host.routes.addDefaultRoute
 	canRestoreA := false
-	c.routes.addDefaultRoute = func(route netlink.DefaultRoute) error {
+	c.host.routes.addDefaultRoute = func(route netlink.DefaultRoute) error {
 		if route.Metric == defaultRouteMetric && (route.Interface == b.Interface || !canRestoreA) {
 			return errors.New("host temporarily rejected the preferred route")
 		}
@@ -297,7 +297,7 @@ func TestDefaultRouteRollbackRetriesIncompleteRouteRestoration(t *testing.T) {
 	if _, err := c.updateTrackedDefaultRoute(ctx, "b", dnsTestConnection(b, "10.0.0.54"), true); err == nil {
 		t.Fatal("promotion succeeded despite route write failure")
 	}
-	pending, err := c.loadRoutePromotion(ctx)
+	pending, err := c.host.loadRoutePromotion(ctx)
 	if err != nil || pending == nil {
 		t.Fatalf("pending rollback = %+v, %v", pending, err)
 	}
@@ -309,7 +309,7 @@ func TestDefaultRouteRollbackRetriesIncompleteRouteRestoration(t *testing.T) {
 	if len(routes) != 2 || !defaultRouteExists(active.routes[0], routes) || !defaultRouteExists(b, routes) {
 		t.Fatalf("restored routes = %+v, want previous routes and metrics", routes)
 	}
-	pending, err = c.loadRoutePromotion(ctx)
+	pending, err = c.host.loadRoutePromotion(ctx)
 	if err != nil || pending != nil {
 		t.Fatalf("recovered route state = %+v, %v", pending, err)
 	}
@@ -320,18 +320,18 @@ func TestDefaultRouteRecoveryWithoutDNS(t *testing.T) {
 	cellular := dnsTestRoute("wwan0", netlink.FamilyIPv4, secondaryRouteMetric)
 	routes := []netlink.DefaultRoute{cellular}
 	connector := newDNSConnector(t, newTestSystemDNS(cellular.Interface), &routes)
-	connector.systemDNS = nil
+	connector.host.systemDNS = nil
 	active, err := connector.updateTrackedDefaultRoute(ctx, "modem", dnsTestConnection(cellular, ""), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	connector.storeBearerAndPreferences("modem", active)
+	connector.sessions.storeBearerAndPreferences("modem", active)
 	wired := dnsTestRoute("eth0", netlink.FamilyIPv4, 1)
 	routes = append(routes, wired)
 	if err := connector.recoverDefaultRoutes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	current, _ := connector.connection("modem")
+	current, _ := connector.sessions.connection("modem")
 	if current.prefs.DefaultRoute || len(routes) != 2 || !defaultRouteExists(cellular, routes) || !defaultRouteExists(wired, routes) {
 		t.Fatalf("route recovery without DNS = %+v, configured default = %t", routes, current.prefs.DefaultRoute)
 	}
@@ -347,7 +347,7 @@ func TestSystemDNSHandoffAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.storeBearerAndPreferences("a", aTracked)
+	c.sessions.storeBearerAndPreferences("a", aTracked)
 	bTracked, err := updateTestDefaultRoute(t.Context(), c, "b", dnsTestConnection(b, "10.0.0.54"), true)
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +373,7 @@ func TestSystemDNSPendingCrashRecovery(t *testing.T) {
 	resolver := newTestSystemDNS(route.Interface)
 	c := newDNSConnector(t, resolver, &routes)
 	tracked := dnsTestConnection(route, "10.0.0.53")
-	state, err := c.beginSystemDNS(t.Context(), "modem", tracked)
+	state, err := c.host.beginSystemDNS(t.Context(), "modem", tracked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestSystemDNSPendingCrashRecovery(t *testing.T) {
 	if !slices.Equal(routes, []netlink.DefaultRoute{route}) || dnsConfigured(resolver.configs[1]) {
 		t.Fatalf("recovered routes %+v and DNS %+v", routes, resolver.configs)
 	}
-	state, err = c.loadSystemDNS(t.Context())
+	state, err = c.host.loadSystemDNS(t.Context())
 	if err != nil || state.Pending != nil {
 		t.Fatalf("recovered state = %+v, %v", state, err)
 	}
@@ -402,7 +402,7 @@ func TestSystemDNSRetryDoesNotRecreateRoutesAfterDisconnect(t *testing.T) {
 	if err != nil || !updated.prefs.DefaultRoute {
 		t.Fatalf("DNS cleanup error prevented default route: %+v, %v", updated, err)
 	}
-	state, err := c.loadSystemDNS(ctx)
+	state, err := c.host.loadSystemDNS(ctx)
 	if err != nil || state.Pending == nil {
 		t.Fatalf("pending DNS cleanup = %+v, %v", state, err)
 	}
@@ -451,13 +451,13 @@ func TestSystemDNSYieldsToVPNWithoutChangingRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.storeBearerAndPreferences("modem", tracked)
+	c.sessions.storeBearerAndPreferences("modem", tracked)
 	vpnDNS := []netip.Addr{netip.MustParseAddr("192.0.2.53")}
 	resolver.configs[2] = linkDNS{servers: vpnDNS, domains: []dnsDomain{rootDNSDomain}}
 	if err := c.recoverSystemDNS(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	current, _ := c.connection("modem")
+	current, _ := c.sessions.connection("modem")
 	if !current.prefs.DefaultRoute || !slices.Equal(routes, tracked.routes) || dnsConfigured(resolver.configs[1]) {
 		t.Fatalf("DNS handoff changed the preferred route or kept cellular DNS: %+v, %+v", routes, resolver.configs[1])
 	}
@@ -477,7 +477,7 @@ func TestSystemDNSKeepsResolverOverridesOnRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.storeBearerAndPreferences("modem", tracked)
+	c.sessions.storeBearerAndPreferences("modem", tracked)
 
 	// Another network manager configures the same address with TLS metadata.
 	resolver.configs, err = decodeResolvedDNS(map[string]dbus.Variant{
@@ -492,7 +492,7 @@ func TestSystemDNSKeepsResolverOverridesOnRelease(t *testing.T) {
 	if err := c.recoverSystemDNS(ctx); err != nil {
 		t.Fatal(err)
 	}
-	current, _ := c.connection("modem")
+	current, _ := c.sessions.connection("modem")
 	if !current.prefs.DefaultRoute || !slices.Equal(routes, tracked.routes) {
 		t.Fatalf("cellular route changed: %+v", routes)
 	}
@@ -515,7 +515,7 @@ func TestSystemDNSKeepsIPv6WhenIPv4RouteLosesPreference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.storeBearerAndPreferences("modem", tracked)
+	c.sessions.storeBearerAndPreferences("modem", tracked)
 	routes = append(routes, dnsTestRoute("eth0", netlink.FamilyIPv4, 1))
 	if err := c.recoverDefaultRoutes(ctx); err != nil {
 		t.Fatal(err)
@@ -523,12 +523,12 @@ func TestSystemDNSKeepsIPv6WhenIPv4RouteLosesPreference(t *testing.T) {
 	if err := c.recoverSystemDNS(ctx); err != nil {
 		t.Fatal(err)
 	}
-	current, _ := c.connection("modem")
+	current, _ := c.sessions.connection("modem")
 	if !current.prefs.DefaultRoute || !dnsConfigured(resolver.configs[1]) {
 		t.Fatalf("reconciliation removed the IPv6 default and DNS: %+v, %+v", routes, resolver.configs[1])
 	}
 	current.prefs.CustomDNS = []string{"2001:db8::54"}
-	c.refreshDefaultRouteDNS(ctx, "modem", current)
+	c.host.refreshDefaultRouteDNS(ctx, "modem", current)
 	if got := resolver.configs[1].servers; !slices.Equal(got, []netip.Addr{netip.MustParseAddr("2001:db8::54")}) {
 		t.Fatalf("host DNS = %v, want the IPv6 override", got)
 	}

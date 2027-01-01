@@ -29,6 +29,11 @@ type qmapConnection struct {
 	dual       *dualConnection
 }
 
+func (c *qmapConnection) usesInterface(name string) bool {
+	return name != "" && (c.primary.tracked.interfaceName == name ||
+		c.dual != nil && c.dual.secondary.tracked.interfaceName == name)
+}
+
 // A PDN owns the WDS sessions for one mux. Preference updates copy the
 // host configuration, but share the running monitor and the same sessions.
 type qmapPDN struct {
@@ -113,11 +118,11 @@ func (c *Connector) removeQMAPMuxes(modem *mmodem.Modem, muxIDs ...uint8) error 
 	return c.qmapOperationSet().removeMuxes(modem, muxIDs...)
 }
 
-func (c *Connector) qmapConnection(modem *mmodem.Modem) *qmapConnection {
+func (c *modemSessions) qmapConnection(modem *mmodem.Modem) *qmapConnection {
 	if modem == nil {
 		return nil
 	}
-	return c.qmapConnectionFor(modem.EquipmentIdentifier, modem.Generation(), modem.SIMIdentity().ICCID)
+	return c.qmapConnectionFor(modem.EquipmentIdentifier, modem.Generation(), modem.SIMIdentity())
 }
 
 func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.Modem, target mmodem.SIMIdentity, prefs Preferences, mode connectionMode) (*Connection, error) {
@@ -173,7 +178,7 @@ func (c *Connector) connectQMAPSessionLocked(ctx context.Context, modem *mmodem.
 		if familyErr == nil {
 			familyErr = errors.New("QMAP Internet has no available data family")
 		}
-		return nil, errors.Join(familyErr, closeErr, c.releaseQMAP(ctx, setup.qmap))
+		return nil, errors.Join(familyErr, closeErr, c.releaseQMAP(ctx, setup.qmap, nil))
 	}
 	if dual := setup.qmap.dual; dual != nil {
 		dual.openSecond(ctx, c, setup.qmap, setup.prefs)
@@ -200,7 +205,7 @@ func (p *qmapPDN) addFamily(result qmapSessionResult) error {
 }
 
 func (p *qmapPDN) configure(ctx context.Context, c *Connector, modemID string, prefs Preferences) error {
-	tracked, err := c.qmapOperationSet().configureNetwork(ctx, c.persistence, modemID, prefs, p.link, c.routeOperationSet())
+	tracked, err := c.qmapOperationSet().configureNetwork(ctx, c.host.persistence, modemID, prefs, p.link, c.host.routeOperationSet())
 	if err != nil {
 		return err
 	}
@@ -209,37 +214,46 @@ func (p *qmapPDN) configure(ctx context.Context, c *Connector, modemID string, p
 }
 
 func (c *Connector) disconnectQMAPLocked(ctx context.Context, modem *mmodem.Modem) error {
-	defer c.lockRoutes()()
-	c.mu.Lock()
-	state := c.modems[modem.EquipmentIdentifier]
+	defer c.host.lockRoutes()()
+	c.sessions.mu.Lock()
+	state := c.sessions.modems[modem.EquipmentIdentifier]
 	if state == nil || state.qmap == nil {
-		c.mu.Unlock()
+		c.sessions.mu.Unlock()
 		return nil
 	}
 	connection := state.qmap
 	state.qmap = nil
-	c.mu.Unlock()
-	return c.releaseQMAP(ctx, connection)
+	c.sessions.mu.Unlock()
+	return c.releaseQMAP(ctx, connection, nil)
 }
 
 // releaseQMAP tears down a detached connection in reverse acquisition order.
-// All paths, including partial setup, must release sessions before the mux.
-func (c *Connector) releaseQMAP(ctx context.Context, connection *qmapConnection) error {
+// A replacement bearer may already own the proxy, interface and parent.
+func (c *Connector) releaseQMAP(ctx context.Context, connection *qmapConnection, retained *trackedConnection) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 	defer cancel()
 	modem := connection.modem
 	tracked := connection.primary.tracked
 	tracked.diagnostics.retire()
+	var keepInterface string
+	if retained != nil {
+		keepInterface = retained.interfaceName
+	}
 	var dualErr, proxyErr, muxErr error
 	if connection.dual != nil {
-		dualErr = connection.dual.release(ctx, c)
+		dualErr = connection.dual.release(ctx, c, keepInterface)
 	}
-	if modem != nil && tracked.prefs.ProxyEnabled {
-		proxyErr = c.cleanupProxy(ctx, modem.EquipmentIdentifier, tracked.interfaceName)
+	if modem != nil && retained == nil && tracked.prefs.ProxyEnabled {
+		proxyErr = c.host.cleanupProxy(ctx, modem.EquipmentIdentifier, tracked.interfaceName)
 	}
-	primaryErr := connection.primary.close(ctx, c)
+	primaryErr := connection.primary.close(ctx, c, keepInterface)
 	if modem != nil {
-		muxErr = c.releaseInternetMux(ctx, modem, connection.dual != nil)
+		switch {
+		case retained != nil && connection.dual != nil:
+			muxErr = c.releaseDualMuxes(ctx, modem, retained)
+		case keepInterface == "" || tracked.interfaceName != keepInterface:
+			muxErr = c.releaseInternetMux(ctx, modem, connection.dual != nil)
+		}
 	}
 	return errors.Join(dualErr, proxyErr, primaryErr, muxErr)
 }
@@ -297,11 +311,11 @@ func (c *Connector) openMux(ctx context.Context, modem *mmodem.Modem, prefs Pref
 
 // close joins the WDS readers before releasing the network and sessions.
 // Only the primary PDN participates in default route and DNS ownership.
-func (p *qmapPDN) close(ctx context.Context, c *Connector) error {
+func (p *qmapPDN) close(ctx context.Context, c *Connector, keepInterface string) error {
 	p.monitor.stop()
 	var result error
-	if strings.TrimSpace(p.tracked.interfaceName) != "" {
-		result = cleanupAppliedWithRouteOps(ctx, c.persistence, p.tracked, c.routeOperationSet())
+	if name := strings.TrimSpace(p.tracked.interfaceName); name != "" && name != keepInterface {
+		result = cleanupAppliedWithRouteOps(ctx, c.host.persistence, p.tracked, c.host.routeOperationSet())
 		if result == nil && !p.link.secondary {
 			result = c.syncCleanedUpDefaultRouteState(ctx, p.tracked)
 		}

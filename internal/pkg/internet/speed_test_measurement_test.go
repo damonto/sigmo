@@ -101,7 +101,7 @@ func TestMultipathSpeedDialerChecksSourceBeforeSending(t *testing.T) {
 
 func TestMultiSpeedTestRejectsChangedPaths(t *testing.T) {
 	c, m, _ := speedTestConnection(t)
-	q := c.qmapConnection(m)
+	q := c.sessions.qmapConnection(m)
 	q.dual = &dualConnection{revision: 1}
 	iccid := m.SIMIdentity().ICCID
 	_, err := c.runSpeedTest(t.Context(), m, iccid, 10, func(_ context.Context, conn *Connection, _ SpeedTestSize) (storage.InternetSpeedTest, error) {
@@ -276,11 +276,11 @@ func speedTestConnection(t *testing.T) (*Connector, *mmodem.Modem, *connectionDi
 	if err != nil {
 		t.Fatal(err)
 	}
-	connector.readLinkBytes = func(string) (netlink.LinkBytes, error) { return netlink.LinkBytes{}, nil }
+	connector.diagnostics.readLinkBytes = func(string) (netlink.LinkBytes, error) { return netlink.LinkBytes{}, nil }
 	modem := &mmodem.Modem{EquipmentIdentifier: "test-modem", SIM: &mmodem.SIM{Identifier: "8986000000000000001"}}
-	tracked := trackedConnection{profileID: modem.SIMIdentity().ICCID, interfaceName: "test-wwan", carrierDNS: []string{"192.0.2.1"}}
-	connector.startConnectionMonitoring(&tracked)
-	connector.modems[modem.EquipmentIdentifier] = &modemState{qmap: &qmapConnection{modem: modem, primary: qmapPDN{tracked: tracked}}}
+	tracked := trackedConnection{activation: modem.SIMIdentity(), interfaceName: "test-wwan", carrierDNS: []string{"192.0.2.1"}}
+	connector.diagnostics.startConnectionMonitoring(&tracked)
+	connector.sessions.modems[modem.EquipmentIdentifier] = &modemState{qmap: &qmapConnection{modem: modem, primary: qmapPDN{tracked: tracked}}}
 	t.Cleanup(tracked.diagnostics.retire)
 	return connector, modem, tracked.diagnostics
 }

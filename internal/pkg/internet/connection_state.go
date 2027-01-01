@@ -21,7 +21,7 @@ const (
 type connectionStateStore interface {
 	saveProxyStateForModem(ctx context.Context, modemID string, interfaceName string) error
 	loadProxyStateForModem(ctx context.Context, modemID string, interfaceName string) (bool, bool, error)
-	deleteProxyState(ctx context.Context, interfaceName string) error
+	deleteProxyStateForModem(ctx context.Context, modemID, interfaceName string) error
 	proxyInterfacesForModem(ctx context.Context, modemID string) ([]string, error)
 	saveRouteStateForModem(ctx context.Context, modemID string, interfaceName string, preferred []netlink.DefaultRoute, changes []defaultRouteChange) error
 	putRouteStateForModem(ctx context.Context, modemID string, interfaceName string, preferred []netlink.DefaultRoute, changes []defaultRouteChange) error
@@ -61,7 +61,7 @@ func (s dbConnectionState) saveProxyStateForModem(ctx context.Context, modemID s
 	}
 	for _, name := range interfaces {
 		if name != interfaceName {
-			if err := s.deleteProxyState(ctx, name); err != nil {
+			if err := s.store.Delete(ctx, interfaceScope(name), proxyKVKey); err != nil {
 				return err
 			}
 		}
@@ -86,7 +86,12 @@ func (s dbConnectionState) loadProxyStateForModem(ctx context.Context, modemID s
 	return true, true, nil
 }
 
-func (s dbConnectionState) deleteProxyState(ctx context.Context, interfaceName string) error {
+func (s dbConnectionState) deleteProxyStateForModem(ctx context.Context, modemID, interfaceName string) error {
+	// The host route lock covers checking and removing this binding. An
+	// interface name can belong to another modem by the time cleanup runs.
+	if _, owned, err := s.loadProxyStateForModem(ctx, modemID, interfaceName); err != nil || !owned {
+		return err
+	}
 	return s.store.Delete(ctx, interfaceScope(interfaceName), proxyKVKey)
 }
 

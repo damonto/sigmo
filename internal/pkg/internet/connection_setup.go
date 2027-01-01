@@ -33,7 +33,7 @@ func (c *Connector) prepareConnection(ctx context.Context, modem internetModem, 
 	if err != nil {
 		return nil, err
 	}
-	if modem.simIdentity() != target {
+	if !modem.matches(target) {
 		return nil, mmodem.ErrSIMChanged
 	}
 	prefs = c.connectionPreferences(ctx, modem, target.ICCID, prefs)
@@ -46,7 +46,7 @@ func (c *Connector) prepareConnection(ctx context.Context, modem internetModem, 
 // activateConnection serializes host network changes only after the modem has
 // opened the data path. Rollback runs before the route lock is released.
 func (c *Connector) activateConnection(ctx context.Context, setup *connectionSetup) (_ *Connection, resultErr error) {
-	defer c.lockRoutes()()
+	defer c.host.lockRoutes()()
 	var tracked *trackedConnection
 	defer func() {
 		if resultErr != nil {
@@ -64,13 +64,13 @@ func (c *Connector) activateConnection(ctx context.Context, setup *connectionSet
 		return nil, err
 	}
 	if setup.bearer != nil || prefs.ProxyEnabled {
-		if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), prefs); err != nil {
+		if err := c.host.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), prefs); err != nil {
 			return nil, err
 		}
 	}
 	if prefs.ProxyEnabled {
 		tracked.prefs.ProxyEnabled = true
-		if err := c.persistence.saveProxyStateForModem(ctx, modemID, tracked.interfaceName); err != nil {
+		if err := c.host.persistence.saveProxyStateForModem(ctx, modemID, tracked.interfaceName); err != nil {
 			return nil, fmt.Errorf("save proxy state: %w", err)
 		}
 	}
@@ -82,7 +82,7 @@ func (c *Connector) activateConnection(ctx context.Context, setup *connectionSet
 		}
 		response = c.qmapConnectionResponse(modemID, setup.qmap)
 	} else {
-		response, err = c.connectionFromBearer(ctx, modemID, setup.bearer, prefs, tracked.routeMetric, tracked.sessionID())
+		response, err = c.bearerResponse(ctx, modemID, setup.bearer, prefs, tracked.routeMetric, tracked.sessionID())
 		if err != nil {
 			return nil, err
 		}
@@ -90,12 +90,12 @@ func (c *Connector) activateConnection(ctx context.Context, setup *connectionSet
 	if err := c.saveConnectedPreferences(ctx, setup); err != nil {
 		return nil, err
 	}
-	c.publishConnection(setup, tracked)
+	c.sessions.publishConnection(setup, tracked)
 	if setup.bearer != nil {
-		c.completeQualcomm410ConnectLocked(modemID)
+		c.sessions.completeQualcomm410ConnectLocked(modemID)
 	}
 	if tracked.prefs.DefaultRoute {
-		c.configureDefaultRouteDNS(ctx, modemID, *tracked)
+		c.host.configureDefaultRouteDNS(ctx, modemID, *tracked)
 	}
 	return response, nil
 }
@@ -120,7 +120,7 @@ func (c *Connector) configureConnection(ctx context.Context, setup *connectionSe
 
 func (c *Connector) rollbackConnection(ctx context.Context, setup *connectionSetup, tracked *trackedConnection) error {
 	if setup.qmap != nil {
-		return c.releaseQMAP(ctx, setup.qmap)
+		return c.releaseQMAP(ctx, setup.qmap, nil)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 	defer cancel()
@@ -131,7 +131,7 @@ func (c *Connector) rollbackConnection(ctx context.Context, setup *connectionSet
 	return errors.Join(err, setup.bearer.Disconnect(ctx))
 }
 
-func (c *Connector) publishConnection(setup *connectionSetup, tracked *trackedConnection) {
+func (c *modemSessions) publishConnection(setup *connectionSetup, tracked *trackedConnection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modemStateLocked(setup.modem.id())
@@ -153,18 +153,18 @@ func (c *Connector) publishConnection(setup *connectionSetup, tracked *trackedCo
 func (c *Connector) trackConnection(ctx context.Context, setup *connectionSetup, tracked *trackedConnection) error {
 	modem, prefs := setup.modem, setup.prefs
 	tracked.modemGeneration = modem.generation()
-	tracked.profileID = setup.target.ICCID
+	tracked.activation = setup.target
 	tracked.prefs = prefs
 	// Rollback may only undo resources that were actually acquired.
 	tracked.prefs.DefaultRoute = false
 	tracked.prefs.ProxyEnabled = false
-	c.startConnectionMonitoring(tracked)
+	c.diagnostics.startConnectionMonitoring(tracked)
 	if !prefs.DefaultRoute {
 		return nil
 	}
 	if prefs.DualDialEnabled {
 		// A competing default must not prevent the other family from working.
-		current, err := c.routeOperationSet().defaultRoutes()
+		current, err := c.host.routeOperationSet().defaultRoutes()
 		if err != nil {
 			return err
 		}
@@ -186,7 +186,7 @@ func (c *Connector) trackConnection(ctx context.Context, setup *connectionSetup,
 // saveConnectedPreferences checks the activation even for temporary sessions,
 // which must never replace the user's saved settings.
 func (c *Connector) saveConnectedPreferences(ctx context.Context, setup *connectionSetup) error {
-	if setup.modem.simIdentity() != setup.target {
+	if !setup.modem.matches(setup.target) {
 		return mmodem.ErrSIMChanged
 	}
 	if setup.mode == connectTemporary {

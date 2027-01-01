@@ -420,9 +420,9 @@ func (l *ecmpLease) restoreHash() error {
 // The route lock protects leases throughout publication and teardown.
 // Recovery may be called more than once while the service is running.
 func (c *Connector) hasECMPOwner(family int) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range c.modems {
+	c.sessions.mu.Lock()
+	defer c.sessions.mu.Unlock()
+	for _, s := range c.sessions.modems {
 		if s.qmap == nil || s.qmap.dual == nil {
 			continue
 		}
@@ -437,7 +437,7 @@ func (c *Connector) recoverECMP(ctx context.Context) error {
 	if c.state == nil {
 		return nil
 	}
-	defer c.lockRoutes()()
+	defer c.host.lockRoutes()()
 	var result error
 	for _, f := range []int{netlink.FamilyIPv4, netlink.FamilyIPv6} {
 		if c.hasECMPOwner(f) {

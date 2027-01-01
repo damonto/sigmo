@@ -23,7 +23,7 @@ type trackedConnection struct {
 	bearerPath                uint64
 	modemGeneration           uint64
 	interfaceName             string
-	profileID                 string
+	activation                mmodem.SIMIdentity
 	prefs                     Preferences
 	carrierDNS                []string
 	routeMetric               int
@@ -306,12 +306,6 @@ func connectionFromBearer(ctx context.Context, bearer *mmodem.Bearer, prefs Pref
 	if err != nil {
 		return nil, fmt.Errorf("read ipv6 config: %w", err)
 	}
-	stats, err := bearer.Stats(ctx)
-	if err != nil {
-		// Some devices omit Stats while the bearer is otherwise usable.
-		stats = mmodem.BearerStats{}
-	}
-
 	ipv4Addresses, ipv6Addresses, err := connectionAddressStrings(ip4, ip6)
 	if err != nil {
 		return nil, err
@@ -338,11 +332,18 @@ func connectionFromBearer(ctx context.Context, bearer *mmodem.Bearer, prefs Pref
 		IPv6Addresses:    ipv6Addresses,
 		DNS:              connectionDNS(mergeDNS(ip4.DNS, ip6.DNS), prefs.CustomDNS),
 		CustomDNS:        slices.Clone(prefs.CustomDNS),
-		DurationSeconds:  stats.Duration,
-		TXBytes:          stats.TXBytes,
-		RXBytes:          stats.RXBytes,
 		RouteMetric:      metric,
 	}, nil
+}
+
+// Read optional device statistics outside the host route transaction.
+func (c *Connection) readBearerStats(ctx context.Context, bearer *mmodem.Bearer) {
+	if c.Status != StatusConnected {
+		return
+	}
+	if stats, err := bearer.Stats(ctx); err == nil {
+		c.DurationSeconds, c.TXBytes, c.RXBytes = stats.Duration, stats.TXBytes, stats.RXBytes
+	}
 }
 
 type bearerState struct {

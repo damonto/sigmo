@@ -29,11 +29,11 @@ func TestDualDialMuxLifecycle(t *testing.T) {
 			muxes := map[uint8]string{modemlink.IMSQMAPMuxID: "ims"}
 			var removed []uint8
 			var restored bool
-			c.routes.linkID = func(name string) (linkIdentity, error) {
+			c.host.routes.linkID = func(name string) (linkIdentity, error) {
 				return linkIdentity{Boot: "boot", Path: name, Index: 1}, nil
 			}
-			c.routes.defaultRoutes = func() ([]netlink.DefaultRoute, error) { return nil, nil }
-			c.readLinkBytes = func(string) (netlink.LinkBytes, error) { return netlink.LinkBytes{Index: 1}, nil }
+			c.host.routes.defaultRoutes = func() ([]netlink.DefaultRoute, error) { return nil, nil }
+			c.diagnostics.readLinkBytes = func(string) (netlink.LinkBytes, error) { return netlink.LinkBytes{Index: 1}, nil }
 			c.qmap.parent = func(*mmodem.Modem) (string, error) { return "wwan0", nil }
 			c.qmap.muxName = func(_ *mmodem.Modem, mux uint8) (string, error) { return muxes[mux], nil }
 			before := modemlink.QMAPParentState{WasDown: true}
@@ -136,7 +136,7 @@ func TestDualDialMuxLifecycle(t *testing.T) {
 					wantRemoved = []uint8{internetQMAPMuxID}
 				}
 				if failure == "secondary retry" {
-					q := c.qmapConnection(m)
+					q := c.sessions.qmapConnection(m)
 					// The fake primary has no WDS backend. Publish its stable
 					// status before exercising the real Always On retry path.
 					d := q.dual
@@ -149,12 +149,12 @@ func TestDualDialMuxLifecycle(t *testing.T) {
 					if err := c.restoreAlwaysOn(ctx, m); err != nil {
 						t.Fatal(err)
 					}
-					if secondaryAttempts != 2 || d.secondary.tracked.interfaceName != "pdn3" || c.qmapConnection(m).primary.tracked.sessionID() != conn.SessionID {
+					if secondaryAttempts != 2 || d.secondary.tracked.interfaceName != "pdn3" || c.sessions.qmapConnection(m).primary.tracked.sessionID() != conn.SessionID {
 						t.Fatalf("expected secondary-only redial, got %d attempts and muxes %v", secondaryAttempts, muxes)
 					}
 					wantRemoved = []uint8{secondaryMux, secondaryMux, internetQMAPMuxID}
 				}
-				q := c.qmapConnection(m)
+				q := c.sessions.qmapConnection(m)
 				primary, secondary := q.primary.monitor, q.dual.secondary.monitor
 				if failure == "none" {
 					if primary == nil || secondary == nil {
@@ -164,7 +164,7 @@ func TestDualDialMuxLifecycle(t *testing.T) {
 					if err != nil || !updated.AlwaysOn || updated.SessionID != conn.SessionID || updated.DualDial == nil {
 						t.Fatalf("updating preferences disturbed the connection: %+v, %v", updated, err)
 					}
-					current := c.qmapConnection(m)
+					current := c.sessions.qmapConnection(m)
 					if q.primary.tracked.prefs.AlwaysOn || !current.primary.tracked.prefs.AlwaysOn {
 						t.Fatal("preference update did not publish an independent snapshot")
 					}
@@ -179,7 +179,7 @@ func TestDualDialMuxLifecycle(t *testing.T) {
 					t.Fatal("disconnect left a PDN monitor running")
 				}
 			}
-			if !restored || !slices.Equal(removed, wantRemoved) || muxes[modemlink.IMSQMAPMuxID] != "ims" || c.qmapConnection(m) != nil {
+			if !restored || !slices.Equal(removed, wantRemoved) || muxes[modemlink.IMSQMAPMuxID] != "ims" || c.sessions.qmapConnection(m) != nil {
 				t.Fatalf("after release: restored=%v removed=%v muxes=%v", restored, removed, muxes)
 			}
 			if err := c.state.Get(ctx, "system", dualKey(m), &muxReservation{}); !errors.Is(err, storage.ErrNotFound) {

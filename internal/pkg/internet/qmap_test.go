@@ -22,7 +22,7 @@ func TestBearerMigrationPreservesCurrentConnectionSettings(t *testing.T) {
 	modem := fakeInternetModem{modemID: "modem-1"}
 	want := Preferences{APN: "ereseller", IPType: "ipv4v6", ProxyEnabled: true}
 	connector := &Connector{
-		modems: map[string]*modemState{modem.id(): {bearer: &trackedConnection{modemGeneration: modem.generation(), prefs: want}}},
+		sessions: modemSessions{modems: map[string]*modemState{modem.id(): {bearer: &trackedConnection{modemGeneration: modem.generation(), prefs: want}}}},
 	}
 
 	got := connector.bearerMigrationPreferences(t.Context(), modem, nil)
@@ -33,12 +33,12 @@ func TestBearerMigrationPreservesCurrentConnectionSettings(t *testing.T) {
 
 func TestMigrationIgnoresPreviousModemGeneration(t *testing.T) {
 	modem := fakeInternetModem{modemID: "modem-1"}
-	c := &Connector{modems: map[string]*modemState{
+	c := &Connector{sessions: modemSessions{modems: map[string]*modemState{
 		modem.id(): {bearer: &trackedConnection{
 			modemGeneration: modem.generation() + 1,
 			prefs:           Preferences{APN: "stale"},
 		}},
-	}}
+	}}}
 	if got := c.bearerMigrationPreferences(t.Context(), modem, nil); got.APN != "" {
 		t.Fatalf("migration inherited another generation's APN %q", got.APN)
 	}
@@ -60,10 +60,10 @@ func TestDisableQMAPRetainsMigrationProfileAcrossReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connector.modems[modemID] = &modemState{
+	connector.sessions.modems[modemID] = &modemState{
 		qmapEnabled: true,
 		qmap: &qmapConnection{modem: modem, generation: modem.Generation(),
-			primary: qmapPDN{tracked: trackedConnection{profileID: "original", prefs: prefs}}},
+			primary: qmapPDN{tracked: trackedConnection{activation: modem.SIMIdentity(), prefs: prefs}}},
 	}
 	var resets int
 	connector.qmap = qmapOps{
@@ -82,10 +82,10 @@ func TestDisableQMAPRetainsMigrationProfileAcrossReset(t *testing.T) {
 	if err := connector.SetQMAPEnabled(t.Context(), modem, false); err != nil {
 		t.Fatal(err)
 	}
-	if resets != 1 || connector.qmapEnabledFor(modemID) || connector.qmapConnection(modem) != nil {
+	if resets != 1 || connector.sessions.qmapEnabledFor(modemID) || connector.sessions.qmapConnection(modem) != nil {
 		t.Fatalf("QMAP teardown incomplete, resets = %d", resets)
 	}
-	pending, ok := connector.qmapPendingNormalFor(modemID)
+	pending, ok := connector.sessions.qmapPendingNormalFor(modemID)
 	if !ok || pending.profileID != "original" || !reflect.DeepEqual(pending.prefs, prefs) {
 		t.Fatalf("pending migration = %+v, want original SIM and settings", pending)
 	}
@@ -93,10 +93,10 @@ func TestDisableQMAPRetainsMigrationProfileAcrossReset(t *testing.T) {
 	if err := connector.SetQMAPEnabled(t.Context(), replacement, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := connector.qmapPendingNormalFor(modemID); ok {
+	if _, ok := connector.sessions.qmapPendingNormalFor(modemID); ok {
 		t.Fatal("old SIM migration still pending after SIM change")
 	}
-	if _, ok := connector.connection(modemID); ok {
+	if _, ok := connector.sessions.connection(modemID); ok {
 		t.Fatal("old SIM connection restored on the replacement SIM")
 	}
 }
@@ -312,7 +312,7 @@ func TestConnectQMAPLockedAllowsPartialDualStack(t *testing.T) {
 				t.Fatalf("configure QMAP calls = %d, want %d", configureCalls, wantConfigureCalls)
 			}
 			if tt.wantSessions > 0 {
-				stored := connector.modems["modem-1"].qmap
+				stored := connector.sessions.modems["modem-1"].qmap
 				gotSessions := 0
 				if stored != nil {
 					gotSessions = len(stored.primary.sessions)
@@ -446,7 +446,7 @@ func TestQMAPProxyLifecycle(t *testing.T) {
 		t.Fatalf("NewConnector() error = %v", err)
 	}
 	counters := netlink.LinkBytes{Index: 7, RXBytes: 4096, TXBytes: 2048}
-	connector.readLinkBytes = func(name string) (netlink.LinkBytes, error) {
+	connector.diagnostics.readLinkBytes = func(name string) (netlink.LinkBytes, error) {
 		if name != interfaceName {
 			t.Fatalf("traffic interface = %q, want %q", name, interfaceName)
 		}
@@ -487,7 +487,7 @@ func TestQMAPProxyLifecycle(t *testing.T) {
 	if binding.InterfaceName != interfaceName || !slices.Equal(binding.DNS, wantDNS) {
 		t.Fatalf("QMAP proxy binding = %+v, want interface %s and DNS %v", binding, interfaceName, wantDNS)
 	}
-	enabled, found, err := connector.persistence.loadProxyStateForModem(ctx, modemID, interfaceName)
+	enabled, found, err := connector.host.persistence.loadProxyStateForModem(ctx, modemID, interfaceName)
 	if err != nil {
 		t.Fatalf("loadProxyStateForModem() error = %v", err)
 	}
@@ -518,7 +518,7 @@ func TestQMAPProxyLifecycle(t *testing.T) {
 	if traffic, err := connector.Traffic(ctx, modem); err != nil || traffic.Connected || traffic.Sample != nil {
 		t.Fatalf("Traffic() after disconnect = %+v, %v; want disconnected", traffic, err)
 	}
-	_, found, err = connector.persistence.loadProxyStateForModem(ctx, modemID, interfaceName)
+	_, found, err = connector.host.persistence.loadProxyStateForModem(ctx, modemID, interfaceName)
 	if err != nil {
 		t.Fatalf("loadProxyStateForModem() after disconnect error = %v", err)
 	}
@@ -586,18 +586,18 @@ func TestQMAPConnectionCommit(t *testing.T) {
 			if err := connector.saveInternetPreferences(ctx, profileID, original); err != nil {
 				t.Fatal(err)
 			}
-			connector.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: original}}
+			connector.sessions.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: original}}
 			next := Preferences{APN: "new", IPType: "ipv4", ProxyEnabled: tt.proxy}
 			connection, err := connector.connectQMAPSessionLocked(ctx, modem, modem.SIMIdentity(), next, tt.mode)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("connectQMAPSessionLocked() = %v, want %v", err, tt.wantErr)
 			}
 			if tt.wantErr != nil {
-				if connection != nil || connector.modems[modemID].qmap != nil {
+				if connection != nil || connector.sessions.modems[modemID].qmap != nil {
 					t.Fatal("failed QMAP connection was published")
 				}
 			} else {
-				if connection == nil || connector.modems[modemID].qmap == nil {
+				if connection == nil || connector.sessions.modems[modemID].qmap == nil {
 					t.Fatal("successful QMAP connection was not published")
 				}
 				if err := connector.disconnectQMAPLocked(ctx, modem); err != nil {
@@ -611,7 +611,7 @@ func TestQMAPConnectionCommit(t *testing.T) {
 			if tt.wantErr == nil && tt.mode == connectPersistent {
 				want = next.APN
 			}
-			if got := connector.cachedPreferences(modemID, profileID); got.APN != want {
+			if got := connector.sessions.cachedPreferences(modemID, profileID); got.APN != want {
 				t.Fatalf("cached APN = %q, want %q", got.APN, want)
 			}
 			saved, ok, err := connector.loadInternetPreferences(ctx, profileID)
@@ -652,7 +652,7 @@ func TestCleanupStaleQMAPInternetRestoresRoutesAndRemovesInternetMuxes(t *testin
 		},
 	}
 	var removed []uint8
-	connector := &Connector{persistence: state, routes: routeOps}
+	connector := &Connector{host: hostNetwork{persistence: state, routes: routeOps}}
 	connector.qmap.removeMuxes = func(_ *mmodem.Modem, muxIDs ...uint8) error {
 		removed = append(removed, muxIDs...)
 		return nil

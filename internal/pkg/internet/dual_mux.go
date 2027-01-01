@@ -26,12 +26,12 @@ func (c *Connector) dualParent(m *mmodem.Modem) (string, linkIdentity, error) {
 	if err != nil {
 		return "", linkIdentity{}, err
 	}
-	id, err := c.routeOperationSet().linkID(parent)
+	id, err := c.host.routeOperationSet().linkID(parent)
 	return parent, id, err
 }
 
 func (c *Connector) reserveDualMuxes(ctx context.Context, m *mmodem.Modem) error {
-	if err := c.recoverDualMuxes(ctx, m); err != nil {
+	if err := c.releaseDualMuxes(ctx, m, nil); err != nil {
 		return err
 	}
 	parent, id, err := c.dualParent(m)
@@ -63,7 +63,7 @@ func (c *Connector) recordDualMux(ctx context.Context, m *mmodem.Modem, mux uint
 	if err := c.state.Get(ctx, "system", dualKey(m), &owner); err != nil {
 		return err
 	}
-	id, err := c.routeOperationSet().linkID(name)
+	id, err := c.host.routeOperationSet().linkID(name)
 	if err != nil {
 		return err
 	}
@@ -74,16 +74,16 @@ func (c *Connector) recordDualMux(ctx context.Context, m *mmodem.Modem, mux uint
 	return c.state.Put(ctx, "system", dualKey(m), owner)
 }
 
-func (c *Connector) removeOwnedMux(m *mmodem.Modem, owner muxReservation, mux uint8) error {
+func (c *Connector) removeOwnedMux(m *mmodem.Modem, owner muxReservation, mux uint8, keepInterface string) error {
 	want, ok := owner.Muxes[mux]
 	if !ok {
 		return nil
 	}
 	name, err := c.qmapOperationSet().muxName(m, mux)
-	if err != nil || name == "" {
+	if err != nil || name == "" || name == keepInterface {
 		return err
 	}
-	got, err := c.routeOperationSet().linkID(name)
+	got, err := c.host.routeOperationSet().linkID(name)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (c *Connector) removeSecondary(ctx context.Context, m *mmodem.Modem) error 
 	if err := c.state.Get(ctx, "system", dualKey(m), &owner); err != nil {
 		return err
 	}
-	return c.removeOwnedMux(m, owner, secondaryMux)
+	return c.removeOwnedMux(m, owner, secondaryMux, "")
 }
 
 func (c *Connector) releaseInternetMux(ctx context.Context, m *mmodem.Modem, dual bool) error {
@@ -108,10 +108,12 @@ func (c *Connector) releaseInternetMux(ctx context.Context, m *mmodem.Modem, dua
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return c.recoverDualMuxes(ctx, m)
+	return c.releaseDualMuxes(ctx, m, nil)
 }
 
-func (c *Connector) recoverDualMuxes(ctx context.Context, m *mmodem.Modem) error {
+// releaseDualMuxes removes recorded muxes still owned by this modem. A surviving
+// bearer keeps its interface and the current configuration of the shared parent.
+func (c *Connector) releaseDualMuxes(ctx context.Context, m *mmodem.Modem, retained *trackedConnection) error {
 	if c.state == nil {
 		return nil
 	}
@@ -137,10 +139,14 @@ func (c *Connector) recoverDualMuxes(ctx context.Context, m *mmodem.Modem) error
 	if id != owner.Parent {
 		return c.state.Delete(ctx, "system", dualKey(m))
 	}
-	if err := errors.Join(c.removeOwnedMux(m, owner, secondaryMux), c.removeOwnedMux(m, owner, internetQMAPMuxID)); err != nil {
+	var keepInterface string
+	if retained != nil {
+		keepInterface = retained.interfaceName
+	}
+	if err := errors.Join(c.removeOwnedMux(m, owner, secondaryMux, keepInterface), c.removeOwnedMux(m, owner, internetQMAPMuxID, keepInterface)); err != nil {
 		return err
 	}
-	if !c.qmapEnabledFor(m.EquipmentIdentifier) {
+	if retained == nil && !c.sessions.qmapEnabledFor(m.EquipmentIdentifier) {
 		if err := c.qmapOperationSet().restoreParent(ctx, m, owner.Before); err != nil {
 			return err
 		}

@@ -74,9 +74,9 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 				SIM: &mmodem.SIM{Identifier: profileID},
 			}
 			prefs := Preferences{APN: "internet", IPType: "ipv4", AlwaysOn: tt.alwaysOn}
-			connector.modems[modemID] = &modemState{
+			connector.sessions.modems[modemID] = &modemState{
 				qmapEnabled: true,
-				qmap:        &qmapConnection{modem: modem, primary: qmapPDN{tracked: trackedConnection{profileID: profileID, prefs: prefs}}},
+				qmap:        &qmapConnection{modem: modem, primary: qmapPDN{tracked: trackedConnection{activation: modem.SIMIdentity(), prefs: prefs}}},
 				preferences: profilePreferences{profileID: profileID, prefs: prefs},
 			}
 			if tt.alwaysOn {
@@ -86,10 +86,10 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 			}
 
 			err = connector.ChangeAirplaneMode(t.Context(), modem, true, func() (bool, error) {
-				if connector.qmapConnection(modem) != nil {
+				if connector.sessions.qmapConnection(modem) != nil {
 					t.Fatal("QMAP Internet remained connected before radio shutdown")
 				}
-				if enabled, ok := connector.airplaneModeState(modemID); !ok || !enabled {
+				if enabled, ok := connector.sessions.airplaneModeState(modemID); !ok || !enabled {
 					t.Fatalf("airplane mode transition state = %t, found %t; want true, true", enabled, ok)
 				}
 				return true, nil
@@ -109,7 +109,7 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 			}
 
 			err = connector.ChangeAirplaneMode(t.Context(), modem, false, func() (bool, error) {
-				if connector.qmapConnection(modem) != nil {
+				if connector.sessions.qmapConnection(modem) != nil {
 					t.Fatal("QMAP Internet restored before radio startup")
 				}
 				return true, nil
@@ -118,7 +118,7 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 				t.Fatalf("ChangeAirplaneMode(disable) error = %v", err)
 			}
 			select {
-			case restoreModem := <-connector.alwaysOnRestore:
+			case restoreModem := <-connector.recovery.alwaysOnRestore:
 				if restoreModem != modem {
 					t.Fatalf("queued modem = %p, want %p", restoreModem, modem)
 				}
@@ -128,14 +128,14 @@ func TestAirplaneModeRestoresOnlyAlwaysOnQMAPInternet(t *testing.T) {
 			default:
 				t.Fatal("Airplane disable did not queue Always-On restore")
 			}
-			connected := connector.qmapConnection(modem) != nil
+			connected := connector.sessions.qmapConnection(modem) != nil
 			if connected != tt.wantReconnect {
 				t.Fatalf("QMAP Internet restored = %t, want %t", connected, tt.wantReconnect)
 			}
 			if got := openCalls > 0; got != tt.wantReconnect {
 				t.Fatalf("QMAP reconnect attempted = %t, want %t", got, tt.wantReconnect)
 			}
-			if enabled, ok := connector.airplaneModeState(modemID); !ok || enabled {
+			if enabled, ok := connector.sessions.airplaneModeState(modemID); !ok || enabled {
 				t.Fatalf("airplane mode final state = %t, found %t; want false, true", enabled, ok)
 			}
 		})
@@ -165,7 +165,7 @@ func TestAirplaneModeRejectsInternetChangesAndAllowsPolicyClear(t *testing.T) {
 		SIM:                 &mmodem.SIM{Identifier: profileID},
 	}
 	prefs := Preferences{APN: "internet", AlwaysOn: true}
-	connector.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
+	connector.sessions.modems[modemID] = &modemState{preferences: profilePreferences{profileID: profileID, prefs: prefs}}
 	if err := connector.saveInternetPreferences(ctx, profileID, prefs); err != nil {
 		t.Fatalf("saveInternetPreferences() error = %v", err)
 	}
@@ -211,7 +211,7 @@ func TestAirplaneModeRestoresInternetWithReloadedQMIModem(t *testing.T) {
 			PortType: wwanmodem.PortQMI,
 		}},
 	}
-	connector.setAirplaneModeState(modemID, true)
+	connector.sessions.setAirplaneModeState(modemID, true)
 	changed := false
 	connector.reloadModem = func(_ context.Context, got *mmodem.Modem) (*mmodem.Modem, error) {
 		if got != old {
@@ -231,14 +231,14 @@ func TestAirplaneModeRestoresInternetWithReloadedQMIModem(t *testing.T) {
 		t.Fatalf("ChangeAirplaneMode() error = %v", err)
 	}
 	select {
-	case got := <-connector.alwaysOnRestore:
+	case got := <-connector.recovery.alwaysOnRestore:
 		if got != replacement {
 			t.Fatalf("queued modem = %p, want replacement %p", got, replacement)
 		}
 	default:
 		t.Fatal("Airplane disable did not queue Internet restore")
 	}
-	if enabled, ok := connector.airplaneModeState(modemID); !ok || enabled {
+	if enabled, ok := connector.sessions.airplaneModeState(modemID); !ok || enabled {
 		t.Fatalf("airplane mode state = %t, found %t; want false, true", enabled, ok)
 	}
 }

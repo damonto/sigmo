@@ -31,7 +31,7 @@ func TestConnectDoesNotHoldGlobalRoutesWhileWaitingForModem(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		defer c.lockModem("slow")()
+		defer c.sessions.lockModem("slow")()
 		_, err := c.connectBearerLocked(ctx, modem, modem.simIdentity(), Preferences{APN: "internet"}, connectPersistent)
 		done <- err
 	}()
@@ -41,10 +41,10 @@ func TestConnectDoesNotHoldGlobalRoutesWhileWaitingForModem(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("connection did not start")
 	}
-	if !c.routeMu.TryLock() {
+	if !c.host.routeMu.TryLock() {
 		t.Fatal("PDN setup holds global route lock")
 	}
-	c.routeMu.Unlock()
+	c.host.routeMu.Unlock()
 	readCtx, stopRead := context.WithTimeout(t.Context(), time.Second)
 	defer stopRead()
 	if _, err := c.current(readCtx, fakeInternetModem{modemID: "other"}); err != nil {
@@ -61,7 +61,7 @@ func TestRejectedConnectionKeepsSuccessfulPreference(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Preferences{APN: "good", IPType: "ipv4v6"}
-	c.modems["modem"] = &modemState{preferences: profilePreferences{prefs: want}}
+	c.sessions.modems["modem"] = &modemState{preferences: profilePreferences{prefs: want}}
 	calls := 0
 	rejected := &qcom.WDSStartNetworkError{Err: qcom.QMIErrorCallFailed}
 	modem := fakeInternetModem{modemID: "modem", connectCalls: &calls, connectErr: rejected}
@@ -72,7 +72,7 @@ func TestRejectedConnectionKeepsSuccessfulPreference(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("connection attempted %d times after network rejection", calls)
 	}
-	if got := c.cachedPreferences("modem", ""); !reflect.DeepEqual(got, want) {
+	if got := c.sessions.cachedPreferences("modem", ""); !reflect.DeepEqual(got, want) {
 		t.Fatalf("preference = %+v, want %+v", got, want)
 	}
 }
@@ -84,7 +84,7 @@ func TestConnectionPreferenceDoesNotCrossSIMProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.storeBearerAndPreferences("modem", trackedConnection{profileID: "old-card", prefs: Preferences{APN: "old-apn", APNPassword: "old-password"}})
+			c.sessions.storeBearerAndPreferences("modem", trackedConnection{activation: mmodem.SIMIdentity{ICCID: "old-card"}, prefs: Preferences{APN: "old-apn", APNPassword: "old-password"}})
 			got := c.savedPreference(t.Context(), fakeInternetModem{modemID: "modem", iccidValue: profile})
 			if got.APN != "" || got.APNPassword != "" {
 				t.Fatalf("new profile inherits previous APN: %+v", got)
@@ -98,7 +98,7 @@ func TestCanceledOperationDoesNotWaitForModem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock := c.lockModem("busy")
+	unlock := c.sessions.lockModem("busy")
 	defer unlock()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

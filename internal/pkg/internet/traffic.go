@@ -54,14 +54,14 @@ type connectionTraffic struct {
 	tx      uint64
 }
 
-func (c *Connector) linkBytes(name string) (netlink.LinkBytes, error) {
+func (c *diagnosticMonitor) linkBytes(name string) (netlink.LinkBytes, error) {
 	if c.readLinkBytes != nil {
 		return c.readLinkBytes(name)
 	}
 	return netlink.ReadLinkBytes(name)
 }
 
-func (c *Connector) startConnectionTraffic(name string) *connectionTraffic {
+func (c *diagnosticMonitor) startConnectionTraffic(name string) *connectionTraffic {
 	// A failed read leaves the first successful sample to establish the baseline.
 	baseline, _ := c.linkBytes(name)
 	return &connectionTraffic{id: rand.Text(), started: time.Now(), last: baseline}
@@ -104,24 +104,24 @@ func (c *Connector) Traffic(ctx context.Context, modem *mmodem.Modem) (TrafficSt
 		return TrafficStatus{}, err
 	}
 	access := modemAccess{modem: modem}
-	lock := c.modemLock(access.id())
+	lock := c.sessions.modemLock(access.id())
 	if !lock.TryAcquire(1) {
 		return TrafficStatus{}, ErrOperationInProgress
 	}
 	defer lock.Release(1)
-	if enabled, _ := c.airplaneModeState(access.id()); enabled || modem.Snapshot().AirplaneMode() {
+	if enabled, _ := c.sessions.airplaneModeState(access.id()); enabled || modem.Snapshot().AirplaneMode() {
 		return TrafficStatus{}, nil
 	}
 	return c.trafficLocked(ctx, access)
 }
 
 func (c *Connector) trafficLocked(ctx context.Context, modem internetModem) (TrafficStatus, error) {
-	profileID := modem.profileID()
-	if qmap := c.qmapConnectionFor(modem.id(), modem.generation(), profileID); qmap != nil {
-		return c.readQMAPTraffic(qmap).status(), nil
+	target := modem.simIdentity()
+	if qmap := c.sessions.qmapConnectionFor(modem.id(), modem.generation(), target); qmap != nil {
+		return c.diagnostics.readQMAPTraffic(qmap).status(), nil
 	}
-	tracked, ok := c.connection(modem.id())
-	if !ok || tracked.modemGeneration != modem.generation() || tracked.profileID != profileID {
+	tracked, ok := c.sessions.connection(modem.id())
+	if !ok || tracked.modemGeneration != modem.generation() || tracked.activation != target {
 		return TrafficStatus{}, nil
 	}
 	bearer, err := modem.bearer(ctx, tracked.bearerPath)
@@ -135,10 +135,10 @@ func (c *Connector) trafficLocked(ctx context.Context, modem internetModem) (Tra
 	if err != nil || !connected {
 		return TrafficStatus{}, err
 	}
-	return c.readTraffic(tracked).status(), nil
+	return c.diagnostics.readTraffic(tracked).status(), nil
 }
 
-func (c *Connector) readQMAPTraffic(q *qmapConnection) trafficReading {
+func (c *diagnosticMonitor) readQMAPTraffic(q *qmapConnection) trafficReading {
 	reading := c.readTraffic(q.primary.tracked)
 	d := q.dual
 	if d == nil {
@@ -156,7 +156,7 @@ func (c *Connector) readQMAPTraffic(q *qmapConnection) trafficReading {
 	return reading
 }
 
-func (c *Connector) readTraffic(tracked trackedConnection) trafficReading {
+func (c *diagnosticMonitor) readTraffic(tracked trackedConnection) trafficReading {
 	meter := tracked.traffic
 	if meter == nil {
 		return trafficReading{}

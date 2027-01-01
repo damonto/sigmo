@@ -25,11 +25,11 @@ func (s *qualcomm410State) clearReconnect() {
 	s.reconnectPreferences = Preferences{}
 }
 
-func (c *Connector) qualcomm410SelectedFor(modemID string) bool {
+func (c *modemSessions) qualcomm410SelectedFor(modemID string) bool {
 	return c.qualcomm410StateFor(modemID).selected
 }
 
-func (c *Connector) qualcomm410StateFor(modemID string) qualcomm410State {
+func (c *modemSessions) qualcomm410StateFor(modemID string) qualcomm410State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if state := c.modems[modemID]; state != nil {
@@ -38,7 +38,7 @@ func (c *Connector) qualcomm410StateFor(modemID string) qualcomm410State {
 	return qualcomm410State{}
 }
 
-func (c *Connector) setQualcomm410State(modemID string, state qualcomm410State) {
+func (c *modemSessions) setQualcomm410State(modemID string, state qualcomm410State) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !state.selected && state.lease == nil && !state.reconnectPending && !state.reloadPending {
@@ -49,7 +49,7 @@ func (c *Connector) setQualcomm410State(modemID string, state qualcomm410State) 
 
 // completeQualcomm410ConnectLocked commits a successful bearer attempt. The
 // modem operation lock must be held by the caller.
-func (c *Connector) completeQualcomm410ConnectLocked(modemID string) {
+func (c *modemSessions) completeQualcomm410ConnectLocked(modemID string) {
 	state := c.qualcomm410StateFor(modemID)
 	if !state.selected {
 		return

@@ -18,6 +18,7 @@ type internetModem interface {
 	spn() string
 	profileID() string
 	simIdentity() mmodem.SIMIdentity
+	matches(mmodem.SIMIdentity) bool
 	imsi() string
 	prepareBearerDataFormat(context.Context) error
 	bearer(context.Context, uint64) (*mmodem.Bearer, error)
@@ -84,6 +85,11 @@ func (m modemAccess) profileID() string {
 
 func (m modemAccess) simIdentity() mmodem.SIMIdentity {
 	return m.modem.SIMIdentity()
+}
+
+// Connections without per-profile settings can run before the ICCID is known.
+func (m modemAccess) matches(target mmodem.SIMIdentity) bool {
+	return m.modem != nil && !m.modem.Retired() && !m.modem.SIMReloadPending() && m.simIdentity() == target
 }
 
 func (m modemAccess) imsi() string {

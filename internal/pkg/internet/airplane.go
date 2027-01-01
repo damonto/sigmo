@@ -46,7 +46,7 @@ func (c *Connector) ChangeAirplaneMode(ctx context.Context, modem *mmodem.Modem,
 }
 
 func (c *Connector) beginAndApplyAirplaneModeChange(ctx context.Context, modem *mmodem.Modem, targetEnabled bool, apply func() (applied bool, err error)) (bool, error) {
-	unlock, lockErr := c.acquireModem(ctx, modem.EquipmentIdentifier)
+	unlock, lockErr := c.sessions.acquireModem(ctx, modem.EquipmentIdentifier)
 	if lockErr != nil {
 		return false, lockErr
 	}
@@ -57,7 +57,7 @@ func (c *Connector) beginAndApplyAirplaneModeChange(ctx context.Context, modem *
 }
 
 func (c *Connector) finishAirplaneModeChange(modem *mmodem.Modem, targetEnabled bool, radioStateApplied bool) error {
-	defer c.lockModem(modem.EquipmentIdentifier)()
+	defer c.sessions.lockModem(modem.EquipmentIdentifier)()
 	return c.completeAirplaneModeChangeLocked(modem, targetEnabled, radioStateApplied)
 }
 
@@ -87,7 +87,7 @@ func (c *Connector) BeginAirplaneModeChange(ctx context.Context, modem *mmodem.M
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	unlock, lockErr := c.acquireModem(ctx, modem.EquipmentIdentifier)
+	unlock, lockErr := c.sessions.acquireModem(ctx, modem.EquipmentIdentifier)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -99,16 +99,16 @@ func (c *Connector) beginAirplaneModeChangeLocked(ctx context.Context, modem *mm
 	if !targetEnabled {
 		current, err := c.airplaneModeEnabled(ctx, modem)
 		if err != nil {
-			c.setAirplaneModeState(modem.EquipmentIdentifier, true)
+			c.sessions.setAirplaneModeState(modem.EquipmentIdentifier, true)
 			return fmt.Errorf("read airplane mode before Internet transition: %w", err)
 		}
-		c.setAirplaneModeState(modem.EquipmentIdentifier, current)
+		c.sessions.setAirplaneModeState(modem.EquipmentIdentifier, current)
 		return nil
 	}
 
-	c.setAirplaneModeState(modem.EquipmentIdentifier, true)
+	c.sessions.setAirplaneModeState(modem.EquipmentIdentifier, true)
 	access := modemAccess{modem: modem}
-	if c.qmapConnectionFor(access.id(), access.generation(), access.profileID()) != nil {
+	if c.sessions.qmapConnectionFor(access.id(), access.generation(), access.simIdentity()) != nil {
 		return c.disconnectQMAPLocked(ctx, modem)
 	}
 	return c.disconnect(ctx, access, false)
@@ -120,7 +120,7 @@ func (c *Connector) CompleteAirplaneModeChange(modem *mmodem.Modem, targetEnable
 	if modem == nil {
 		return ErrModemRequired
 	}
-	defer c.lockModem(modem.EquipmentIdentifier)()
+	defer c.sessions.lockModem(modem.EquipmentIdentifier)()
 	return c.completeAirplaneModeChangeLocked(modem, targetEnabled, radioStateApplied)
 }
 
@@ -130,8 +130,8 @@ func (c *Connector) completeAirplaneModeChangeLocked(modem *mmodem.Modem, target
 	if targetEnabled == radioStateApplied {
 		return nil
 	}
-	c.setAirplaneModeState(modem.EquipmentIdentifier, false)
-	c.requestAlwaysOnRestore(modem)
+	c.sessions.setAirplaneModeState(modem.EquipmentIdentifier, false)
+	c.recovery.requestAlwaysOnRestore(modem)
 	return nil
 }
 
@@ -150,13 +150,13 @@ func (c *Connector) airplaneModeEnabled(ctx context.Context, modem *mmodem.Modem
 	if modem == nil {
 		return false, ErrModemRequired
 	}
-	if enabled, ok := c.airplaneModeState(modem.EquipmentIdentifier); ok {
+	if enabled, ok := c.sessions.airplaneModeState(modem.EquipmentIdentifier); ok {
 		return enabled, nil
 	}
 	return c.savedAirplaneMode(ctx, modem)
 }
 
-func (c *Connector) airplaneModeState(modemID string) (bool, bool) {
+func (c *modemSessions) airplaneModeState(modemID string) (bool, bool) {
 	modemID = strings.TrimSpace(modemID)
 	if modemID == "" {
 		return false, false
@@ -170,7 +170,7 @@ func (c *Connector) airplaneModeState(modemID string) (bool, bool) {
 	return *state.airplaneMode, true
 }
 
-func (c *Connector) setAirplaneModeState(modemID string, enabled bool) {
+func (c *modemSessions) setAirplaneModeState(modemID string, enabled bool) {
 	modemID = strings.TrimSpace(modemID)
 	if modemID == "" {
 		return

@@ -11,7 +11,7 @@ import (
 	"github.com/damonto/wwan-go/qcom"
 )
 
-func (c *Connector) qmapEnabledFor(modemID string) bool {
+func (c *modemSessions) qmapEnabledFor(modemID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modems[modemID]
@@ -19,7 +19,7 @@ func (c *Connector) qmapEnabledFor(modemID string) bool {
 }
 
 // A reset can leave a normal bearer pending only while QMAP is disabled.
-func (c *Connector) setQMAPMode(modemID string, enabled bool, pending *profilePreferences) {
+func (c *modemSessions) setQMAPMode(modemID string, enabled bool, pending *profilePreferences) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modemStateLocked(modemID)
@@ -27,7 +27,7 @@ func (c *Connector) setQMAPMode(modemID string, enabled bool, pending *profilePr
 	state.pendingNormal = pending
 }
 
-func (c *Connector) qmapPendingNormalFor(modemID string) (profilePreferences, bool) {
+func (c *modemSessions) qmapPendingNormalFor(modemID string) (profilePreferences, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modems[modemID]
@@ -48,28 +48,28 @@ func (c *Connector) SetQMAPEnabled(ctx context.Context, modem *mmodem.Modem, ena
 		return nil
 	}
 	modemID := modem.EquipmentIdentifier
-	unlock, lockErr := c.acquireModem(ctx, modemID)
+	unlock, lockErr := c.sessions.acquireModem(ctx, modemID)
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
 	// IMS demand can change independently of an active dual Internet session.
-	if current := c.qmapConnection(modem); current != nil && current.dual != nil {
-		if !enabled && c.qmapEnabledFor(modemID) {
+	if current := c.sessions.qmapConnection(modem); current != nil && current.dual != nil {
+		if !enabled && c.sessions.qmapEnabledFor(modemID) {
 			// IMS stopped. Release only its mux and leave the data format in place.
 			if err := c.removeQMAPMuxes(modem, modemlink.IMSQMAPMuxID); err != nil {
 				return err
 			}
 		}
-		c.setQMAPMode(modemID, enabled, nil)
+		c.sessions.setQMAPMode(modemID, enabled, nil)
 		return nil
 	}
 	if !enabled {
-		if pending, ok := c.qmapPendingNormalFor(modemID); ok {
+		if pending, ok := c.sessions.qmapPendingNormalFor(modemID); ok {
 			return c.resumeBearerAfterReset(ctx, modem, pending)
 		}
 	}
-	if c.qmapEnabledFor(modemID) == enabled {
+	if c.sessions.qmapEnabledFor(modemID) == enabled {
 		return nil
 	}
 	if enabled {
@@ -91,7 +91,7 @@ func (c *Connector) resumeBearerAfterReset(ctx context.Context, modem *mmodem.Mo
 			return err
 		}
 	}
-	c.setQMAPMode(modem.EquipmentIdentifier, false, nil)
+	c.sessions.setQMAPMode(modem.EquipmentIdentifier, false, nil)
 	return nil
 }
 
@@ -106,7 +106,7 @@ func (c *Connector) enableQMAPLocked(ctx context.Context, modem *mmodem.Modem) e
 		if err := c.cleanupStaleQMAPInternet(ctx, modem); err != nil {
 			return fmt.Errorf("cleanup stale QMAP Internet before enabling: %w", err)
 		}
-		c.setQMAPMode(access.id(), true, nil)
+		c.sessions.setQMAPMode(access.id(), true, nil)
 		return nil
 	}
 	prefs := c.bearerMigrationPreferences(ctx, access, current.bearer)
@@ -117,7 +117,7 @@ func (c *Connector) enableQMAPLocked(ctx context.Context, modem *mmodem.Modem) e
 		_, restoreErr := c.connectBearerLocked(ctx, access, target, prefs, connectPersistent)
 		return errors.Join(fmt.Errorf("connect Internet over QMAP: %w", err), restoreErr)
 	}
-	c.setQMAPMode(access.id(), true, nil)
+	c.sessions.setQMAPMode(access.id(), true, nil)
 	return nil
 }
 
@@ -126,15 +126,15 @@ func (c *Connector) disableQMAPLocked(ctx context.Context, modem *mmodem.Modem) 
 	target := access.simIdentity()
 	modemID := access.id()
 	var pending *profilePreferences
-	if connection := c.qmapConnectionFor(modemID, access.generation(), target.ICCID); connection != nil {
+	if connection := c.sessions.qmapConnectionFor(modemID, access.generation(), target); connection != nil {
 		// Keep the original SIM with its settings across a firmware reset.
-		pending = &profilePreferences{profileID: connection.primary.tracked.profileID, prefs: connection.primary.tracked.prefs}
+		pending = &profilePreferences{profileID: connection.primary.tracked.activation.ICCID, prefs: connection.primary.tracked.prefs}
 		if err := c.disconnectQMAPLocked(ctx, modem); err != nil {
 			return fmt.Errorf("disconnect QMAP Internet before restoring bearer: %w", err)
 		}
 	}
 	rollback := func(cause error) error {
-		c.setQMAPMode(modemID, true, nil)
+		c.sessions.setQMAPMode(modemID, true, nil)
 		if pending == nil {
 			return cause
 		}
@@ -149,7 +149,7 @@ func (c *Connector) disableQMAPLocked(ctx context.Context, modem *mmodem.Modem) 
 		if !errors.Is(err, qcom.QMIErrorInternal) {
 			return rollback(fmt.Errorf("restore non-QMAP data format: %w", err))
 		}
-		c.setQMAPMode(modemID, false, pending)
+		c.sessions.setQMAPMode(modemID, false, pending)
 		if err := ops.resetModem(ctx, modem); err != nil {
 			return rollback(fmt.Errorf("reset modem for non-QMAP mode: %w", err))
 		}
@@ -160,7 +160,7 @@ func (c *Connector) disableQMAPLocked(ctx context.Context, modem *mmodem.Modem) 
 			return rollback(fmt.Errorf("restore Internet bearer: %w", err))
 		}
 	}
-	c.setQMAPMode(modemID, false, nil)
+	c.sessions.setQMAPMode(modemID, false, nil)
 	return nil
 }
 
@@ -169,14 +169,14 @@ func (c *Connector) removeManagedQMAPMuxes(modem *mmodem.Modem) error {
 }
 
 func (c *Connector) cleanupStaleQMAPInternet(ctx context.Context, modem *mmodem.Modem) error {
-	defer c.lockRoutes()()
+	defer c.host.lockRoutes()()
 	modemID := ""
 	if modem != nil {
 		modemID = modem.EquipmentIdentifier
 	}
-	routeErr := restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{
+	routeErr := restoreStaleDefaultRouteStatesWithStore(ctx, c.host.persistence, routeStateRestoreTarget{
 		modemID: modemID,
-	}, c.routeOperationSet())
+	}, c.host.routeOperationSet())
 	muxErr := c.removeQMAPMuxes(modem, internetQMAPMuxID)
 	return errors.Join(routeErr, muxErr)
 }

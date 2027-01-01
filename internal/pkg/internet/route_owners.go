@@ -14,11 +14,8 @@ func (c *Connector) syncDefaultRouteTakeover(ctx context.Context, modemID string
 		return nil
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	affected := make(map[string]struct{})
-	owners := c.routeOwnersLocked()
+	owners := c.sessions.routeOwners()
 
 	for _, change := range tracked.routeChanges {
 		ownerID, owner, ok := routeChangeOwner(owners, change)
@@ -36,20 +33,22 @@ func (c *Connector) syncDefaultRouteTakeover(ctx context.Context, modemID string
 		return nil
 	}
 
-	if err := c.persistence.putRouteStateForModem(ctx, modemID, tracked.interfaceName, tracked.routes, tracked.routeChanges); err != nil {
+	if err := c.host.persistence.putRouteStateForModem(ctx, modemID, tracked.interfaceName, tracked.routes, tracked.routeChanges); err != nil {
 		return fmt.Errorf("save takeover route state: %w", err)
 	}
 	for ownerID := range affected {
 		owner := owners[ownerID]
-		if err := c.saveInternetPreferences(ctx, owner.profileID, owner.prefs); err != nil {
+		if err := c.saveInternetPreferences(ctx, owner.activation.ICCID, owner.prefs); err != nil {
 			return fmt.Errorf("save demoted internet preferences for %s: %w", ownerID, err)
 		}
 	}
 
+	c.sessions.mu.Lock()
+	defer c.sessions.mu.Unlock()
 	for ownerID := range affected {
 		owner := owners[ownerID]
 		c.setRouteOwnerLocked(ownerID, owner)
-		c.modems[ownerID].cachePreferences(owner.profileID, owner.prefs)
+		c.sessions.modems[ownerID].cachePreferences(owner.activation.ICCID, owner.prefs)
 	}
 	return nil
 }
@@ -59,11 +58,8 @@ func (c *Connector) syncDefaultRouteRestore(ctx context.Context, changes []defau
 		return nil
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	affected := make(map[string]trackedConnection)
-	owners := c.routeOwnersLocked()
+	owners := c.sessions.routeOwners()
 
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
@@ -82,11 +78,15 @@ func (c *Connector) syncDefaultRouteRestore(ctx context.Context, changes []defau
 		return nil
 	}
 
-	var result error
+	c.sessions.mu.Lock()
 	for ownerID, owner := range affected {
 		c.setRouteOwnerLocked(ownerID, owner)
-		c.modems[ownerID].cachePreferences(owner.profileID, owner.prefs)
-		result = errors.Join(result, c.saveInternetPreferences(ctx, owner.profileID, owner.prefs))
+		c.sessions.modems[ownerID].cachePreferences(owner.activation.ICCID, owner.prefs)
+	}
+	c.sessions.mu.Unlock()
+	var result error
+	for _, owner := range affected {
+		result = errors.Join(result, c.saveInternetPreferences(ctx, owner.activation.ICCID, owner.prefs))
 	}
 	return result
 }
@@ -99,7 +99,7 @@ func (c *Connector) syncCleanedUpDefaultRouteState(ctx context.Context, tracked 
 		err = c.syncDefaultRouteRemoval(ctx, tracked)
 	}
 	if err == nil {
-		c.releaseSystemDNS(ctx, tracked.interfaceName)
+		c.host.releaseSystemDNS(ctx, tracked.interfaceName)
 	}
 	return err
 }
@@ -109,11 +109,8 @@ func (c *Connector) syncDefaultRouteRemoval(ctx context.Context, removed tracked
 		return nil
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	affected := make(map[string]trackedConnection)
-	for ownerID, owner := range c.routeOwnersLocked() {
+	for ownerID, owner := range c.sessions.routeOwners() {
 		if owner.interfaceName == removed.interfaceName {
 			continue
 		}
@@ -130,20 +127,26 @@ func (c *Connector) syncDefaultRouteRemoval(ctx context.Context, removed tracked
 
 	for ownerID, owner := range affected {
 		if len(owner.routeChanges) > 0 {
-			if err := c.persistence.putRouteStateForModem(ctx, ownerID, owner.interfaceName, owner.routes, owner.routeChanges); err != nil {
+			if err := c.host.persistence.putRouteStateForModem(ctx, ownerID, owner.interfaceName, owner.routes, owner.routeChanges); err != nil {
 				return fmt.Errorf("save inherited route state for %s: %w", owner.interfaceName, err)
 			}
-		} else if err := c.persistence.deleteRouteState(ctx, owner.interfaceName); err != nil {
+		} else if err := c.host.persistence.deleteRouteState(ctx, owner.interfaceName); err != nil {
 			return fmt.Errorf("delete empty route state for %s: %w", owner.interfaceName, err)
 		}
 	}
+	c.sessions.mu.Lock()
+	defer c.sessions.mu.Unlock()
 	for ownerID, owner := range affected {
 		c.setRouteOwnerLocked(ownerID, owner)
 	}
 	return nil
 }
 
-func (c *Connector) routeOwnersLocked() map[string]trackedConnection {
+func (c *modemSessions) routeOwners() map[string]trackedConnection {
+	// Host route mutations are serialized by lockRoutes. Never hold the
+	// session mutex across database or network operations.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	owners := make(map[string]trackedConnection)
 	for modemID, state := range c.modems {
 		switch {
@@ -157,7 +160,7 @@ func (c *Connector) routeOwnersLocked() map[string]trackedConnection {
 }
 
 func (c *Connector) setRouteOwnerLocked(modemID string, tracked trackedConnection) {
-	state := c.modems[modemID]
+	state := c.sessions.modems[modemID]
 	if state == nil {
 		return
 	}
@@ -168,7 +171,7 @@ func (c *Connector) setRouteOwnerLocked(modemID string, tracked trackedConnectio
 		updated.primary.tracked = tracked
 		state.qmap = updated
 		if updated.dual != nil {
-			c.wakeDual()
+			c.recovery.wakeDual()
 		}
 	}
 }

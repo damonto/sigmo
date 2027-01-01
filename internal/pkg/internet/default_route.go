@@ -381,9 +381,7 @@ func routeMetric(defaultRoute bool) int {
 }
 
 func (c *Connector) checkRouteTakeover(current, preferred []netlink.DefaultRoute) error {
-	c.mu.Lock()
-	owners := c.routeOwnersLocked()
-	c.mu.Unlock()
+	owners := c.sessions.routeOwners()
 	for _, change := range defaultRouteChanges(current, preferred) {
 		if _, _, ok := routeChangeOwner(owners, change); !ok {
 			return fmt.Errorf("%w: %s has a competing default route with metric %d", ErrDefaultRouteConflict, change.Original.Interface, change.Original.Metric)

@@ -40,7 +40,7 @@ func (owner systemDNSOwner) sameConnection(other systemDNSOwner) bool {
 	return owner.Link == other.Link && owner.Interface == other.Interface && owner.Modem == other.Modem
 }
 
-func (c *Connector) loadSystemDNS(ctx context.Context) (systemDNSState, error) {
+func (c *hostNetwork) loadSystemDNS(ctx context.Context) (systemDNSState, error) {
 	var state systemDNSState
 	err := c.state.Get(ctx, "system", systemDNSKey, &state)
 	if errors.Is(err, storage.ErrNotFound) {
@@ -49,14 +49,14 @@ func (c *Connector) loadSystemDNS(ctx context.Context) (systemDNSState, error) {
 	return state, err
 }
 
-func (c *Connector) saveSystemDNS(ctx context.Context, state systemDNSState) error {
+func (c *hostNetwork) saveSystemDNS(ctx context.Context, state systemDNSState) error {
 	if len(state.Owners) == 0 && state.Pending == nil {
 		return c.state.Delete(ctx, "system", systemDNSKey)
 	}
 	return c.state.Put(ctx, "system", systemDNSKey, state)
 }
 
-func (c *Connector) beginSystemDNS(ctx context.Context, modemID string, tracked trackedConnection) (systemDNSState, error) {
+func (c *hostNetwork) beginSystemDNS(ctx context.Context, modemID string, tracked trackedConnection) (systemDNSState, error) {
 	state, err := c.loadSystemDNS(ctx)
 	if err != nil {
 		return state, err
@@ -97,7 +97,7 @@ func (c *Connector) beginSystemDNS(ctx context.Context, modemID string, tracked 
 	return staged, nil
 }
 
-func (c *Connector) configureDefaultRouteDNS(ctx context.Context, modemID string, tracked trackedConnection) {
+func (c *hostNetwork) configureDefaultRouteDNS(ctx context.Context, modemID string, tracked trackedConnection) {
 	if c.systemDNS == nil || c.state == nil {
 		return
 	}
@@ -132,7 +132,7 @@ func (c *Connector) configureDefaultRouteDNS(ctx context.Context, modemID string
 }
 
 // Refresh without changing which default-route owner takes precedence.
-func (c *Connector) refreshDefaultRouteDNS(ctx context.Context, modemID string, tracked trackedConnection) {
+func (c *hostNetwork) refreshDefaultRouteDNS(ctx context.Context, modemID string, tracked trackedConnection) {
 	if c.systemDNS == nil || c.state == nil {
 		return
 	}
@@ -141,7 +141,7 @@ func (c *Connector) refreshDefaultRouteDNS(ctx context.Context, modemID string, 
 	}
 }
 
-func (c *Connector) refreshOwnedDNS(ctx context.Context, modemID string, tracked trackedConnection) error {
+func (c *hostNetwork) refreshOwnedDNS(ctx context.Context, modemID string, tracked trackedConnection) error {
 	state, err := c.loadSystemDNS(ctx)
 	if err != nil || state.Pending != nil {
 		return err
@@ -195,7 +195,7 @@ func defaultDNSServers(addresses []string, routes []netlink.DefaultRoute) []neti
 	return servers
 }
 
-func (c *Connector) commitSystemDNS(ctx context.Context, state systemDNSState) error {
+func (c *hostNetwork) commitSystemDNS(ctx context.Context, state systemDNSState) error {
 	owner := *state.Pending
 	current, err := c.routeOperationSet().defaultRoutes()
 	if err != nil {
@@ -224,7 +224,7 @@ func (c *Connector) commitSystemDNS(ctx context.Context, state systemDNSState) e
 	return c.saveSystemDNS(ctx, state)
 }
 
-func (c *Connector) switchSystemDNS(ctx context.Context, owners []systemDNSOwner, next *systemDNSOwner) error {
+func (c *hostNetwork) switchSystemDNS(ctx context.Context, owners []systemDNSOwner, next *systemDNSOwner) error {
 	var live []systemDNSOwner
 	for _, owner := range owners {
 		id, err := c.routeOperationSet().linkID(owner.Interface)
@@ -284,7 +284,7 @@ func matchesDNSOwner(config linkDNS, target systemDNSOwner, owners []systemDNSOw
 	})
 }
 
-func (c *Connector) checkDNSScopes(configs map[int32]linkDNS, owners []systemDNSOwner) error {
+func (c *hostNetwork) checkDNSScopes(configs map[int32]linkDNS, owners []systemDNSOwner) error {
 	for index, config := range configs {
 		if len(config.servers) == 0 || !slices.ContainsFunc(config.domains, func(domain dnsDomain) bool { return domain.Name == "." }) {
 			continue
@@ -299,7 +299,7 @@ func (c *Connector) checkDNSScopes(configs map[int32]linkDNS, owners []systemDNS
 	return nil
 }
 
-func (c *Connector) applyOwnedDNS(ctx context.Context, owner systemDNSOwner, config linkDNS, replaceServers bool) error {
+func (c *hostNetwork) applyOwnedDNS(ctx context.Context, owner systemDNSOwner, config linkDNS, replaceServers bool) error {
 	if !c.sameDNSLink(owner) {
 		return fmt.Errorf("%w: interface %s changed during promotion", errSystemDNSConflict, owner.Interface)
 	}
@@ -329,7 +329,7 @@ func (c *Connector) applyOwnedDNS(ctx context.Context, owner systemDNSOwner, con
 	return c.checkDNSScopes(configs, []systemDNSOwner{owner})
 }
 
-func (c *Connector) clearOwnedDNS(ctx context.Context, owner systemDNSOwner, config linkDNS) (linkDNS, error) {
+func (c *hostNetwork) clearOwnedDNS(ctx context.Context, owner systemDNSOwner, config linkDNS) (linkDNS, error) {
 	if config.customServers {
 		return config, nil
 	}
@@ -350,7 +350,7 @@ func (c *Connector) clearOwnedDNS(ctx context.Context, owner systemDNSOwner, con
 	return config, nil
 }
 
-func (c *Connector) sameDNSLink(owner systemDNSOwner) bool {
+func (c *hostNetwork) sameDNSLink(owner systemDNSOwner) bool {
 	link, err := c.routeOperationSet().linkID(owner.Interface)
 	return err == nil && link == owner.Link
 }
@@ -372,7 +372,7 @@ func withoutDNSOwner(owners []systemDNSOwner, name string) []systemDNSOwner {
 	return slices.DeleteFunc(slices.Clone(owners), func(owner systemDNSOwner) bool { return owner.Interface == name })
 }
 
-func (c *Connector) preferredDNSOwner(owners []systemDNSOwner, routes []netlink.DefaultRoute) (*systemDNSOwner, error) {
+func (c *hostNetwork) preferredDNSOwner(owners []systemDNSOwner, routes []netlink.DefaultRoute) (*systemDNSOwner, error) {
 	for i := len(owners) - 1; i >= 0; i-- {
 		owner := owners[i]
 		if !c.sameDNSLink(owner) {
@@ -390,7 +390,7 @@ func (c *Connector) preferredDNSOwner(owners []systemDNSOwner, routes []netlink.
 	return nil, nil
 }
 
-func (c *Connector) restoreSystemDNS(ctx context.Context, state systemDNSState, name string) error {
+func (c *hostNetwork) restoreSystemDNS(ctx context.Context, state systemDNSState, name string) error {
 	owners := withoutDNSOwner(state.Owners, name)
 	previous := state.Owners
 	if state.Pending != nil {
@@ -427,15 +427,15 @@ func (c *Connector) restoreSystemDNS(ctx context.Context, state systemDNSState, 
 	return c.saveSystemDNS(ctx, state)
 }
 
-func (c *Connector) releaseSystemDNS(ctx context.Context, name string) {
+func (c *hostNetwork) releaseSystemDNS(ctx context.Context, name string) {
 	c.releaseDNSOwner(ctx, func(owner systemDNSOwner) bool { return owner.Interface == name })
 }
 
-func (c *Connector) releaseModemSystemDNS(ctx context.Context, modemID string) {
+func (c *hostNetwork) releaseModemSystemDNS(ctx context.Context, modemID string) {
 	c.releaseDNSOwner(ctx, func(owner systemDNSOwner) bool { return owner.Modem == modemID })
 }
 
-func (c *Connector) releaseDNSOwner(ctx context.Context, matches func(systemDNSOwner) bool) {
+func (c *hostNetwork) releaseDNSOwner(ctx context.Context, matches func(systemDNSOwner) bool) {
 	if c.systemDNS == nil || c.state == nil {
 		return
 	}
@@ -458,38 +458,36 @@ func (c *Connector) releaseDNSOwner(ctx context.Context, matches func(systemDNSO
 }
 
 func (c *Connector) recoverSystemDNS(ctx context.Context) error {
-	if c.systemDNS == nil || c.state == nil {
+	if c.host.systemDNS == nil || c.host.state == nil {
 		return nil
 	}
-	defer c.lockRoutes()()
-	state, err := c.loadSystemDNS(ctx)
+	defer c.host.lockRoutes()()
+	state, err := c.host.loadSystemDNS(ctx)
 	if err != nil || (state.Pending == nil && len(state.Owners) == 0) {
 		return err
 	}
-	if err := c.restoreSystemDNS(ctx, state, ""); err != nil {
+	if err := c.host.restoreSystemDNS(ctx, state, ""); err != nil {
 		return err
 	}
 
 	// The journal tracks what may be installed. A failed write can leave it
 	// describing the old servers even though the SIM already saved the new list.
-	c.mu.Lock()
-	tracked := c.routeOwnersLocked()
-	c.mu.Unlock()
+	tracked := c.sessions.routeOwners()
 	for _, owner := range state.Owners {
 		connection, ok := tracked[owner.Modem]
-		if ok && c.dnsPreferenceChanged(owner, connection) {
-			c.refreshDefaultRouteDNS(ctx, owner.Modem, connection)
+		if ok && c.host.dnsPreferenceChanged(owner, connection) {
+			c.host.refreshDefaultRouteDNS(ctx, owner.Modem, connection)
 		}
 	}
 	return ctx.Err()
 }
 
-func (c *Connector) dnsPreferenceChanged(owner systemDNSOwner, tracked trackedConnection) bool {
+func (c *hostNetwork) dnsPreferenceChanged(owner systemDNSOwner, tracked trackedConnection) bool {
 	return tracked.prefs.DefaultRoute && owner.Interface == tracked.interfaceName && c.sameDNSLink(owner) &&
 		!slices.Equal(owner.Servers, defaultDNSServers(tracked.connectionDNS(), tracked.routes))
 }
 
-func (c *Connector) adoptSystemDNS(ctx context.Context, modemID string, tracked trackedConnection) {
+func (c *hostNetwork) adoptSystemDNS(ctx context.Context, modemID string, tracked trackedConnection) {
 	if c.systemDNS == nil || c.state == nil || !tracked.prefs.DefaultRoute {
 		return
 	}

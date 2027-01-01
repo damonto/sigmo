@@ -6,17 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
-	"github.com/damonto/sigmo/internal/pkg/netlink"
 	"github.com/damonto/sigmo/internal/pkg/networkprefs"
 	"github.com/damonto/sigmo/internal/pkg/storage"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
-	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -96,25 +93,15 @@ func (c *Connection) ReconnectPreferences() Preferences {
 
 // Connector manages cellular data paths and host-wide network resources.
 type Connector struct {
-	mu      sync.Mutex
-	modems  map[string]*modemState
-	routeMu sync.Mutex
-	// Queueing an operation must not wait on state or route persistence.
-	operationMu        sync.Mutex
-	operations         map[string]*semaphore.Weighted
-	proxy              *Proxy
+	sessions           modemSessions
+	host               hostNetwork
+	diagnostics        diagnosticMonitor
+	recovery           connectionRecovery
 	state              *storage.Store
-	persistence        connectionStateStore
 	networkPreferences *networkprefs.Store
-	routes             defaultRouteOps
-	systemDNS          systemDNSResolver
 	qmap               qmapOps
-	dualWake           chan struct{}
-	alwaysOnRestore    chan *mmodem.Modem
 	reloadModem        func(context.Context, *mmodem.Modem) (*mmodem.Modem, error)
 	qualcomm410        qualcomm410Ops
-	readLinkBytes      func(string) (netlink.LinkBytes, error)
-	speedTests         map[string]struct{}
 }
 
 type ConnectorConfig struct {
@@ -129,30 +116,27 @@ func NewConnector(cfg ConnectorConfig) (*Connector, error) {
 		return nil, errors.New("storage is required")
 	}
 	connector := &Connector{
-		modems:             make(map[string]*modemState),
-		operations:         make(map[string]*semaphore.Weighted),
-		alwaysOnRestore:    make(chan *mmodem.Modem, 16),
-		proxy:              cfg.Proxy,
+		sessions: modemSessions{modems: make(map[string]*modemState)},
+		host: hostNetwork{
+			state:       cfg.State,
+			persistence: dbConnectionState{store: cfg.State},
+			routes:      defaultRouteOperations(),
+			systemDNS:   resolvedDNS{},
+			proxy:       cfg.Proxy,
+		},
+		recovery: connectionRecovery{
+			alwaysOnRestore: make(chan *mmodem.Modem, 16),
+			dualWake:        make(chan struct{}, 1),
+		},
 		state:              cfg.State,
-		persistence:        dbConnectionState{store: cfg.State},
 		networkPreferences: cfg.NetworkPreferences,
-		routes:             defaultRouteOperations(),
-		systemDNS:          resolvedDNS{},
 		qmap:               defaultQMAPOps(),
-		dualWake:           make(chan struct{}, 1),
 		qualcomm410:        defaultQualcomm410Ops(),
 	}
 	if cfg.Registry != nil {
 		connector.reloadModem = cfg.Registry.Reload
 	}
 	return connector, nil
-}
-
-func (c *Connector) routeOperationSet() defaultRouteOps {
-	if c == nil {
-		return defaultRouteOperations()
-	}
-	return c.routes.withDefaults()
 }
 
 func (c *Connector) qualcomm410OperationSet() qualcomm410Ops {
@@ -162,47 +146,9 @@ func (c *Connector) qualcomm410OperationSet() qualcomm410Ops {
 	return c.qualcomm410.withDefaults()
 }
 
+// UpdateProxyConfig applies host proxy settings without reserving any modem.
 func (c *Connector) UpdateProxyConfig(cfg ProxyConfig) error {
-	c.mu.Lock()
-	if c.proxy == nil {
-		c.proxy = NewProxy(cfg)
-		c.mu.Unlock()
-		return nil
-	}
-	proxy := c.proxy
-	c.mu.Unlock()
-	return proxy.UpdateConfig(cfg)
-}
-
-func (c *Connector) Recover(ctx context.Context, modems []*mmodem.Modem) error {
-	result := errors.Join(c.recoverECMP(ctx), c.recoverDefaultRoutes(ctx), c.recoverSystemDNS(ctx))
-	for _, modem := range modems {
-		if modem == nil {
-			continue
-		}
-		airplaneMode, err := c.savedAirplaneMode(ctx, modem)
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("read airplane mode preference for modem %s: %w", modem.EquipmentIdentifier, err))
-			continue
-		}
-		if airplaneMode {
-			continue
-		}
-		access := modemAccess{modem: modem}
-		unlock, lockErr := c.acquireModem(ctx, access.id())
-		if lockErr != nil {
-			return errors.Join(result, lockErr)
-		}
-		// Live QMAP sessions already own their muxes and host state.
-		if c.qmapConnection(modem) == nil {
-			err = errors.Join(c.recoverDualMuxes(ctx, modem), c.recover(ctx, access))
-		}
-		unlock()
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("recover internet connection for modem %s: %w", access.id(), err))
-		}
-	}
-	return result
+	return c.host.updateProxyConfig(cfg)
 }
 
 func (c *Connector) savedAirplaneMode(ctx context.Context, modem *mmodem.Modem) (bool, error) {
@@ -216,20 +162,48 @@ func (c *Connector) savedAirplaneMode(ctx context.Context, modem *mmodem.Modem) 
 	return enabled, nil
 }
 
-// Current holds the modem operation lock while building the response. QMAP
-// response data is updated in place during cleanup and preference changes, so
-// returning a response outside that lock can race.
+// ConnectedSnapshot reports the last published Internet session for this
+// activation. It never waits for a modem operation or reads host networking.
+func (c *Connector) ConnectedSnapshot(m *mmodem.Modem) bool {
+	if c == nil || m == nil || m.Retired() || m.SIMReloadPending() {
+		return false
+	}
+	snapshot := m.Snapshot()
+	if snapshot.AirplaneMode() || snapshot.Locked() {
+		return false
+	}
+	c.sessions.mu.Lock()
+	defer c.sessions.mu.Unlock()
+	state := c.sessions.modems[m.EquipmentIdentifier]
+	if state == nil || state.airplaneMode != nil && *state.airplaneMode {
+		return false
+	}
+	if q := state.qmap; q != nil {
+		return q.modem == m && q.generation == m.Generation() &&
+			q.primary.tracked.activation == snapshot.SIMIdentity &&
+			(q.primary.monitor == nil || q.primary.monitor.connected())
+	}
+	return state.bearer != nil && state.bearer.modemGeneration == m.Generation() &&
+		state.bearer.activation == snapshot.SIMIdentity
+}
+
+// Current reads a live connection without reconciling host resources. The
+// per-modem lock also protects QMAP traffic counters while building the response.
 func (c *Connector) Current(ctx context.Context, modem *mmodem.Modem) (*Connection, error) {
 	if modem == nil {
 		return nil, ErrModemRequired
 	}
 	access := modemAccess{modem: modem}
-	lock := c.modemLock(access.id())
+	lock := c.sessions.modemLock(access.id())
 	if !lock.TryAcquire(1) {
 		return nil, ErrOperationInProgress
 	}
 	defer lock.Release(1)
+	target := access.simIdentity()
 	result, err := c.currentModemLocked(ctx, access)
+	if !access.matches(target) {
+		return nil, mmodem.ErrSIMChanged
+	}
 	c.describeDualDial(access, result)
 	return result, err
 }
@@ -242,7 +216,7 @@ func (c *Connector) currentModemLocked(ctx context.Context, access modemAccess) 
 	if airplaneMode {
 		return disconnectedConnection(c.savedPreference(ctx, access)), nil
 	}
-	if connection := c.qmapConnection(access.modem); connection != nil {
+	if connection := c.sessions.qmapConnection(access.modem); connection != nil {
 		return c.qmapConnectionResponse(access.id(), connection), nil
 	}
 	return c.currentLocked(ctx, access)
@@ -250,7 +224,7 @@ func (c *Connector) currentModemLocked(ctx context.Context, access modemAccess) 
 
 func (c *Connector) current(ctx context.Context, modem internetModem) (*Connection, error) {
 	modemID := modem.id()
-	unlock, lockErr := c.acquireModem(ctx, modemID)
+	unlock, lockErr := c.sessions.acquireModem(ctx, modemID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
@@ -259,120 +233,54 @@ func (c *Connector) current(ctx context.Context, modem internetModem) (*Connecti
 }
 
 func (c *Connector) currentLocked(ctx context.Context, modem internetModem) (*Connection, error) {
-	defer c.lockRoutes()()
+	target := modem.simIdentity()
 	modemID := modem.id()
-	prefs := c.savedPreference(ctx, modem)
-	var staleInterfaces []string
-	if tracked, ok := c.connection(modemID); ok {
-		if tracked.modemGeneration != modem.generation() || tracked.profileID != modem.profileID() {
-			if err := c.cleanupTracked(ctx, modemID, tracked); err != nil {
-				return nil, fmt.Errorf("cleanup stale modem generation: %w", err)
-			}
-			staleInterfaces = append(staleInterfaces, tracked.interfaceName)
-			c.deleteConnection(modemID)
-		} else {
-			bearer, err := modem.bearer(ctx, tracked.bearerPath)
-			if err == nil {
-				connected, err := bearer.Connected(ctx)
-				if err == nil {
-					if !connected {
-						err := c.cleanupTracked(ctx, modemID, tracked)
-						err = errors.Join(err, restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{modemID: modemID}, c.routeOperationSet()))
-						if err != nil {
-							return nil, fmt.Errorf("cleanup disconnected bearer: %w", err)
-						}
-						c.deleteConnection(modemID)
-						prefs := preferencesWithSelectedAPN(modem, tracked.prefs)
-						return disconnectedConnection(prefs), nil
-					}
-					prefs := preferencesWithDefaultAPNCredentials(modem, tracked.prefs)
-					tracked.prefs = prefs
-					c.storeBearerAndPreferences(modemID, tracked)
-					connection, err := c.connectionFromBearer(ctx, modemID, bearer, prefs, tracked.routeMetric, tracked.sessionID())
-					if err == nil {
-						return connection, nil
-					}
-				}
-			}
-			staleInterfaces = append(staleInterfaces, tracked.interfaceName)
-			c.deleteConnection(modemID)
-			prefs = tracked.prefs
+	tracked, found := c.sessions.connection(modemID)
+	if found && (tracked.modemGeneration != modem.generation() || tracked.activation != target) {
+		// Lifecycle cleanup can be waiting for the operation lock. A read on
+		// the previous activation must never retire or expose its replacement.
+		return nil, mmodem.ErrSIMChanged
+	}
+	if found {
+		bearer, err := modem.bearer(ctx, tracked.bearerPath)
+		if err == nil {
+			prefs := preferencesWithDefaultAPNCredentials(modem, tracked.prefs)
+			return c.connectionFromBearer(ctx, modemID, bearer, prefs, tracked.routeMetric, tracked.sessionID())
+		}
+		if !errors.Is(err, mmodem.ErrNotFound) {
+			return nil, err
 		}
 	}
-
 	current, err := currentBearer(ctx, modem)
 	if err != nil {
 		return nil, err
 	}
-	if current.bearer == nil {
-		if err := c.cleanupStaleConnectionState(ctx, modemID, staleInterfaces...); err != nil {
-			return nil, err
-		}
-		prefs = preferencesWithSelectedAPN(modem, prefs)
-		return disconnectedConnection(prefs), nil
-	}
+	prefs := c.preferenceForProfile(ctx, modemID, target.ICCID)
 	if !current.connected {
-		if interfaceName, err := current.bearer.Interface(ctx); err == nil {
-			staleInterfaces = append(staleInterfaces, interfaceName)
-		}
-		if err := c.cleanupStaleConnectionState(ctx, modemID, staleInterfaces...); err != nil {
-			return nil, err
-		}
-		prefs = preferencesWithSelectedAPN(modem, prefs)
-		return disconnectedConnection(prefs), nil
+		return disconnectedConnection(preferencesWithSelectedAPN(modem, prefs)), nil
 	}
-	bearer := current.bearer
-	tracked, metric, ok, err := c.recoverConnectedBearer(ctx, modem, bearer, prefs)
+
+	// A newly observed bearer has no owned session until recovery adopts it.
+	// Only report what we can observe; never install routes from this path.
+	name, err := current.bearer.Interface(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read bearer interface: %w", err)
+	}
+	routes, err := c.host.routeOperationSet().defaultRoutes()
+	if err != nil {
+		return nil, fmt.Errorf("list default routes: %w", err)
+	}
+	route := routeStateFromRoutes(routes, name)
+	prefs.DefaultRoute = route.DefaultRoute
+	enabled, ok, err := c.host.persistence.loadProxyStateForModem(ctx, modemID, name)
+	if err != nil {
+		return nil, fmt.Errorf("load proxy state: %w", err)
 	}
 	if ok {
-		tracked.prefs = preferencesWithDefaultAPNCredentials(modem, tracked.prefs)
-		tracked.profileID = modem.profileID()
-		c.storeBearerAndPreferences(modemID, tracked)
-		return c.connectionFromBearer(ctx, modemID, bearer, tracked.prefs, metric, tracked.sessionID())
+		prefs.ProxyEnabled = enabled
 	}
-	return nil, ErrUnsupportedIPMethod
-}
-
-func (c *Connector) recover(ctx context.Context, modem internetModem) error {
-	defer c.lockRoutes()()
-	modemID := modem.id()
-	profileID := modem.profileID()
-	prefs := c.savedPreference(ctx, modem)
-	current, err := currentBearer(ctx, modem)
-	if err != nil {
-		return err
-	}
-	if current.bearer == nil {
-		return c.cleanupStaleConnectionState(ctx, modemID)
-	}
-	if !current.connected {
-		var staleInterfaces []string
-		if interfaceName, err := current.bearer.Interface(ctx); err == nil {
-			staleInterfaces = append(staleInterfaces, interfaceName)
-		}
-		if err := c.cleanupStaleConnectionState(ctx, modemID, staleInterfaces...); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	tracked, _, ok, err := c.recoverConnectedBearer(ctx, modem, current.bearer, prefs)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrUnsupportedIPMethod
-	}
-	tracked.prefs = preferencesWithDefaultAPNCredentials(modem, tracked.prefs)
-	tracked.profileID = profileID
-	if err := c.syncProxyPreference(ctx, modemID, tracked.interfaceName, tracked.connectionDNS(), tracked.prefs); err != nil {
-		return err
-	}
-	c.adoptSystemDNS(ctx, modemID, tracked)
-	c.storeBearerAndPreferences(modemID, tracked)
-	return nil
+	prefs = preferencesWithDefaultAPNCredentials(modem, prefs)
+	return c.connectionFromBearer(ctx, modemID, current.bearer, prefs, route.Metric, "")
 }
 
 func (c *Connector) Connect(ctx context.Context, modem *mmodem.Modem, prefs Preferences) (*Connection, error) {
@@ -391,12 +299,12 @@ func (c *Connector) ConnectForSIM(ctx context.Context, modem *mmodem.Modem, targ
 	access := modemAccess{modem: modem}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	lock := c.modemLock(access.id())
+	lock := c.sessions.modemLock(access.id())
 	if err := lock.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
 	defer lock.Release(1)
-	if target != modem.SIMIdentity() || target.ICCID != "" && !modem.MatchesSIMActivation(target) {
+	if !access.matches(target) {
 		return nil, mmodem.ErrSIMChanged
 	}
 	if err := c.rejectAirplaneMode(ctx, modem); err != nil {
@@ -408,7 +316,7 @@ func (c *Connector) ConnectForSIM(ctx context.Context, modem *mmodem.Modem, targ
 }
 
 func (c *Connector) connectLocked(ctx context.Context, access modemAccess, target mmodem.SIMIdentity, prefs Preferences, mode connectionMode) (*Connection, error) {
-	if current := c.qmapConnection(access.modem); current != nil && (current.dual != nil || prefs.DualDialEnabled) {
+	if current := c.sessions.qmapConnection(access.modem); current != nil && (current.dual != nil || prefs.DualDialEnabled) {
 		return nil, ErrDualDialOnline
 	}
 	if prefs.DualDialEnabled {
@@ -423,7 +331,7 @@ func (c *Connector) connectLocked(ctx context.Context, access modemAccess, targe
 			return nil, ErrDualDialOnline
 		}
 	}
-	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && (prefs.DualDialEnabled || c.qmapEnabledFor(access.id())) {
+	if access.modem.PrimaryPortType() == wwanmodem.PortQMI && (prefs.DualDialEnabled || c.sessions.qmapEnabledFor(access.id())) {
 		return c.connectQMAPSessionLocked(ctx, access.modem, target, prefs, mode)
 	}
 	return c.connectBearerLocked(ctx, access, target, prefs, mode)
@@ -444,7 +352,7 @@ func (c *Connector) connectBearerLocked(ctx context.Context, modem internetModem
 	if err := c.disconnect(ctx, modem, false); err != nil {
 		return nil, err
 	}
-	if c.qualcomm410SelectedFor(modemID) {
+	if c.sessions.qualcomm410SelectedFor(modemID) {
 		if err := c.prepareQualcomm410DataPathLocked(ctx, modemID); err != nil {
 			return nil, fmt.Errorf("prepare Qualcomm 410 data path: %w", err)
 		}
@@ -467,7 +375,12 @@ func (c *Connector) connectBearerLocked(ctx context.Context, modem internetModem
 	}
 	setup.bearer = bearer
 	setup.prefs = bearerPreferences(ctx, bearer, setup.prefs)
-	return c.activateConnection(ctx, setup)
+	connection, err := c.activateConnection(ctx, setup)
+	if err != nil {
+		return nil, err
+	}
+	connection.readBearerStats(ctx, bearer)
+	return connection, nil
 }
 
 func (c *Connector) Disconnect(ctx context.Context, modem *mmodem.Modem) error {
@@ -475,11 +388,15 @@ func (c *Connector) Disconnect(ctx context.Context, modem *mmodem.Modem) error {
 		return ErrModemRequired
 	}
 	access := modemAccess{modem: modem}
-	unlock, lockErr := c.acquireModem(ctx, access.id())
+	target := access.simIdentity()
+	unlock, lockErr := c.sessions.acquireModem(ctx, access.id())
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
+	if !access.matches(target) {
+		return mmodem.ErrSIMChanged
+	}
 
 	airplaneMode, err := c.airplaneModeEnabled(ctx, modem)
 	if err != nil {
@@ -488,7 +405,7 @@ func (c *Connector) Disconnect(ctx context.Context, modem *mmodem.Modem) error {
 	if airplaneMode {
 		return c.clearAlwaysOnState(ctx, access)
 	}
-	if c.qmapConnectionFor(access.id(), access.generation(), access.profileID()) != nil {
+	if c.sessions.qmapConnectionFor(access.id(), access.generation(), target) != nil {
 		return errors.Join(c.clearAlwaysOnState(ctx, access), c.disconnectQMAPLocked(ctx, modem))
 	}
 	return c.disconnect(ctx, access, true)
@@ -496,42 +413,44 @@ func (c *Connector) Disconnect(ctx context.Context, modem *mmodem.Modem) error {
 
 func (c *Connector) Restore(ctx context.Context, modem *mmodem.Modem) error {
 	access := modemAccess{modem: modem}
-	unlock, lockErr := c.acquireModem(ctx, access.id())
+	unlock, lockErr := c.sessions.acquireModem(ctx, access.id())
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
 	var err error
-	if c.qmapConnection(modem) != nil {
+	if c.sessions.qmapConnection(modem) != nil {
 		err = c.disconnectQMAPLocked(ctx, modem)
 	} else {
 		err = c.disconnect(ctx, access, false)
 	}
-	c.deleteConnectionAndPreference(access.id())
+	c.sessions.deleteConnectionAndPreference(access.id())
 	return err
 }
 
 func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAlwaysOn bool) error {
-	defer c.lockRoutes()()
 	modemID := modem.id()
 	var result error
 	if clearAlwaysOn {
 		result = errors.Join(result, c.clearAlwaysOnState(ctx, modem))
 	}
 
-	if tracked, ok := c.connection(modemID); ok {
+	unlockRoutes := c.host.lockRoutes()
+	if tracked, ok := c.sessions.connection(modemID); ok {
 		err := c.cleanupTracked(ctx, modemID, tracked)
+		err = errors.Join(err, restoreStaleDefaultRouteStatesWithStore(ctx, c.host.persistence, routeStateRestoreTarget{modemID: modemID}, c.host.routeOperationSet()))
+		c.sessions.deleteConnection(modemID)
+		unlockRoutes()
 		if tracked.modemGeneration == modem.generation() {
 			err = errors.Join(err, modem.disconnectBearer(ctx, tracked.bearerPath))
 		}
-		err = errors.Join(err, restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{modemID: modemID}, c.routeOperationSet()))
-		c.deleteConnection(modemID)
 		err = errors.Join(result, err)
 		if err != nil {
 			return fmt.Errorf("disconnect bearer: %w", err)
 		}
 		return nil
 	}
+	unlockRoutes()
 
 	current, err := currentBearer(ctx, modem)
 	if err != nil {
@@ -539,8 +458,9 @@ func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAl
 		return fmt.Errorf("disconnect bearer: %w", err)
 	}
 	if !current.connected {
+		defer c.host.lockRoutes()()
 		if current.bearer == nil {
-			err := errors.Join(result, c.cleanupStaleConnectionState(ctx, modemID))
+			err := errors.Join(result, c.host.cleanupStaleConnectionState(ctx, modemID))
 			if err != nil {
 				return fmt.Errorf("disconnect bearer: %w", err)
 			}
@@ -551,7 +471,7 @@ func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAl
 			err = errors.Join(result, fmt.Errorf("read bearer interface: %w", err))
 			return fmt.Errorf("disconnect bearer: %w", err)
 		}
-		err = errors.Join(result, c.cleanupStaleConnectionState(ctx, modemID, interfaceName))
+		err = errors.Join(result, c.host.cleanupStaleConnectionState(ctx, modemID, interfaceName))
 		if err != nil {
 			return fmt.Errorf("disconnect bearer: %w", err)
 		}
@@ -560,17 +480,19 @@ func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAl
 	bearer := current.bearer
 	prefs := recoverPreferences(ctx, bearer, c.savedPreference(ctx, modem))
 	interfaceName, interfaceErr := bearer.Interface(ctx)
+	unlockRoutes = c.host.lockRoutes()
 	err = c.cleanupConnectedBearer(ctx, modem, bearer, prefs)
 	if err == nil && interfaceErr == nil {
-		err = c.persistence.deleteRouteState(ctx, interfaceName)
+		err = c.host.persistence.deleteRouteState(ctx, interfaceName)
 	}
 	if interfaceErr == nil {
-		err = errors.Join(err, c.cleanupProxy(ctx, modemID, interfaceName))
+		err = errors.Join(err, c.host.cleanupProxy(ctx, modemID, interfaceName))
 	} else {
-		err = errors.Join(err, c.cleanupProxyForModem(ctx, modemID))
+		err = errors.Join(err, c.host.cleanupProxyForModem(ctx, modemID))
 	}
+	err = errors.Join(err, restoreStaleDefaultRouteStatesWithStore(ctx, c.host.persistence, routeStateRestoreTarget{modemID: modemID}, c.host.routeOperationSet()))
+	unlockRoutes()
 	err = errors.Join(err, bearer.Disconnect(ctx))
-	err = errors.Join(err, restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{modemID: modemID}, c.routeOperationSet()))
 	err = errors.Join(result, err)
 	if err != nil {
 		return fmt.Errorf("disconnect bearer: %w", err)
@@ -580,72 +502,27 @@ func (c *Connector) disconnect(ctx context.Context, modem internetModem, clearAl
 
 func (c *Connector) cleanupTracked(ctx context.Context, modemID string, tracked trackedConnection) error {
 	tracked.diagnostics.retire()
-	proxyErr := c.cleanupProxy(ctx, modemID, tracked.interfaceName)
+	return errors.Join(c.host.cleanupProxy(ctx, modemID, tracked.interfaceName), c.cleanupBearerNetwork(ctx, tracked))
+}
+
+func (c *Connector) cleanupBearerNetwork(ctx context.Context, tracked trackedConnection) error {
 	cleanup := tracked
 	if !tracked.prefs.DefaultRoute {
 		cleanup.routeChanges = nil
 	}
 	var cleanupErr error
 	if cleanup.qualcomm410InterfaceState.restoreIPv6 {
-		cleanupErr = cleanupQualcomm410Applied(ctx, c.persistence, cleanup, systemQualcomm410NetworkOperations())
+		cleanupErr = cleanupQualcomm410Applied(ctx, c.host.persistence, cleanup, systemQualcomm410NetworkOperations())
 	} else {
-		cleanupErr = cleanupAppliedWithRouteOps(ctx, c.persistence, cleanup, c.routeOperationSet())
+		cleanupErr = cleanupAppliedWithRouteOps(ctx, c.host.persistence, cleanup, c.host.routeOperationSet())
 	}
-	if cleanupErr == nil {
-		cleanupErr = c.persistence.deleteRouteState(ctx, tracked.interfaceName)
+	if cleanupErr != nil {
+		return cleanupErr
 	}
-	// Route ownership and DNS depend on network cleanup, independently of
-	// whether the proxy binding was successfully removed.
-	if cleanupErr == nil {
-		cleanupErr = c.syncCleanedUpDefaultRouteState(ctx, tracked)
+	if err := c.host.persistence.deleteRouteState(ctx, tracked.interfaceName); err != nil {
+		return err
 	}
-	return errors.Join(proxyErr, cleanupErr)
-}
-
-func (c *Connector) modemLock(modemID string) *semaphore.Weighted {
-	modemID = strings.TrimSpace(modemID)
-	c.operationMu.Lock()
-	defer c.operationMu.Unlock()
-	if c.operations == nil {
-		c.operations = make(map[string]*semaphore.Weighted)
-	}
-	lock := c.operations[modemID]
-	if lock == nil {
-		lock = semaphore.NewWeighted(1)
-		c.operations[modemID] = lock
-	}
-	return lock
-}
-
-// acquireModem lets canceled requests leave the operation queue without
-// starting hardware work or spawning a goroutine solely to wait for a lock.
-func (c *Connector) acquireModem(ctx context.Context, modemID string) (func(), error) {
-	lock := c.modemLock(modemID)
-	if err := lock.Acquire(ctx, 1); err != nil {
-		return nil, fmt.Errorf("wait for modem operation: %w", err)
-	}
-	return func() { lock.Release(1) }, nil
-}
-
-func (c *Connector) lockModem(modemID string) func() {
-	lock := c.modemLock(modemID)
-	// Background acquisition cannot be canceled.
-	_ = lock.Acquire(context.Background(), 1)
-	return func() { lock.Release(1) }
-}
-
-// lockRoutes protects host-wide route changes and their tracked ownership.
-// Callers acquire the modem lock first and never hold this lock across PDN setup.
-func (c *Connector) lockRoutes() func() {
-	c.routeMu.Lock()
-	return c.routeMu.Unlock
-}
-
-func (c *Connector) proxyInstance() *Proxy {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.proxy
+	return c.syncCleanedUpDefaultRouteState(ctx, tracked)
 }
 
 func normalizePreferences(prefs Preferences) Preferences {
@@ -716,6 +593,15 @@ func hasInternetPreference(prefs Preferences) bool {
 }
 
 func (c *Connector) connectionFromBearer(ctx context.Context, modemID string, bearer *mmodem.Bearer, prefs Preferences, metric int, sessionID string) (*Connection, error) {
+	connection, err := c.bearerResponse(ctx, modemID, bearer, prefs, metric, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	connection.readBearerStats(ctx, bearer)
+	return connection, nil
+}
+
+func (c *Connector) bearerResponse(ctx context.Context, modemID string, bearer *mmodem.Bearer, prefs Preferences, metric int, sessionID string) (*Connection, error) {
 	connection, err := connectionFromBearer(ctx, bearer, prefs, metric)
 	if err != nil {
 		return nil, err
@@ -723,70 +609,10 @@ func (c *Connector) connectionFromBearer(ctx context.Context, modemID string, be
 	if connection.Status == StatusConnected {
 		connection.SessionID = sessionID
 	}
-	if proxy := c.proxyInstance(); proxy != nil && strings.TrimSpace(connection.InterfaceName) != "" {
+	if proxy := c.host.proxyInstance(); proxy != nil && strings.TrimSpace(connection.InterfaceName) != "" {
 		connection.Proxy = proxy.Status(modemID)
 	}
 	return connection, nil
-}
-
-func (c *Connector) syncProxyPreference(ctx context.Context, modemID string, interfaceName string, dns []string, prefs Preferences) error {
-	proxy := c.proxyInstance()
-	if proxy == nil {
-		if prefs.ProxyEnabled {
-			return ErrProxyNotConfigured
-		}
-		return nil
-	}
-	if !prefs.ProxyEnabled {
-		return c.cleanupProxy(ctx, modemID, interfaceName)
-	}
-	_, err := proxy.Register(ProxyBinding{Username: modemID, InterfaceName: interfaceName, DNS: dns})
-	return err
-}
-
-func (c *Connector) cleanupProxy(ctx context.Context, modemID string, interfaceName string) error {
-	err := c.persistence.deleteProxyState(ctx, interfaceName)
-	if proxy := c.proxyInstance(); proxy != nil {
-		err = errors.Join(err, proxy.Unregister(modemID))
-	}
-	return err
-}
-
-func (c *Connector) cleanupProxyInterfaces(ctx context.Context, modemID string, interfaceNames []string) error {
-	var result error
-	for _, interfaceName := range interfaceNames {
-		result = errors.Join(result, c.cleanupProxy(ctx, modemID, interfaceName))
-	}
-	return result
-}
-
-func (c *Connector) cleanupProxyForModem(ctx context.Context, modemID string) error {
-	interfaceNames, err := c.persistence.proxyInterfacesForModem(ctx, modemID)
-	if err != nil {
-		return err
-	}
-	err = c.cleanupProxyInterfaces(ctx, modemID, interfaceNames)
-	if proxy := c.proxyInstance(); proxy != nil {
-		err = errors.Join(err, proxy.Unregister(modemID))
-	}
-	return err
-}
-
-func (c *Connector) cleanupStaleConnectionState(ctx context.Context, modemID string, interfaceNames ...string) error {
-	err := c.cleanupProxyInterfaces(ctx, modemID, interfaceNames)
-	err = errors.Join(err, c.cleanupProxyForModem(ctx, modemID))
-	routeErr := restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{modemID: modemID, interfaceNames: interfaceNames}, c.routeOperationSet())
-	if routeErr == nil {
-		c.releaseModemSystemDNS(ctx, modemID)
-	}
-	err = errors.Join(err, routeErr)
-	for _, interfaceName := range interfaceNames {
-		if strings.TrimSpace(interfaceName) == "" {
-			continue
-		}
-		err = errors.Join(err, netlink.FlushAddresses(interfaceName))
-	}
-	return err
 }
 
 func (c *Connector) connectBearerAfterRecovery(ctx context.Context, modem internetModem, prefs Preferences, connectErr error) (*mmodem.Bearer, error) {
@@ -804,7 +630,7 @@ func (c *Connector) connectBearerAfterRecovery(ctx context.Context, modem intern
 	if err == nil {
 		return bearer, nil
 	}
-	if c.qualcomm410SelectedFor(modem.id()) {
+	if c.sessions.qualcomm410SelectedFor(modem.id()) {
 		return nil, fmt.Errorf("connect bearer: %w", err)
 	}
 
@@ -829,9 +655,9 @@ func bearerPropertiesFromPreferences(prefs Preferences) mmodem.BearerProperties 
 }
 
 func (c *Connector) cleanupConnectFailure(ctx context.Context, modem internetModem) error {
-	defer c.lockRoutes()()
 	interfaceNames, err := c.deleteDisconnectedBearers(ctx, modem)
-	err = errors.Join(err, c.cleanupStaleConnectionState(ctx, modem.id(), interfaceNames...))
+	defer c.host.lockRoutes()()
+	err = errors.Join(err, c.host.cleanupStaleConnectionState(ctx, modem.id(), interfaceNames...))
 	return err
 }
 

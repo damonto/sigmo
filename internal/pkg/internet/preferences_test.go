@@ -12,6 +12,65 @@ import (
 	"github.com/damonto/sigmo/internal/pkg/netlink"
 )
 
+func TestPreferenceUpdateRechecksDiscoveredBearer(t *testing.T) {
+	ctx := t.Context()
+	c, err := NewConnector(ConnectorConfig{State: testStore(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeErr := errors.New("bearer list unavailable")
+	m := fakeInternetModem{modemID: "modem", iccidValue: "sim", listErr: probeErr}
+	old := trackedConnection{
+		bearerPath: 1, interfaceName: "test-old", activation: m.simIdentity(), modemGeneration: m.generation(),
+	}
+	c.sessions.storeBearerAndPreferences(m.id(), old)
+	observed := &Connection{Status: StatusConnected, Bearer: 2, InterfaceName: "test-new"}
+	defer c.sessions.lockModem(m.id())()
+	if err := c.updateBearerPreferences(ctx, m, m.simIdentity(), observed, ConnectionPreferences{AlwaysOn: true}); !errors.Is(err, probeErr) {
+		t.Fatalf("update discovered bearer = %v, want probe failure", err)
+	}
+	if _, found, err := c.loadInternetPreferences(ctx, m.profileID()); err != nil || found {
+		t.Fatalf("preferences saved through the old session: found = %t, err = %v", found, err)
+	}
+}
+
+func TestProxyCleanupPreservesInterfaceOwner(t *testing.T) {
+	ctx := t.Context()
+	proxy := NewProxy(ProxyConfig{ListenAddress: "127.0.0.1", Password: "test"})
+	c, err := NewConnector(ConnectorConfig{State: testStore(t), Proxy: proxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const owner, other, name = "first-modem", "second-modem", "test-wwan"
+	t.Cleanup(func() {
+		if err := errors.Join(proxy.Unregister(owner), proxy.Unregister(other)); err != nil {
+			t.Error(err)
+		}
+	})
+	defer c.host.lockRoutes()()
+	if err := c.host.applyProxyPreference(ctx, owner, name, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.host.applyProxyPreference(ctx, other, name, nil, true); err == nil {
+		t.Fatal("expected a conflict with the interface owner")
+	}
+	if _, found, err := c.host.persistence.loadProxyStateForModem(ctx, owner, name); err != nil || !found {
+		t.Fatalf("rollback lost the owner's binding: found = %t, err = %v", found, err)
+	}
+	if !proxy.Status(owner).Enabled || proxy.Status(other).Enabled {
+		t.Fatal("rollback changed the active bindings")
+	}
+
+	expired, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := c.host.cleanupProxyForModem(expired, owner); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cleanup error = %v, want storage cancellation", err)
+	}
+	if proxy.Status(owner).Enabled {
+		t.Fatal("disconnected modem left its proxy running")
+	}
+}
+
 func TestUpdateTrackedDefaultRoute(t *testing.T) {
 	cellular := netlink.DefaultRoute{
 		Interface: "wwan0",
@@ -52,10 +111,10 @@ func TestUpdateTrackedDefaultRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewConnector() error = %v", err)
 	}
-	connector.routes = routeOps
+	connector.host.routes = routeOps
 	resolver := newTestSystemDNS("wwan0")
-	connector.systemDNS = resolver
-	connector.routes.linkID = resolver.linkID
+	connector.host.systemDNS = resolver
+	connector.host.routes.linkID = resolver.linkID
 	tracked := trackedConnection{
 		interfaceName: "wwan0",
 		carrierDNS:    []string{"10.0.0.53"},
@@ -95,7 +154,7 @@ func TestUpdateTrackedPreferencesPersistsAlwaysOn(t *testing.T) {
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := trackedConnection{
 		interfaceName: "wwan0",
-		profileID:     "profile-1",
+		activation:    modem.simIdentity(),
 		prefs:         Preferences{APN: "internet"},
 	}
 
@@ -131,7 +190,7 @@ func TestUpdateQMAPPreferencesPersistsAlwaysOn(t *testing.T) {
 	connection := &qmapConnection{
 		primary: qmapPDN{tracked: trackedConnection{
 			interfaceName: "qmimux0",
-			profileID:     "profile-1",
+			activation:    modem.simIdentity(),
 			prefs:         Preferences{APN: "internet"},
 		}},
 	}
@@ -143,7 +202,7 @@ func TestUpdateQMAPPreferencesPersistsAlwaysOn(t *testing.T) {
 	if !updated.primary.tracked.prefs.AlwaysOn {
 		t.Fatalf("QMAP preferences = %+v, want Always On enabled", updated)
 	}
-	if got := connector.qmapConnectionFor("modem-1", 0, "profile-1"); got != updated {
+	if got := connector.sessions.qmapConnectionFor("modem-1", 0, modem.simIdentity()); got != updated {
 		t.Fatalf("stored QMAP connection = %p, want %p", got, updated)
 	}
 	if _, ok, err := connector.loadAlwaysOnStateForProfile(t.Context(), "profile-1"); err != nil || !ok {
@@ -181,9 +240,9 @@ func TestUpdateQMAPPreferencesDisablesDefaultRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewConnector() error = %v", err)
 	}
-	connector.routes = routeOps
+	connector.host.routes = routeOps
 	changes := []defaultRouteChange{{Original: otherOriginal, Replacement: otherReplacement}}
-	if err := connector.persistence.saveRouteStateForModem(t.Context(), "modem-1", "qmimux0", []netlink.DefaultRoute{qmapRoute}, changes); err != nil {
+	if err := connector.host.persistence.saveRouteStateForModem(t.Context(), "modem-1", "qmimux0", []netlink.DefaultRoute{qmapRoute}, changes); err != nil {
 		t.Fatalf("save route state: %v", err)
 	}
 	connection := &qmapConnection{
@@ -214,7 +273,7 @@ func TestUpdateTrackedPreferencesLeavesRoutesUntouchedWhenProxyFails(t *testing.
 	route := dnsTestRoute("wwan0", netlink.FamilyIPv4, secondaryRouteMetric)
 	routes := []netlink.DefaultRoute{route}
 	connector := newDNSConnector(t, newTestSystemDNS(route.Interface), &routes)
-	connector.routes.deleteDefaultRoute = func(netlink.DefaultRoute) error {
+	connector.host.routes.deleteDefaultRoute = func(netlink.DefaultRoute) error {
 		t.Fatal("proxy failure should precede any route change")
 		return nil
 	}
@@ -239,7 +298,7 @@ func TestUpdateTrackedPreferencesRestoresAlwaysOnWhenDefaultRouteFails(t *testin
 	connector := newDNSConnector(t, resolver, &routes)
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := dnsTestConnection(route, "10.0.0.53")
-	tracked.profileID = modem.profileID()
+	tracked.activation = modem.simIdentity()
 	tracked.prefs.AlwaysOn = true
 	if err := connector.saveInternetPreferences(ctx, modem.profileID(), tracked.prefs); err != nil {
 		t.Fatal(err)
@@ -260,8 +319,8 @@ func TestUpdateCustomDNSKeepsSessionAndPerSIMPreferences(t *testing.T) {
 	c := newDNSConnector(t, newTestSystemDNS(route.Interface), &routes)
 	modem := fakeInternetModem{modemID: "modem-1", iccidValue: "profile-1"}
 	tracked := dnsTestConnection(route, "10.0.0.53")
-	tracked.profileID = modem.profileID()
-	c.startConnectionMonitoring(&tracked)
+	tracked.activation = modem.simIdentity()
+	c.diagnostics.startConnectionMonitoring(&tracked)
 	connection := &qmapConnection{primary: qmapPDN{tracked: tracked}}
 	sessionID := connection.response().SessionID
 	want := []string{"9.9.9.9", "2001:db8::53"}
@@ -307,16 +366,16 @@ func TestUpdateCustomDNSRefreshesProxyBinding(t *testing.T) {
 	routes := []netlink.DefaultRoute{route}
 	c := newDNSConnector(t, newTestSystemDNS(route.Interface), &routes)
 	tracked := dnsTestConnection(route, "10.0.0.53")
-	tracked.profileID = modem.profileID()
+	tracked.activation = modem.simIdentity()
 	var dialDNS []string
 	dialErr := errors.New("fake proxy dial")
-	c.proxy = newProxyWithDial(ProxyConfig{ListenAddress: "127.0.0.1", Password: "secret"},
+	c.host.proxy = newProxyWithDial(ProxyConfig{ListenAddress: "127.0.0.1", Password: "secret"},
 		func(_ context.Context, _ string, servers []string, _, _ string) (net.Conn, error) {
 			dialDNS = servers
 			return nil, dialErr
 		})
 	t.Cleanup(func() {
-		if err := c.proxy.Unregister(modem.id()); err != nil {
+		if err := c.host.proxy.Unregister(modem.id()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -330,18 +389,18 @@ func TestUpdateCustomDNSRefreshesProxyBinding(t *testing.T) {
 		if len(servers) == 0 {
 			want = []string{"10.0.0.53"}
 		}
-		if _, err := c.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, want) {
+		if _, err := c.host.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, want) {
 			t.Fatalf("proxy dial DNS = %v, error = %v; want %v, %v", dialDNS, err, want, dialErr)
 		}
 	}
 
 	cleanupErr := errors.New("cannot persist proxy removal")
-	c.persistence = proxyCleanupErrorStore{connectionStateStore: c.persistence, err: cleanupErr}
+	c.host.persistence = proxyCleanupErrorStore{connectionStateStore: c.host.persistence, err: cleanupErr}
 	_, err = c.updateTrackedPreferences(ctx, modem, tracked, ConnectionPreferences{CustomDNS: []string{"9.9.9.9"}})
 	if !errors.Is(err, cleanupErr) {
 		t.Fatalf("disable proxy error = %v, want %v", err, cleanupErr)
 	}
-	if _, err := c.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, []string{"10.0.0.53"}) {
+	if _, err := c.host.proxy.dial(ctx, modem.id(), "tcp", "example.test:443"); !errors.Is(err, dialErr) || !slices.Equal(dialDNS, []string{"10.0.0.53"}) {
 		t.Fatalf("proxy was not restored after failed cleanup: DNS = %v, error = %v", dialDNS, err)
 	}
 }
@@ -351,6 +410,6 @@ type proxyCleanupErrorStore struct {
 	err error
 }
 
-func (s proxyCleanupErrorStore) deleteProxyState(context.Context, string) error {
+func (s proxyCleanupErrorStore) deleteProxyStateForModem(context.Context, string, string) error {
 	return s.err
 }

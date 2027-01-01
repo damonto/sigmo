@@ -65,17 +65,21 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	}
 	access := modemAccess{modem: modem}
 	modemID := access.id()
-	unlock, lockErr := c.acquireModem(ctx, modemID)
+	target := access.simIdentity()
+	unlock, lockErr := c.sessions.acquireModem(ctx, modemID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
 	defer unlock()
+	if !access.matches(target) {
+		return nil, mmodem.ErrSIMChanged
+	}
 	if err := c.rejectAirplaneMode(ctx, modem); err != nil {
 		return nil, err
 	}
 
-	unlockRoutes := c.lockRoutes()
-	if connection := c.qmapConnectionFor(modemID, access.generation(), access.profileID()); connection != nil {
+	unlockRoutes := c.host.lockRoutes()
+	if connection := c.sessions.qmapConnectionFor(modemID, access.generation(), target); connection != nil {
 		defer unlockRoutes()
 		updated, err := c.updateQMAPPreferences(ctx, access, connection, next)
 		if err != nil {
@@ -90,19 +94,37 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	if err != nil {
 		return nil, err
 	}
-	if current.Status != StatusConnected {
-		return nil, ErrNotConnected
-	}
-	defer c.lockRoutes()()
-	tracked, ok := c.connection(modemID)
-	if !ok {
-		return nil, ErrNotConnected
-	}
-	updated, err := c.updateTrackedPreferences(ctx, access, tracked, next)
-	if err != nil {
+	if err := c.updateBearerPreferences(ctx, access, target, current, next); err != nil {
 		return nil, err
 	}
-	c.storeBearerAndPreferences(modemID, updated)
+	c.describeDualDial(access, current)
+	return current, nil
+}
+
+func (c *Connector) updateBearerPreferences(ctx context.Context, modem internetModem, target mmodem.SIMIdentity, current *Connection, next ConnectionPreferences) error {
+	if current.Status != StatusConnected {
+		return ErrNotConnected
+	}
+	modemID := modem.id()
+	if current.SessionID == "" {
+		// A read can discover a bearer before the background recovery pass.
+		// Adopt it before changing routes or preferences on its behalf.
+		prefs := c.preferenceForProfile(ctx, modemID, target.ICCID)
+		if err := c.reconcileBearer(ctx, modem, target, prefs, false); err != nil {
+			return err
+		}
+	}
+	defer c.host.lockRoutes()()
+	tracked, ok := c.sessions.connection(modemID)
+	if !ok || tracked.bearerPath != current.Bearer || tracked.interfaceName != current.InterfaceName {
+		return ErrNotConnected
+	}
+	updated, err := c.updateTrackedPreferences(ctx, modem, tracked, next)
+	if err != nil {
+		return err
+	}
+	c.sessions.storeBearerAndPreferences(modemID, updated)
+	current.SessionID = updated.sessionID()
 	current.DefaultRoute = updated.prefs.DefaultRoute
 	current.ProxyEnabled = updated.prefs.ProxyEnabled
 	current.AlwaysOn = updated.prefs.AlwaysOn
@@ -110,16 +132,15 @@ func (c *Connector) UpdatePreferences(ctx context.Context, modem *mmodem.Modem, 
 	current.DNS = updated.connectionDNS()
 	current.RouteMetric = updated.routeMetric
 	current.Proxy = ProxyStatus{}
-	if proxy := c.proxyInstance(); proxy != nil && current.InterfaceName != "" {
+	if proxy := c.host.proxyInstance(); proxy != nil && current.InterfaceName != "" {
 		current.Proxy = proxy.Status(modemID)
 	}
-	c.describeDualDial(access, current)
-	return current, nil
+	return nil
 }
 
 func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internetModem, tracked trackedConnection, next ConnectionPreferences) (_ trackedConnection, resultErr error) {
-	modemID, profileID := modem.id(), tracked.profileID
-	if profileID != modem.profileID() {
+	modemID, profileID := modem.id(), tracked.activation.ICCID
+	if !modem.matches(tracked.activation) {
 		return tracked, mmodem.ErrSIMChanged
 	}
 	previous := tracked.prefs
@@ -143,9 +164,9 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 	applyProxy := func(ctx context.Context, prefs Preferences) error {
 		servers := connectionDNS(tracked.carrierDNS, prefs.CustomDNS)
 		if proxyToggled {
-			return c.applyProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs.ProxyEnabled)
+			return c.host.applyProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs.ProxyEnabled)
 		}
-		return c.syncProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs)
+		return c.host.syncProxyPreference(ctx, modemID, tracked.interfaceName, servers, prefs)
 	}
 	var proxyAttempted, preferencesSaved bool
 	defer func() {
@@ -183,11 +204,11 @@ func (c *Connector) updateTrackedPreferences(ctx context.Context, modem internet
 	}
 	updated.prefs = wanted
 	if wanted.DefaultRoute && !previous.DefaultRoute {
-		c.configureDefaultRouteDNS(ctx, modemID, updated)
+		c.host.configureDefaultRouteDNS(ctx, modemID, updated)
 	} else if wanted.DefaultRoute && next.CustomDNS != nil {
-		c.refreshDefaultRouteDNS(ctx, modemID, updated)
+		c.host.refreshDefaultRouteDNS(ctx, modemID, updated)
 	} else if previous.DefaultRoute && !wanted.DefaultRoute {
-		c.releaseSystemDNS(ctx, tracked.interfaceName)
+		c.host.releaseSystemDNS(ctx, tracked.interfaceName)
 	}
 	return updated, nil
 }
@@ -202,11 +223,11 @@ func (c *Connector) updateQMAPPreferences(ctx context.Context, modem internetMod
 	if updated.dual != nil {
 		updated.dual.reconcile(ctx, c, updated)
 	}
-	c.mu.Lock()
-	state := c.modemStateLocked(modem.id())
+	c.sessions.mu.Lock()
+	state := c.sessions.modemStateLocked(modem.id())
 	state.qmap = updated
-	state.cachePreferences(tracked.profileID, tracked.prefs)
-	c.mu.Unlock()
+	state.cachePreferences(tracked.activation.ICCID, tracked.prefs)
+	c.sessions.mu.Unlock()
 	return updated, nil
 }
 
@@ -232,7 +253,7 @@ func (c *Connector) updateTrackedDefaultRoute(ctx context.Context, modemID strin
 		if pending != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionCleanupTimeout)
 			defer cancel()
-			err = errors.Join(err, c.finishRoutePromotion(cleanupCtx))
+			err = errors.Join(err, c.host.finishRoutePromotion(cleanupCtx))
 		}
 		return tracked, err
 	}
@@ -242,7 +263,7 @@ func (c *Connector) updateTrackedDefaultRoute(ctx context.Context, modemID strin
 		updated, err = c.installTrackedRoutes(ctx, modemID, tracked, tracked.routes, enabled)
 	}
 	if err == nil && pending != nil {
-		err = c.finishRoutePromotion(ctx)
+		err = c.host.finishRoutePromotion(ctx)
 	}
 	if err == nil {
 		return updated, nil
@@ -252,7 +273,7 @@ func (c *Connector) updateTrackedDefaultRoute(ctx context.Context, modemID strin
 	if pending != nil {
 		rollbackErr := c.rollbackRoutePromotion(cleanupCtx, *pending)
 		if rollbackErr == nil {
-			rollbackErr = c.finishRoutePromotion(cleanupCtx)
+			rollbackErr = c.host.finishRoutePromotion(cleanupCtx)
 		}
 		return tracked, errors.Join(err, rollbackErr)
 	}
@@ -261,7 +282,7 @@ func (c *Connector) updateTrackedDefaultRoute(ctx context.Context, modemID strin
 }
 
 func (c *Connector) removeTrackedRoutes(ctx context.Context, tracked trackedConnection) error {
-	routeOps := c.routeOperationSet()
+	routeOps := c.host.routeOperationSet()
 	var result error
 	for i := len(tracked.routes) - 1; i >= 0; i-- {
 		result = errors.Join(result, routeOps.deleteDefaultRoute(tracked.routes[i]))
@@ -269,7 +290,7 @@ func (c *Connector) removeTrackedRoutes(ctx context.Context, tracked trackedConn
 	if result != nil {
 		return fmt.Errorf("remove current routes: %w", result)
 	}
-	if err := cleanupDefaultRouteChangesWithStore(ctx, c.persistence, tracked.interfaceName, tracked.routeChanges, routeOps); err != nil {
+	if err := cleanupDefaultRouteChangesWithStore(ctx, c.host.persistence, tracked.interfaceName, tracked.routeChanges, routeOps); err != nil {
 		return fmt.Errorf("restore replaced routes: %w", err)
 	}
 	if err := c.syncDefaultRouteRestore(ctx, tracked.routeChanges); err != nil {
@@ -294,7 +315,7 @@ func fallbackDialMetric(dual bool, routes, current []netlink.DefaultRoute) int {
 }
 
 func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tracked trackedConnection, routeTemplate []netlink.DefaultRoute, enabled bool) (trackedConnection, error) {
-	routeOps := c.routeOperationSet()
+	routeOps := c.host.routeOperationSet()
 	desired := slices.Clone(routeTemplate)
 	metric := defaultRouteMetric
 	if !enabled {
@@ -309,14 +330,14 @@ func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tr
 	var changes []defaultRouteChange
 	if enabled {
 		routeOps.checkTakeover = c.checkRouteTakeover
-		if err := restoreStaleDefaultRouteStatesWithStore(ctx, c.persistence, routeStateRestoreTarget{
+		if err := restoreStaleDefaultRouteStatesWithStore(ctx, c.host.persistence, routeStateRestoreTarget{
 			modemID:        modemID,
 			interfaceNames: []string{tracked.interfaceName},
 		}, routeOps); err != nil {
 			return tracked, fmt.Errorf("restore stale route state: %w", err)
 		}
 		var err error
-		changes, err = takeoverDefaultRoutesWithStore(ctx, c.persistence, modemID, tracked.interfaceName, desired, routeOps)
+		changes, err = takeoverDefaultRoutesWithStore(ctx, c.host.persistence, modemID, tracked.interfaceName, desired, routeOps)
 		if err != nil {
 			return tracked, fmt.Errorf("take over default routes: %w", err)
 		}
@@ -326,7 +347,7 @@ func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tr
 	for _, route := range desired {
 		if err := restoreOriginalDefaultRouteWithOps(route, routeOps); err != nil {
 			cleanupErr := deleteDefaultRoutesWithOps(added, routeOps)
-			cleanupErr = errors.Join(cleanupErr, cleanupDefaultRouteChangesWithStore(ctx, c.persistence, tracked.interfaceName, changes, routeOps))
+			cleanupErr = errors.Join(cleanupErr, cleanupDefaultRouteChangesWithStore(ctx, c.host.persistence, tracked.interfaceName, changes, routeOps))
 			return tracked, errors.Join(fmt.Errorf("add updated route: %w", err), cleanupErr)
 		}
 		added = append(added, route)
@@ -346,7 +367,7 @@ func (c *Connector) installTrackedRoutes(ctx context.Context, modemID string, tr
 	return updated, nil
 }
 
-func (c *Connector) applyProxyPreference(ctx context.Context, modemID, interfaceName string, dns []string, enabled bool) error {
+func (c *hostNetwork) applyProxyPreference(ctx context.Context, modemID, interfaceName string, dns []string, enabled bool) error {
 	prefs := Preferences{ProxyEnabled: enabled}
 	if err := c.syncProxyPreference(ctx, modemID, interfaceName, dns, prefs); err != nil {
 		return err
@@ -360,7 +381,7 @@ func (c *Connector) applyProxyPreference(ctx context.Context, modemID, interface
 	return nil
 }
 
-func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profileID string) *qmapConnection {
+func (c *modemSessions) qmapConnectionFor(modemID string, generation uint64, target mmodem.SIMIdentity) *qmapConnection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.modems[modemID]
@@ -368,7 +389,7 @@ func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profile
 		return nil
 	}
 	connection := state.qmap
-	if connection == nil || connection.generation != generation || connection.primary.tracked.profileID != profileID {
+	if connection == nil || connection.generation != generation || connection.primary.tracked.activation != target {
 		return nil
 	}
 	return connection
@@ -376,12 +397,12 @@ func (c *Connector) qmapConnectionFor(modemID string, generation uint64, profile
 
 func (c *Connector) qmapConnectionResponse(modemID string, connection *qmapConnection) *Connection {
 	response := connection.response()
-	reading := c.readQMAPTraffic(connection)
+	reading := c.diagnostics.readQMAPTraffic(connection)
 	response.DualDial = reading.dualDial
 	response.TXBytes = reading.totals.TXBytes
 	response.RXBytes = reading.totals.RXBytes
 	response.DurationSeconds = uint32(reading.totals.ElapsedMilliseconds / 1000)
-	if proxy := c.proxyInstance(); proxy != nil && response.InterfaceName != "" {
+	if proxy := c.host.proxyInstance(); proxy != nil && response.InterfaceName != "" {
 		response.Proxy = proxy.Status(modemID)
 	}
 	return response
