@@ -23,11 +23,9 @@ var operationLocks = keymutex.New()
 // transport. Pool callers receive a Lease instead, so Close always means
 // releasing the resource owned by Client.
 type Client struct {
-	*clientView
+	clientView
 	release   func()
 	channel   *contextSmartCardChannel
-	logger    *slog.Logger
-	operation *operationContext
 	shutdown  func() error
 	closeOnce sync.Once
 	closeErr  error
@@ -146,7 +144,7 @@ func (l *Client) discard() error {
 }
 
 func (l *Client) rawClient() *lpa.Client {
-	if l == nil || l.clientView == nil {
+	if l == nil {
 		return nil
 	}
 	return l.clientView.client

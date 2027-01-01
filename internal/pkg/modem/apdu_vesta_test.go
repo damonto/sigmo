@@ -106,15 +106,15 @@ func TestVestaTransmitter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := channel.OpenLogicalChannel([]byte{1}); !errors.Is(err, ErrAIDNotSupported) {
+	if _, err := channel.OpenLogicalChannel(t.Context(), []byte{1}); !errors.Is(err, ErrAIDNotSupported) {
 		t.Fatalf("unsupported AID: %v", err)
 	}
-	tx, err := driver.NewTransmitter(slog.Default(), channel, lpa.GSMAISDRApplicationAID, 255)
+	tx, err := driver.NewTransmitter(t.Context(), slog.Default(), channel, lpa.GSMAISDRApplicationAID, 255)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw := []byte{0xbf, 0x2d, 0}
-	if got, err := tx.TransmitRaw(raw); err != nil || !bytes.Equal(got, raw) {
+	if got, err := tx.TransmitRaw(t.Context(), raw); err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("got %x, err %v", got, err)
 	}
 	if err := tx.Close(); err != nil {
@@ -205,46 +205,55 @@ func TestVestaStaleActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer channel.Disconnect()
-	if _, err := channel.OpenLogicalChannel(lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
+	if _, err := channel.OpenLogicalChannel(t.Context(), lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
 		t.Fatalf("stale token: %v", err)
 	}
 }
 
 func TestVestaExchangeFailureClosesChannel(t *testing.T) {
+	firstBlock := []byte{0x81, 0xe2, 0x91, 0, 3, 0xbf, 0x29, 0, 0}
+	laterBlock := []byte{0x81, 0xe2, 0x91, 1, 1, 0, 0}
+	getResponse := []byte{0x81, 0xc0, 0, 0, 0}
 	for _, tt := range []struct {
-		name  string
-		reply []byte
-		want  error
+		name    string
+		command []byte
+		reply   []byte
+		want    error
+		notSent bool
 	}{
-		{"reader failure", []byte{1, 5}, ErrOperationUncertain},
-		{"short frame", nil, ErrOperationUncertain},
-		{"wrong version", []byte{2, 0, 0x90, 0}, ErrOperationUncertain},
-		{"unknown status", []byte{1, 6}, ErrOperationUncertain},
-		{"invalid rejection", []byte{1, 3, 0x90, 0}, ErrOperationUncertain},
-		{"missing SW", []byte{1, 0, 0x90}, ErrOperationUncertain},
-		{"busy", []byte{1, 3}, ErrReaderNotReady},
-		{"stale", []byte{1, 2}, ErrSIMActivationChanged},
+		{"reader failure", firstBlock, []byte{1, 5}, lpa.ErrStateUncertain, false},
+		{"short frame", firstBlock, nil, lpa.ErrStateUncertain, false},
+		{"wrong version", firstBlock, []byte{2, 0, 0x90, 0}, lpa.ErrStateUncertain, false},
+		{"unknown status", firstBlock, []byte{1, 6}, lpa.ErrStateUncertain, false},
+		{"invalid rejection", firstBlock, []byte{1, 3, 0x90, 0}, lpa.ErrStateUncertain, false},
+		{"missing SW", firstBlock, []byte{1, 0, 0x90}, lpa.ErrStateUncertain, false},
+		{"busy", firstBlock, []byte{1, 3}, ErrReaderNotReady, true},
+		{"stale", firstBlock, []byte{1, 2}, ErrSIMActivationChanged, true},
+		{"busy after first block", laterBlock, []byte{1, 3}, ErrReaderNotReady, false},
+		{"stale during GET RESPONSE", getResponse, []byte{1, 2}, ErrSIMActivationChanged, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, path, desc := vestaFixture(t)
-			command := []byte{0x81, 0xe2, 0x91, 0, 3, 0xbf, 0x29, 0, 0}
 			serveVesta(t, path, desc,
 				vestaStep{append([]byte{1, 2}, desc[2:18]...), []byte{1, 0}},
-				vestaStep{append([]byte{1, 3}, command...), tt.reply},
+				vestaStep{append([]byte{1, 3}, tt.command...), tt.reply},
 			)
 			channel, err := m.OpenAPDUChannel(t.Context(), 2)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer channel.Disconnect()
-			if _, err := channel.OpenLogicalChannel(lpa.GSMAISDRApplicationAID); err != nil {
+			if _, err := channel.OpenLogicalChannel(t.Context(), lpa.GSMAISDRApplicationAID); err != nil {
 				t.Fatal(err)
 			}
-			_, err = channel.Transmit(command)
-			if !errors.Is(err, tt.want) || errors.Is(err, ErrOperationUncertain) != (tt.want == ErrOperationUncertain) {
+			_, err = channel.Transmit(t.Context(), tt.command)
+			if !errors.Is(err, tt.want) || errors.Is(err, lpa.ErrStateUncertain) != (tt.want == lpa.ErrStateUncertain) {
 				t.Fatalf("outcome: %v, want %v", err, tt.want)
 			}
-			if _, err := channel.Transmit(command); !errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, driver.ErrCommandNotSent) != tt.notSent {
+				t.Fatalf("command not sent = %v, want %v (error %v)", errors.Is(err, driver.ErrCommandNotSent), tt.notSent, err)
+			}
+			if _, err := channel.Transmit(t.Context(), tt.command); !errors.Is(err, net.ErrClosed) {
 				t.Fatalf("reused failed session: %v", err)
 			}
 		})
@@ -262,17 +271,17 @@ func TestVestaCanceledExchange(t *testing.T) {
 	cmd := []byte{0x81, 0xe2, 0x91, 0, 3, 0xbf, 0x2d, 0, 0}
 	done := make(chan error, 1)
 	go func() {
-		_, err := channel.TransmitContext(ctx, cmd)
+		_, err := channel.Transmit(ctx, cmd)
 		done <- err
 	}()
 	if _, err := io.CopyN(io.Discard, server, int64(6+len(cmd))); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) || !errors.Is(err, ErrOperationUncertain) {
+	if err := <-done; !errors.Is(err, context.Canceled) || !errors.Is(err, lpa.ErrStateUncertain) {
 		t.Fatalf("canceled exchange: %v", err)
 	}
-	if _, err := channel.Transmit(cmd); !errors.Is(err, net.ErrClosed) {
+	if _, err := channel.Transmit(t.Context(), cmd); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("reused interrupted session: %v", err)
 	}
 }
@@ -294,7 +303,7 @@ func TestVestaRejectsLateEIDMismatch(t *testing.T) {
 	}
 	defer channel.Disconnect()
 	m.SIM.EID = "89000000000000000000000000000001"
-	if _, err := channel.OpenLogicalChannel(lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
+	if _, err := channel.OpenLogicalChannel(t.Context(), lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
 		t.Fatalf("changed EID on the same ICCID: %v", err)
 	}
 }
@@ -311,7 +320,7 @@ func TestVestaResetRetiresChannel(t *testing.T) {
 	// A reset retires the generation even when the ICCID stays unchanged
 	// and the registry has not yet called Close.
 	m.publishSIMRefresh(wwan.SIMRefreshEvent{Stage: wwan.SIMRefreshStart, Mode: wwan.SIMRefreshReset})
-	if _, err := channel.OpenLogicalChannel(lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
+	if _, err := channel.OpenLogicalChannel(t.Context(), lpa.GSMAISDRApplicationAID); !errors.Is(err, ErrSIMActivationChanged) {
 		t.Fatalf("opened on retired generation: %v", err)
 	}
 	m.publishSIMRefresh(wwan.SIMRefreshEvent{Stage: wwan.SIMRefreshEndWithSuccess, Mode: wwan.SIMRefreshReset})
@@ -434,7 +443,7 @@ func TestVestaProvisioningCapabilities(t *testing.T) {
 			if err := CheckProvisioning(ctx, channel); !errors.Is(err, net.ErrClosed) {
 				t.Fatalf("probe before open: %v", err)
 			}
-			tx, err := driver.NewTransmitter(slog.Default(), channel, lpa.GSMAISDRApplicationAID, 3)
+			tx, err := driver.NewTransmitter(t.Context(), slog.Default(), channel, lpa.GSMAISDRApplicationAID, 3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -444,7 +453,7 @@ func TestVestaProvisioningCapabilities(t *testing.T) {
 			if !test.supported {
 				return
 			}
-			got, err := tx.TransmitRaw([]byte{0xbf, 0x36, 0x82, 1, 0})
+			got, err := tx.TransmitRaw(t.Context(), []byte{0xbf, 0x36, 0x82, 1, 0})
 			if err != nil || !bytes.Equal(got, []byte{0xbf, 0x36, 0}) {
 				t.Fatalf("segment response %x, error %v", got, err)
 			}

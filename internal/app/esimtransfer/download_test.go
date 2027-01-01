@@ -18,18 +18,21 @@ import (
 )
 
 type transferDownloadClient struct {
-	receipt         *sgp22.LoadBoundProfilePackageResponse
+	outcome         *elpa.ProfileResult
 	notificationErr error
 	closed          bool
 	capacityErr     error
 }
 
-func (client *transferDownloadClient) DownloadProfile(ctx context.Context, _ *elpa.ActivationCode, opts *elpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
+func (client *transferDownloadClient) DownloadProfile(ctx context.Context, _ *elpa.ActivationCode, opts *elpa.DownloadOptions) (*elpa.ProfileResult, error) {
 	info := &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Example"}
 	if err := opts.Confirm(ctx, info, false); err != nil {
 		return nil, err
 	}
-	return client.receipt, errors.Join(ctx.Err(), client.notificationErr)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return client.outcome, client.notificationErr
 }
 
 func (client *transferDownloadClient) CheckProfileCapacity(context.Context) error {
@@ -44,7 +47,7 @@ func (*transferDownloadClient) CheckProvisioning(ctx context.Context) error { re
 func (*transferDownloadClient) Reader() mmodem.CardReader                   { return mmodem.CardReader{Slot: 1} }
 func (*transferDownloadClient) EID() ([]byte, error)                        { return make([]byte, 16), nil }
 
-func (*transferDownloadClient) Discovery(context.Context, string) ([]*sgp22.EventEntry, error) {
+func (*transferDownloadClient) Discovery(context.Context, string) ([]sgp22.EventEntry, error) {
 	return nil, errors.New("unexpected SM-DS discovery")
 }
 
@@ -55,7 +58,8 @@ func (client *transferDownloadClient) Close() error {
 
 func TestDownloadRecordSurvivesTransferFailure(t *testing.T) {
 	enableErr := errors.New("target refused to enable the profile")
-	pending := errors.Join(elpa.ErrNotificationPending, errors.New("carrier unavailable"))
+	deliveryErr := errors.New("carrier unavailable")
+	pending := &elpa.OperationError{Notification: deliveryErr}
 	for _, test := range []struct {
 		name            string
 		notificationErr error
@@ -63,7 +67,7 @@ func TestDownloadRecordSurvivesTransferFailure(t *testing.T) {
 		wantErr         error
 	}{
 		{name: "enable failed", wantEnable: true, wantErr: enableErr},
-		{name: "notification pending", notificationErr: pending, wantErr: pending},
+		{name: "notification pending", notificationErr: pending, wantErr: deliveryErr},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			records, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "transfer.db"))
@@ -79,7 +83,7 @@ func TestDownloadRecordSurvivesTransferFailure(t *testing.T) {
 				SMDPFQDN: "smdp.example", MatchingID: "00072",
 				ProfileICCID: "8985200012345678901", IMEI: "123456789012345",
 			}
-			client := &transferDownloadClient{receipt: lpatest.InstallationReceipt(t, nil, true), notificationErr: test.notificationErr}
+			client := &transferDownloadClient{outcome: lpatest.InstallationResult(nil, true), notificationErr: test.notificationErr}
 			enableCalled := false
 			runner := &transferRunner{
 				records: records,

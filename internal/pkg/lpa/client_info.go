@@ -16,7 +16,7 @@ type Info struct {
 }
 
 func (c *clientView) readInfo(eid string) (*Info, error) {
-	card, err := c.client.EUICCInfo2()
+	card, err := c.client.EUICCInfo2(c.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read eUICC info: %w", err)
 	}

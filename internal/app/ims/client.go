@@ -71,10 +71,7 @@ func modemClientConfigForIMEI(imei string, access Access) *imsgo.Config {
 		Logger:   mmodem.LoggerForIMEI(imei).With("access", access),
 		Terminal: terminalInfo(imei),
 		Access:   accessConfig,
-		IMS: imsgo.ServiceConfig{
-			SMSDeliveryReportTimeout: smsDeliveryReportTimeout(),
-			Voice:                    imsVoiceConfig(),
-		},
+		IMS:      imsgo.ServiceConfig{Voice: imsVoiceConfig()},
 	}
 }
 

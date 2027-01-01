@@ -22,7 +22,7 @@ type SIMPINResponse struct {
 
 // NewSIMPINResponse converts a modem observation into the public contract.
 func NewSIMPINResponse(s mmodem.SIMPINStatus) SIMPINResponse {
-	return SIMPINResponse{Supported: s.Supported, Enabled: s.Enabled, Lock: string(s.Lock), PINRetries: s.PINRetries, PUKRetries: s.PUKRetries, SIMToken: s.SIMToken}
+	return SIMPINResponse{Supported: s.Supported, Enabled: s.Enabled, Lock: s.Lock.String(), PINRetries: s.PINRetries, PUKRetries: s.PUKRetries, SIMToken: s.SIMToken}
 }
 
 type setSIMPINProtectionRequest struct {

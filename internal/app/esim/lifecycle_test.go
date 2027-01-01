@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/pkg/lpa"
@@ -444,8 +445,8 @@ func TestManagedEnableWaitsForSameReaderWithoutRefresh(t *testing.T) {
 		{mmodem.CardReader{Slot: 2}, nil},
 		{managedReader(1), nil},
 		{managedReader(2), nil},
-		{managedReader(2), errors.Join(mmodem.ErrOperationUncertain, io.ErrUnexpectedEOF)},
-		{managedReader(2), mmodem.ErrOperationUncertain},
+		{managedReader(2), errors.Join(elpa.ErrStateUncertain, io.ErrUnexpectedEOF)},
+		{managedReader(2), elpa.ErrStateUncertain},
 	} {
 		initial := &fakeLifecycleClient{reader: managedReader(2), eid: []byte{1}, profiles: disabledProfiles(iccid), enableErr: tc.err}
 		verify := &fakeLifecycleClient{reader: tc.reader, eid: initial.eid, profiles: []*sgp22.ProfileInfo{{ICCID: iccid, ProfileState: sgp22.ProfileEnabled}}}
@@ -660,7 +661,7 @@ func TestManagedSourceDeletionAcrossActivations(t *testing.T) {
 		stillEnabled, changedReader, changedEID bool
 	}{
 		{name: "confirmed"},
-		{name: "disable outcome unknown", disableErr: mmodem.ErrOperationUncertain},
+		{name: "disable outcome unknown", disableErr: elpa.ErrStateUncertain},
 		{name: "still enabled", stillEnabled: true},
 		{name: "reader changed", changedReader: true},
 		{name: "eUICC changed", changedEID: true},

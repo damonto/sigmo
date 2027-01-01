@@ -44,13 +44,13 @@ func (c *qmiLPAChannel) Reusable() bool {
 	return !c.closed
 }
 
-func (c *qmiLPAChannel) Connect() error {
+func (c *qmiLPAChannel) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return errQMILPAChannelClosed
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (c *qmiLPAChannel) Disconnect() error {
@@ -63,11 +63,7 @@ func (c *qmiLPAChannel) Disconnect() error {
 	return c.reader.Close()
 }
 
-func (c *qmiLPAChannel) OpenLogicalChannel(aid []byte) (byte, error) {
-	return c.OpenLogicalChannelContext(context.Background(), aid)
-}
-
-func (c *qmiLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byte) (byte, error) {
+func (c *qmiLPAChannel) OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -90,11 +86,7 @@ func (c *qmiLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byt
 	return channel, nil
 }
 
-func (c *qmiLPAChannel) Transmit(command []byte) ([]byte, error) {
-	return c.TransmitContext(context.Background(), command)
-}
-
-func (c *qmiLPAChannel) TransmitContext(ctx context.Context, command []byte) ([]byte, error) {
+func (c *qmiLPAChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

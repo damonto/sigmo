@@ -69,7 +69,9 @@ func newPoolEntry(pool *Pool, key poolKey, client *Client, lockKey string) *pool
 		done:    make(chan struct{}),
 		lockKey: lockKey,
 	}
-	client.clientView.cache = &entry.cache
+	// Idle entries keep card data but must not retain the opening request.
+	client.ctx = context.Background()
+	client.cache = &entry.cache
 	return entry
 }
 

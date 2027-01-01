@@ -267,7 +267,9 @@ func (entry *poolEntry) closeAfterLease() error {
 	if entry.key.modem.SIMIdentity() != entry.key.activation || entry.checkPhysicalOwner(ctx) != nil {
 		return entry.client.discard()
 	}
-	entry.client.operation.use(ctx)
+	if ch := entry.client.channel; ch != nil {
+		ch.cleanup = modem.SIMCleanupContext(ctx)
+	}
 	return entry.client.Close()
 }
 

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	euicchttp "github.com/damonto/euicc-go/http"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
@@ -118,19 +117,10 @@ func (entry *poolEntry) checkPhysicalOwner(ctx context.Context) error {
 }
 
 func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) *Lease {
-	entry.client.operation.use(ctx)
-	// Legacy notification methods inherit the lease context. Discovery and download
-	// can still narrow it through the native HTTP client.
-	raw := entry.client.rawClient()
-	var previous *euicchttp.Client
-	if raw != nil && raw.HTTP != nil {
-		previous = raw.HTTP
-		raw.HTTP = previous.WithContext(ctx)
+	if ch := entry.client.channel; ch != nil {
+		ch.cleanup = modem.SIMCleanupContext(ctx)
 	}
-	return newLease(entry.client, modem.CardReader{Slot: entry.key.slot}, func(disposition leaseDisposition) error {
-		if previous != nil {
-			raw.HTTP = previous
-		}
+	return newLease(ctx, entry.client, modem.CardReader{Slot: entry.key.slot}, func(disposition leaseDisposition) error {
 		// An interrupted channel may now belong to the next card. Disconnect
 		// the transport without issuing a logical close against that card.
 		if modem.SIMCleanupContext(ctx).Err() != nil {
@@ -143,7 +133,9 @@ func newPoolLease(ctx context.Context, entry *poolEntry, releaseSIMSlot func()) 
 func releasePoolLease(entry *poolEntry, releaseSIMSlot func(), disposition leaseDisposition) error {
 	defer func() {
 		// A SIM change must still interrupt cleanup of a failed session.
-		entry.client.operation.reset()
+		if ch := entry.client.channel; ch != nil {
+			ch.cleanup = nil
+		}
 		if entry.lockKey != "" {
 			operationLocks.Unlock(entry.lockKey)
 		}

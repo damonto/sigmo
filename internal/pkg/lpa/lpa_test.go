@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/driver"
+	euicclpa "github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"
 	wwanmodem "github.com/damonto/wwan-go/modem"
@@ -120,15 +123,15 @@ func TestContextSmartCardChannelStopsNewOperationsAfterCancellation(t *testing.T
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	underlying := &fakeSmartCardChannel{}
-	channel := &contextSmartCardChannel{operation: newOperationContext(ctx), SmartCardChannel: underlying}
+	channel := &contextSmartCardChannel{cleanup: mmodem.SIMCleanupContext(ctx), SmartCardChannel: underlying}
 
-	if err := channel.Connect(); !errors.Is(err, context.Canceled) {
+	if err := channel.Connect(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Connect() error = %v, want %v", err, context.Canceled)
 	}
-	if _, err := channel.OpenLogicalChannel(nil); !errors.Is(err, context.Canceled) {
+	if _, err := channel.OpenLogicalChannel(ctx, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("OpenLogicalChannel() error = %v, want %v", err, context.Canceled)
 	}
-	if _, err := channel.Transmit(nil); !errors.Is(err, context.Canceled) {
+	if _, err := channel.Transmit(ctx, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Transmit() error = %v, want %v", err, context.Canceled)
 	}
 	if err := channel.CloseLogicalChannel(1); err != nil {
@@ -313,13 +316,43 @@ func TestLeaseBindsNotificationRequestContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer leased.Close()
-	req, err := leased.client.HTTP.NewRequest(&url.URL{Scheme: "https", Host: "example.invalid"}, struct{}{})
+	leased.client.HTTP.Client.Transport = notificationTransport(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("HTTP request outlived its lease")
+	})
+	err = leased.HandleNotification(&sgp22.PendingNotification{
+		Notification:        &sgp22.NotificationMetadata{Address: "example.invalid"},
+		PendingNotification: bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{1}),
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("HandleNotification() error = %v, want cancellation", err)
+	}
+}
+
+type notificationTransport func(*http.Request) (*http.Response, error)
+
+func (transport notificationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return transport(req)
+}
+
+func TestStandaloneDownloadHonorsClientLifetime(t *testing.T) {
+	ctx, retire := context.WithCancelCause(t.Context())
+	defer retire(nil)
+	card := new(recordingAPDUChannel)
+	client, err := NewWithChannelFactory(ctx, ChannelConfig{}, func(context.Context) (driver.SmartCardChannel, error) {
+		return card, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancel()
-	if !errors.Is(req.Context().Err(), context.Canceled) {
-		t.Fatal("HTTP request outlived the lease operation")
+	defer client.Close()
+	retire(mmodem.ErrModemRetired)
+	_, err = client.DownloadProfile(t.Context(), nil, &euicclpa.DownloadOptions{})
+	if !errors.Is(err, mmodem.ErrModemRetired) || card.transmitCtx != nil {
+		t.Fatalf("download on retired client: error = %v, card accessed = %t", err, card.transmitCtx != nil)
 	}
 }
 
@@ -389,7 +422,7 @@ func TestNewWithChannelFactoryLogger(t *testing.T) {
 			channel: &fakeSmartCardChannel{logicalChannel: 1},
 			run: func(t *testing.T, client *Client) {
 				t.Helper()
-				if _, err := client.rawClient().APDU.TransmitRaw([]byte{0x01}); err != nil {
+				if _, err := client.rawClient().APDU.TransmitRaw(t.Context(), []byte{0x01}); err != nil {
 					t.Fatalf("TransmitRaw() error = %v", err)
 				}
 			},
@@ -464,8 +497,8 @@ type fakeSmartCardChannel struct {
 	disconnects            int
 }
 
-func (f *fakeSmartCardChannel) Connect() error {
-	return nil
+func (f *fakeSmartCardChannel) Connect(ctx context.Context) error {
+	return ctx.Err()
 }
 
 func (f *fakeSmartCardChannel) Disconnect() error {
@@ -473,7 +506,10 @@ func (f *fakeSmartCardChannel) Disconnect() error {
 	return f.disconnectErr
 }
 
-func (f *fakeSmartCardChannel) OpenLogicalChannel([]byte) (byte, error) {
+func (f *fakeSmartCardChannel) OpenLogicalChannel(ctx context.Context, _ []byte) (byte, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if f.openLogicalChannelErr != nil {
 		return 0, f.openLogicalChannelErr
 	}
@@ -483,7 +519,10 @@ func (f *fakeSmartCardChannel) OpenLogicalChannel([]byte) (byte, error) {
 	return 1, nil
 }
 
-func (f *fakeSmartCardChannel) Transmit([]byte) ([]byte, error) {
+func (f *fakeSmartCardChannel) Transmit(ctx context.Context, _ []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if f.transmitResponse != nil {
 		return f.transmitResponse, nil
 	}
@@ -523,14 +562,14 @@ type recordingAPDUChannel struct {
 	openCtx, transmitCtx, closeCtx context.Context
 }
 
-func (c *recordingAPDUChannel) OpenLogicalChannelContext(ctx context.Context, aid []byte) (byte, error) {
+func (c *recordingAPDUChannel) OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error) {
 	c.openCtx = ctx
-	return c.OpenLogicalChannel(aid)
+	return c.fakeSmartCardChannel.OpenLogicalChannel(ctx, aid)
 }
 
-func (c *recordingAPDUChannel) TransmitContext(ctx context.Context, command []byte) ([]byte, error) {
+func (c *recordingAPDUChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
 	c.transmitCtx = ctx
-	return c.Transmit(command)
+	return c.fakeSmartCardChannel.Transmit(ctx, command)
 }
 
 func (c *recordingAPDUChannel) CloseLogicalChannelContext(ctx context.Context, channel byte) error {
@@ -552,8 +591,7 @@ func TestClientForwardsOperationContextToAPDUChannel(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client.operation.use(ctx)
-	if _, err := client.rawClient().APDU.TransmitRaw([]byte{0x01}); err != nil {
+	if _, err := client.rawClient().APDU.TransmitRaw(ctx, []byte{0x01}); err != nil {
 		t.Fatal(err)
 	}
 	if card.transmitCtx != ctx {

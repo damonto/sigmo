@@ -35,6 +35,12 @@ func TestGenerationCloseCancelsLeaseBeforePoolEvent(t *testing.T) {
 	if _, err := borrowed.EID(); !errors.Is(err, ErrModemRetired) {
 		t.Fatalf("operation after retirement = %v", err)
 	}
+	if err := borrowed.CheckProvisioning(t.Context()); !errors.Is(err, ErrModemRetired) {
+		t.Fatalf("provisioning check after retirement = %v", err)
+	}
+	if err := borrowed.CheckProfileCapacity(t.Context()); !errors.Is(err, ErrModemRetired) {
+		t.Fatalf("capacity check after retirement = %v", err)
+	}
 	if err := borrowed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +142,6 @@ func TestDelayedSIMChangePreservesReplacementLease(t *testing.T) {
 		release()
 		p.addInventoryCard(m, 1, SEIDDefault, &inventoryCard{})
 		key := currentPoolSlot(m, 1).elementKey(SEIDDefault)
-		p.entries[key].client.operation = newOperationContext(t.Context())
 		borrowed := acquireInventoryLease(t, p, m, SEIDDefault)
 
 		p.warm(ctx, m)
@@ -156,7 +161,7 @@ func TestDelayedSIMChangePreservesReplacementLease(t *testing.T) {
 		if p.warming[m] != warmup {
 			t.Error("delayed SIM change restarted the replacement warmup")
 		}
-		leaseErr := borrowed.owner.operation.context().Err()
+		leaseErr := borrowed.ctx.Err()
 		if err := borrowed.Close(); err != nil {
 			t.Error(err)
 		}
@@ -350,7 +355,7 @@ func TestSIMChangeAfterRequestCancellationStopsCleanup(t *testing.T) {
 	p.mu.Unlock()
 	defer finish()
 	card := new(recordingAPDUChannel)
-	channel := &contextSmartCardChannel{operation: newOperationContext(ctx), SmartCardChannel: card}
+	channel := &contextSmartCardChannel{cleanup: modem.SIMCleanupContext(ctx), SmartCardChannel: card}
 	cancel()
 	cleanup := modem.SIMCleanupContext(ctx)
 	if cleanup.Err() != nil {
@@ -361,6 +366,9 @@ func TestSIMChangeAfterRequestCancellationStopsCleanup(t *testing.T) {
 	}
 	if !errors.Is(context.Cause(cleanup), modem.ErrSIMActivationChanged) {
 		t.Fatal("cleanup survived SIM change")
+	}
+	if _, err := channel.Transmit(context.WithoutCancel(ctx), []byte{0}); !errors.Is(err, modem.ErrSIMActivationChanged) || card.transmitCtx != nil {
+		t.Fatalf("detached cleanup reached the replacement card: %v", err)
 	}
 	if err := channel.CloseLogicalChannel(1); err != nil {
 		t.Fatal(err)
@@ -419,7 +427,7 @@ type blockingCard struct {
 	started chan struct{}
 }
 
-func (c *blockingCard) TransmitContext(ctx context.Context, _ []byte) ([]byte, error) {
+func (c *blockingCard) Transmit(ctx context.Context, _ []byte) ([]byte, error) {
 	close(c.started)
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -446,7 +454,7 @@ func TestPoolCancelsAPDUBeforeWaitingForLease(t *testing.T) {
 				borrowed := acquireInventoryLease(t, p, device, SEIDDefault)
 				done := make(chan error, 1)
 				go func() {
-					_, err := borrowed.owner.channel.Transmit([]byte{0})
+					_, err := borrowed.EID()
 					done <- errors.Join(err, borrowed.Close())
 				}()
 				<-card.started
@@ -480,8 +488,6 @@ func TestRetireCancelsExplicitDownloadContext(t *testing.T) {
 		p := newInventoryPool()
 		m := &modem.Modem{PrimarySIMSlot: 1}
 		p.addInventoryCard(m, 1, SEIDDefault, &inventoryCard{})
-		entry := p.entries[currentPoolSlot(m, 1).elementKey(SEIDDefault)]
-		entry.client.operation = newOperationContext(t.Context())
 		client := acquireInventoryLease(t, p, m, SEIDDefault)
 		started, proceed := make(chan struct{}), make(chan struct{})
 		ac := &euicclpa.ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "example.invalid"}}
@@ -500,8 +506,8 @@ func TestRetireCancelsExplicitDownloadContext(t *testing.T) {
 		go p.retire(t.Context(), m)
 		synctest.Wait()
 		close(proceed)
-		if err := <-result; !errors.Is(err, context.Canceled) {
-			t.Fatalf("DownloadProfile() error = %v, want cancellation", err)
+		if err := <-result; !errors.Is(err, context.Canceled) || !errors.Is(err, ErrModemRetired) {
+			t.Fatalf("DownloadProfile() error = %v, want cancellation on modem retirement", err)
 		}
 	})
 }

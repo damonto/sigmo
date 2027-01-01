@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 
 	"github.com/damonto/sigmo/internal/pkg/lpa"
@@ -32,7 +33,7 @@ func (s *deleteSession) Delete(ctx context.Context) error {
 	defer cancel()
 	if s.disableSource {
 		disableErr := s.client.DisableSource(ctx, s.iccid)
-		if disableErr == nil || errors.Is(disableErr, mmodem.ErrOperationUncertain) {
+		if disableErr == nil || errors.Is(disableErr, elpa.ErrStateUncertain) {
 			s.modem.InvalidateSIMActivation()
 		}
 		if disableErr != nil {

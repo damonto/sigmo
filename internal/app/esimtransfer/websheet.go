@@ -2,9 +2,9 @@ package esimtransfer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/damonto/ts43-go"
 
@@ -42,15 +42,16 @@ func (s *transferRunner) handleWebsheet(ctx context.Context, session *wsSession,
 		next, err := active.ts43Client.Continue(ctx, result, ts43.ContinueRequest{Websheet: answer})
 		if err != nil {
 			if errors.Is(err, ts43.ErrWebsheetDismissed) {
+				if next.State == ts43.StatePendingActivation {
+					// The page closed after installation. Activation can still continue.
+					return next, nil
+				}
 				return next, errCarrierDismissed
 			}
 			return next, err
 		}
-		if next.State == ts43.StateDismissed {
-			return next, nil
-		}
-		// These callbacks leave the carrier page open. Installation and
-		// activation can finish before the portal dismisses its own flow.
+		// These callbacks can leave the current carrier page open while
+		// configuration or activation waits for another status update.
 		switch answer.Event {
 		case ts43.WebsheetEventProfileReadyWithActivationCode,
 			ts43.WebsheetEventProfileReadyWithDefaultSMDP,
@@ -61,93 +62,30 @@ func (s *transferRunner) handleWebsheet(ctx context.Context, session *wsSession,
 				if err != nil {
 					return next, err
 				}
-				if next.State == ts43.StateDismissed {
-					return next, nil
-				}
 			}
-			result = next
-			continue
+			page, ok := next.Event.(ts43.WebsheetEvent)
+			if transferPending(next) || (ok && page == event) {
+				result = next
+				continue
+			}
 		}
 		return next, nil
 	}
 }
 
 func ts43WebsheetResult(callback websheet.Callback) (*ts43.WebsheetResult, error) {
-	switch normalizeCallbackName(callback.Event) {
-	case "profilereadywithactivationcode", "activation":
-		return &ts43.WebsheetResult{
-			Event:          ts43.WebsheetEventProfileReadyWithActivationCode,
-			ActivationCode: callback.ActivationCode,
-			ICCID:          callback.ICCID,
-			IMEI:           callback.IMEI,
-		}, nil
-	case "profilereadywithdefaultsmdp", "defaultsmdp":
-		return &ts43.WebsheetResult{
-			Event:    ts43.WebsheetEventProfileReadyWithDefaultSMDP,
-			SMDPFQDN: firstNonEmpty(callback.DefaultSMDPAddress, callback.SMDPFQDN),
-			ICCID:    callback.ICCID,
-			IMEI:     callback.IMEI,
-		}, nil
-	case "selectioncompleted", "select":
-		return &ts43.WebsheetResult{
-			Event: ts43.WebsheetEventSelectionCompleted,
-			ICCID: callback.ICCID,
-			IMEI:  callback.IMEI,
-		}, nil
-	case "finishflow", "done":
-		return &ts43.WebsheetResult{
-			Event:      ts43.WebsheetEventFinishFlow,
-			NextAction: ts43Operation(callback.NextAction),
-		}, nil
-	case "dismissflow", "dismiss":
-		return &ts43.WebsheetResult{Event: ts43.WebsheetEventDismissFlow}, nil
-	case "deletetoken":
-		return &ts43.WebsheetResult{Event: ts43.WebsheetEventDeleteToken}, nil
-	case "checkprofileservicestatus", "status":
-		return &ts43.WebsheetResult{Event: ts43.WebsheetEventCheckProfileServiceStatus}, nil
-	case "deleteprofileinuse", "deleteprofile":
-		return &ts43.WebsheetResult{
-			Event: ts43.WebsheetEventDeleteProfileInUse,
-			ICCID: callback.ICCID,
-		}, nil
-	default:
-		return nil, fmt.Errorf("unknown websheet callback %q", callback.Event)
+	// The broker and ts43-go use the same carrier callback JSON format.
+	data, err := json.Marshal(callback)
+	if err != nil {
+		return nil, err
 	}
-}
-
-func ts43Operation(value string) ts43.Operation {
-	switch normalizeCallbackName(value) {
-	case "":
-		return ""
-	case "acquireconfiguration", "acquireconf", "configuration":
-		return ts43.OperationAcquireConf
-	case "managesubscription", "manage":
-		return ts43.OperationManage
-	default:
-		return ts43.Operation(value)
+	var result ts43.WebsheetResult
+	if err := result.UnmarshalText(data); err != nil {
+		return nil, err
 	}
-}
-
-func normalizeCallbackName(name string) string {
-	name = strings.TrimSpace(name)
-	name = strings.TrimSuffix(name, "()")
-	var b strings.Builder
-	for _, r := range name {
-		if r >= 'A' && r <= 'Z' {
-			r += 'a' - 'A'
-		}
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
+	switch result.Event {
+	case ts43.WebsheetEventVoWiFiEntitlementChanged, ts43.WebsheetEventVoWiFiDismissFlow:
+		return nil, fmt.Errorf("unexpected VoWiFi callback %q during transfer", callback.Event)
 	}
-	return b.String()
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
+	return &result, nil
 }

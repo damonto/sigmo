@@ -25,7 +25,7 @@ func TestCardInfo(t *testing.T) {
 
 func TestTransferCapacityReadsFreshCardCapabilities(t *testing.T) {
 	card := &inventoryCard{freeSpace: 255, rspCapabilities: 0x80}
-	lease := &Lease{reader: modem.CardReader{Slot: 1, Managed: true}, clientView: &clientView{client: &euicclpa.Client{APDU: card}}}
+	lease := &Lease{reader: modem.CardReader{Slot: 1, Managed: true}, clientView: clientView{ctx: t.Context(), client: &euicclpa.Client{APDU: card}}}
 	if err := lease.CheckProfileCapacity(t.Context()); err != nil {
 		t.Fatal(err)
 	}

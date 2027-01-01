@@ -22,9 +22,9 @@ type localCard struct {
 
 func (*localCard) ManagedReader() bool { return true }
 
-func (c *localCard) OpenLogicalChannel(aid []byte) (byte, error) {
+func (c *localCard) OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error) {
 	c.aid = bytes.Clone(aid)
-	return c.fakeSmartCardChannel.OpenLogicalChannel(aid)
+	return c.fakeSmartCardChannel.OpenLogicalChannel(ctx, aid)
 }
 
 func localTarget(m *modem.Modem) poolTarget {
@@ -50,7 +50,7 @@ func TestManagedLeaseFollowsSocketLifetime(t *testing.T) {
 		if err := p.invalidateSIMSlot(ctx, m, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := lease.owner.operation.context().Err(); err != nil {
+		if err := lease.ctx.Err(); err != nil {
 			t.Fatalf("SIM withdrawal canceled an active local lease: %v", err)
 		}
 		if invalidate {
@@ -123,7 +123,7 @@ func TestManagedLeaseShutdownCancelsAndWaits(t *testing.T) {
 	if err := p.Close(stop); !errors.Is(err, context.Canceled) {
 		t.Fatalf("pool did not wait for lease: %v", err)
 	}
-	if !errors.Is(context.Cause(lease.owner.operation.context()), errPoolClosed) {
+	if !errors.Is(context.Cause(lease.ctx), errPoolClosed) {
 		t.Fatal("local operation not canceled")
 	}
 	if err := lease.Close(); err != nil {
@@ -217,7 +217,10 @@ func (c *provisioningCard) CheckProvisioning(ctx context.Context) error {
 	return errors.Join(c.probeErr, ctx.Err())
 }
 
-func (c *provisioningCard) Transmit(cmd []byte) ([]byte, error) {
+func (c *provisioningCard) Transmit(ctx context.Context, cmd []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.commands = append(c.commands, bytes.Clone(cmd))
 	if bytes.Equal(cmd, []byte{0x81, 0xe2, 0x91, 0, 6, 0xbf, 0x3e, 3, 0x5c, 1, 0x5a, 0}) {
 		data := append([]byte{0xbf, 0x3e, 18, 0x5a, 16}, bytes.Repeat([]byte{0x89}, 16)...)
@@ -300,7 +303,7 @@ func TestManagedProvisioningOnLeasedChannel(t *testing.T) {
 		}
 	}
 	card.probeErr = modem.ErrSIMActivationChanged
-	if err := lease.Download(ctx, ac, opts); !errors.Is(err, modem.ErrSIMActivationChanged) {
+	if _, err := lease.DownloadProfile(ctx, ac, opts); !errors.Is(err, modem.ErrSIMActivationChanged) {
 		t.Fatalf("stale activation: %v", err)
 	}
 	if card.probes != 3 || len(card.commands) != 3 {

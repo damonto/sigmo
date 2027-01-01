@@ -39,7 +39,7 @@ func (c *activationChannel) Identity(ctx context.Context) (*ts43.Identity, error
 	}
 	if identity == nil || identity.ICCID != c.iccid {
 		c.Close()
-		return nil, errors.New("target SIM does not match the installed profile")
+		return nil, fmt.Errorf("verify installed target profile: %w", ts43.ErrSIMChanged)
 	}
 	return identity, nil
 }

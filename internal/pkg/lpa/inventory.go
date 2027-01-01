@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
@@ -57,7 +58,7 @@ func ReadInventory[T any](ctx context.Context, original *modem.Modem, registry m
 }
 
 func retryInventory(err error, device *modem.Modem) bool {
-	if err == nil || errors.Is(err, modem.ErrOperationUncertain) {
+	if err == nil || errors.Is(err, elpa.ErrStateUncertain) {
 		return false
 	}
 	if errors.Is(err, modem.ErrReaderNotReady) {

@@ -18,7 +18,7 @@ type targetProfileClient interface {
 	ilpa.ProvisioningLease
 	CheckProfileCapacity(context.Context) error
 	esim.ProfileDownloader
-	Discovery(context.Context, string) ([]*sgp22.EventEntry, error)
+	Discovery(context.Context, string) ([]sgp22.EventEntry, error)
 	Close() error
 }
 

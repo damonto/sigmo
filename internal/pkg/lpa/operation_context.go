@@ -6,50 +6,28 @@ import (
 	"sync"
 
 	"github.com/damonto/euicc-go/driver"
-	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
-// operationContext bridges request cancellation into euicc-go APIs that do not
-// accept a context. Pool leases serialize updates through the same entry gate.
-type operationContext struct {
-	mu      sync.RWMutex
-	base    context.Context
-	current context.Context
-}
-
-func newOperationContext(ctx context.Context) *operationContext {
-	return &operationContext{base: ctx}
-}
-
-func (c *operationContext) context() context.Context {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.current != nil {
-		return c.current
+// bindLifetime keeps the caller's values and deadline while allowing a SIM
+// generation or lease to cancel the same I/O.
+func bindLifetime(ctx, lifetime context.Context) (context.Context, context.CancelFunc) {
+	if lifetime == nil || lifetime.Done() == nil || ctx.Done() == lifetime.Done() {
+		return ctx, func() {}
 	}
-	return c.base
-}
-
-func (c *operationContext) use(ctx context.Context) {
-	if c == nil {
-		return
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(lifetime, func() { cancel(context.Cause(lifetime)) })
+	if cause := context.Cause(lifetime); cause != nil {
+		cancel(cause)
 	}
-	c.mu.Lock()
-	c.current = ctx
-	c.mu.Unlock()
-}
-
-func (c *operationContext) reset() {
-	if c == nil {
-		return
+	return ctx, func() {
+		stop()
+		cancel(nil)
 	}
-	c.mu.Lock()
-	c.current = nil
-	c.mu.Unlock()
 }
 
 type contextSmartCardChannel struct {
-	operation *operationContext
+	// The pool entry gate serializes changes to the active cleanup context.
+	cleanup context.Context
 	driver.SmartCardChannel
 	disconnectOnce sync.Once
 	disconnectErr  error
@@ -63,7 +41,6 @@ func (c *contextSmartCardChannel) reusable() bool {
 	return !ok || channel.Reusable()
 }
 
-// Keep the concrete driver visible to the optional context-aware methods.
 func (c *contextSmartCardChannel) Disconnect() error {
 	c.disconnectOnce.Do(func() {
 		c.disconnectErr = c.SmartCardChannel.Disconnect()
@@ -71,43 +48,20 @@ func (c *contextSmartCardChannel) Disconnect() error {
 	return c.disconnectErr
 }
 
-type smartCardChannelWithContext interface {
-	OpenLogicalChannelContext(context.Context, []byte) (byte, error)
-	TransmitContext(context.Context, []byte) ([]byte, error)
-}
-
 type smartCardChannelCloserWithContext interface {
 	CloseLogicalChannelContext(context.Context, byte) error
 }
 
-func (c *contextSmartCardChannel) Connect() error {
-	if err := c.operation.context().Err(); err != nil {
-		return err
-	}
-	return c.SmartCardChannel.Connect()
-}
-
-func (c *contextSmartCardChannel) OpenLogicalChannel(aid []byte) (byte, error) {
-	ctx := c.operation.context()
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if channel, ok := c.SmartCardChannel.(smartCardChannelWithContext); ok {
-		return channel.OpenLogicalChannelContext(ctx, aid)
-	}
-	return c.SmartCardChannel.OpenLogicalChannel(aid)
-}
-
-func (c *contextSmartCardChannel) Transmit(command []byte) ([]byte, error) {
-	ctx := c.operation.context()
+// euicc-go may detach its cleanup APDUs from request cancellation. They must
+// still stop if this channel's SIM generation is withdrawn.
+func (c *contextSmartCardChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
+	ctx, cancel := bindLifetime(ctx, c.cleanup)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, operationError(ctx, err)
 	}
-	if channel, ok := c.SmartCardChannel.(smartCardChannelWithContext); ok {
-		reply, err := channel.TransmitContext(ctx, command)
-		return reply, operationError(ctx, err)
-	}
-	return c.SmartCardChannel.Transmit(command)
+	reply, err := c.SmartCardChannel.Transmit(ctx, command)
+	return reply, operationError(ctx, err)
 }
 
 // A transport may return only context.Canceled. Keep the lifecycle cause so
@@ -123,11 +77,11 @@ func operationError(ctx context.Context, err error) error {
 }
 
 func (c *contextSmartCardChannel) CloseLogicalChannel(channel byte) error {
-	ctx := modem.SIMCleanupContext(c.operation.context())
-	if ctx.Err() != nil {
+	ctx := c.cleanup
+	if ctx != nil && ctx.Err() != nil {
 		return c.Disconnect()
 	}
-	if closer, ok := c.SmartCardChannel.(smartCardChannelCloserWithContext); ok {
+	if closer, ok := c.SmartCardChannel.(smartCardChannelCloserWithContext); ok && ctx != nil {
 		return closer.CloseLogicalChannelContext(ctx, channel)
 	}
 	return c.SmartCardChannel.CloseLogicalChannel(channel)

@@ -21,10 +21,6 @@ var ErrReaderNotReady = errors.New("eUICC reader busy or not ready")
 // ErrProvisioningUnsupported means the reader lacks online RSP support.
 var ErrProvisioningUnsupported = errors.New("eUICC reader does not support online provisioning")
 
-// ErrOperationUncertain means the card may have committed an operation.
-// Verify the resulting state without replaying the command.
-var ErrOperationUncertain = errors.New("eUICC operation outcome uncertain")
-
 // CardReader identifies how an eUICC is reached on a physical SIM slot.
 // A managed reader owns SIM refresh and the lifetime of each channel.
 type CardReader struct {

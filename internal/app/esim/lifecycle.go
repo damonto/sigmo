@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/wwan-go/qcom"
 
@@ -179,14 +180,12 @@ func (s *enableSession) Enable(ctx context.Context) (*mmodem.Modem, error) {
 		s.modem.InvalidateSIMActivation()
 	}
 	enableErr := s.client.EnableProfile(s.iccid, refresh)
-	if s.reader.Managed && !rejectedEnable(enableErr) {
-		s.modem.InvalidateSIMActivation()
-	}
-	if enableErr != nil && !isProfileTransportError(enableErr) {
+	if enableErr != nil && !errors.Is(enableErr, elpa.ErrStateUncertain) {
 		return nil, fmt.Errorf("enable profile %s: %w", s.iccid.String(), enableErr)
 	}
 
 	if s.reader.Managed {
+		s.modem.InvalidateSIMActivation()
 		s.Close()
 	} else if err := s.invalidateClient(); err != nil {
 		slog.Warn("invalidate LPA client after profile enable", "imei", s.modem.EquipmentIdentifier, "error", err)
@@ -204,16 +203,8 @@ func (s *enableSession) Enable(ctx context.Context) (*mmodem.Modem, error) {
 	return active, nil
 }
 
-func rejectedEnable(err error) bool {
-	var rejection *sgp22.ProfileOperationError
-	return errors.As(err, &rejection) || errors.Is(err, sgp22.ErrCatBusy) ||
-		errors.Is(err, sgp22.ErrPolicyNotAllowed) || errors.Is(err, mmodem.ErrReaderNotReady)
-}
-
-// These transport errors do not establish whether the card accepted Enable.
-// Card-level rejections (including CAT busy and policy errors) remain errors.
-func isProfileTransportError(err error) bool {
-	return errors.Is(err, mmodem.ErrOperationUncertain) || mmodem.IsTransientRestartError(err) ||
+func retryProfileRead(err error) bool {
+	return errors.Is(err, elpa.ErrStateUncertain) || mmodem.IsTransientRestartError(err) ||
 		errors.Is(err, lpa.ErrModemRetired) ||
 		errors.Is(err, qcom.QMIErrorInternal) || errors.Is(err, qcom.QMIErrorInvalidArgument) ||
 		errors.Is(err, qcom.QMIErrorAborted) || errors.Is(err, qcom.QMIErrorInvalidClientID)
@@ -246,7 +237,7 @@ func (s *enableSession) waitForEnabled(ctx context.Context, target *mmodem.Modem
 		}
 		// Only retry readback while the reader completes activation.
 		waiting := s.reader.Managed && errors.Is(err, mmodem.ErrReaderNotReady)
-		if !waiting && (!isProfileTransportError(err) || attempt >= profileConfirmAttempts) {
+		if !waiting && (!retryProfileRead(err) || attempt >= profileConfirmAttempts) {
 			return nil, err
 		}
 		if err := waitForProfileRetry(ctx); err != nil {

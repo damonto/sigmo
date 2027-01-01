@@ -38,9 +38,7 @@ func TestMBIMLPAChannelUsesContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := channel.(interface {
-			TransmitContext(context.Context, []byte) ([]byte, error)
-		}).TransmitContext(ctx, []byte{0x00})
+		_, err := channel.Transmit(ctx, []byte{0x00})
 		done <- err
 	}()
 	cancel()

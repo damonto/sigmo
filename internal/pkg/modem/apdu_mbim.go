@@ -33,13 +33,13 @@ func newMBIMLPAChannel(reader mbimLPAReader) (driver.SmartCardChannel, error) {
 	return &mbimLPAChannel{reader: reader}, nil
 }
 
-func (c *mbimLPAChannel) Connect() error {
+func (c *mbimLPAChannel) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return errors.New("MBIM LPA channel is closed")
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (c *mbimLPAChannel) Disconnect() error {
@@ -52,11 +52,7 @@ func (c *mbimLPAChannel) Disconnect() error {
 	return c.reader.Close()
 }
 
-func (c *mbimLPAChannel) OpenLogicalChannel(aid []byte) (byte, error) {
-	return c.OpenLogicalChannelContext(context.Background(), aid)
-}
-
-func (c *mbimLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []byte) (byte, error) {
+func (c *mbimLPAChannel) OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -75,11 +71,7 @@ func (c *mbimLPAChannel) OpenLogicalChannelContext(ctx context.Context, aid []by
 	return byte(channel), nil
 }
 
-func (c *mbimLPAChannel) Transmit(command []byte) ([]byte, error) {
-	return c.TransmitContext(context.Background(), command)
-}
-
-func (c *mbimLPAChannel) TransmitContext(ctx context.Context, command []byte) ([]byte, error) {
+func (c *mbimLPAChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

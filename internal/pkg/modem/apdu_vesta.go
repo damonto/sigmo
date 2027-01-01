@@ -42,7 +42,7 @@ func (m *Modem) probeReader(ctx context.Context, slot uint8, provisioning bool) 
 		return reader, err
 	}
 	if provisioning {
-		if _, err = channel.OpenLogicalChannelContext(ctx, lpa.GSMAISDRApplicationAID); err == nil {
+		if _, err = channel.OpenLogicalChannel(ctx, lpa.GSMAISDRApplicationAID); err == nil {
 			err = channel.CheckProvisioning(ctx)
 		}
 	}
@@ -70,13 +70,13 @@ func (*vestaChannel) ManagedReader() bool { return true }
 // Each new lease must check current ownership and get a fresh token.
 func (*vestaChannel) Reusable() bool { return false }
 
-func (c *vestaChannel) Connect() error {
+func (c *vestaChannel) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn == nil {
 		return net.ErrClosed
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (c *vestaChannel) Disconnect() error {
@@ -95,11 +95,7 @@ func (c *vestaChannel) disconnect() error {
 	return err
 }
 
-func (c *vestaChannel) OpenLogicalChannel(aid []byte) (byte, error) {
-	return c.OpenLogicalChannelContext(context.Background(), aid)
-}
-
-func (c *vestaChannel) OpenLogicalChannelContext(ctx context.Context, aid []byte) (byte, error) {
+func (c *vestaChannel) OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !bytes.Equal(aid, lpa.GSMAISDRApplicationAID) {
@@ -136,20 +132,19 @@ func (c *vestaChannel) CheckProvisioning(ctx context.Context) error {
 	return nil
 }
 
-func (c *vestaChannel) Transmit(command []byte) ([]byte, error) {
-	return c.TransmitContext(context.Background(), command)
-}
-
-func (c *vestaChannel) TransmitContext(ctx context.Context, command []byte) ([]byte, error) {
+func (c *vestaChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.open {
-		return nil, net.ErrClosed
-	}
 	if len(command) < 5 || command[0] != 0x81 || (command[1] != 0xe2 && command[1] != 0xc0) {
 		return nil, errors.New("unsupported Vesta APDU")
 	}
-	return c.request(ctx, vestaExchange, command)
+	reply, err := c.request(ctx, vestaExchange, command)
+	// A definite rejection of the first STORE DATA block means none of the
+	// command reached the card. Later blocks and GET RESPONSE cannot say that.
+	if err != nil && command[1] == 0xe2 && command[3] == 0 && !errors.Is(err, lpa.ErrStateUncertain) {
+		return nil, errors.Join(driver.ErrCommandNotSent, err)
+	}
+	return reply, err
 }
 
 func (c *vestaChannel) CloseLogicalChannel(channel byte) error {
@@ -191,7 +186,7 @@ func (c *vestaChannel) current() bool {
 }
 
 func (c *vestaChannel) request(ctx context.Context, op byte, body []byte) ([]byte, error) {
-	if c.conn == nil {
+	if c.conn == nil || (op == vestaExchange && !c.open) {
 		return nil, net.ErrClosed
 	}
 	if op != vestaClose && !c.current() {
@@ -237,7 +232,7 @@ func vestaRequest(ctx context.Context, conn net.Conn, op byte, body []byte) ([]b
 	if err != nil {
 		err = errors.Join(ctx.Err(), fmt.Errorf("send Vesta request: %w", err))
 		if op == vestaExchange && n == len(frame) {
-			err = errors.Join(ErrOperationUncertain, err)
+			err = errors.Join(lpa.ErrStateUncertain, err)
 		}
 		return nil, err
 	}
@@ -246,7 +241,7 @@ func vestaRequest(ctx context.Context, conn net.Conn, op byte, body []byte) ([]b
 		// Once the full frame was sent, only a valid response can rule
 		// out a committed mutation. Preserve cancellation and I/O causes.
 		if op == vestaExchange {
-			err = errors.Join(ErrOperationUncertain, err)
+			err = errors.Join(lpa.ErrStateUncertain, err)
 		}
 		return nil, errors.Join(ctx.Err(), err)
 	}
@@ -264,7 +259,7 @@ func vestaRequest(ctx context.Context, conn net.Conn, op byte, body []byte) ([]b
 	case 4:
 		return nil, errors.New("operation unsupported by Vesta")
 	case 5:
-		return nil, ErrOperationUncertain
+		return nil, lpa.ErrStateUncertain
 	default:
 		return nil, fmt.Errorf("Vesta rejected operation %d (status %d)", op, reply[1])
 	}

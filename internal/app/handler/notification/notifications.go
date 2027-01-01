@@ -85,7 +85,7 @@ func (n *notification) Resend(ctx context.Context, modem *mmodem.Modem, seID str
 			client.Logger().Warn("failed to close LPA client", "error", cerr)
 		}
 	}()
-	if err := client.SendNotification(sequence, false); err != nil {
+	if err := client.SendNotification(sequence); err != nil {
 		return fmt.Errorf("resend notification %d: %w", sequence, err)
 	}
 	return nil

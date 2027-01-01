@@ -59,9 +59,9 @@ func TestQMILPAChannelClassifiesSelectFailure(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			channel := &qmiLPAChannel{reader: &fakeQMILPAReader{openErr: tt.err}}
-			_, err := channel.OpenLogicalChannelContext(t.Context(), tt.aid)
+			_, err := channel.OpenLogicalChannel(t.Context(), tt.aid)
 			if !errors.Is(err, tt.err) || errors.Is(err, ErrAIDNotSupported) != tt.rejected {
-				t.Fatalf("OpenLogicalChannelContext() error = %v, want cause %v, AID rejection %t", err, tt.err, tt.rejected)
+				t.Fatalf("OpenLogicalChannel() error = %v, want cause %v, AID rejection %t", err, tt.err, tt.rejected)
 			}
 		})
 	}
@@ -79,9 +79,7 @@ func TestQMILPAChannelUsesContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := channel.(interface {
-			TransmitContext(context.Context, []byte) ([]byte, error)
-		}).TransmitContext(ctx, []byte{0x00})
+		_, err := channel.Transmit(ctx, []byte{0x00})
 		done <- err
 	}()
 	cancel()
@@ -127,7 +125,7 @@ func TestQMILPAChannelDoesNotActivateSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQMILPAChannel() error = %v", err)
 	}
-	if err := channel.Connect(); err != nil {
+	if err := channel.Connect(t.Context()); err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	if reader.activated != 0 {
@@ -135,7 +133,7 @@ func TestQMILPAChannelDoesNotActivateSlot(t *testing.T) {
 	}
 
 	aid := []byte{0xA0, 0x00, 0x00, 0x05, 0x59}
-	logicalChannel, err := channel.OpenLogicalChannel(aid)
+	logicalChannel, err := channel.OpenLogicalChannel(t.Context(), aid)
 	if err != nil {
 		t.Fatalf("OpenLogicalChannel() error = %v", err)
 	}
@@ -147,7 +145,7 @@ func TestQMILPAChannelDoesNotActivateSlot(t *testing.T) {
 	}
 
 	command := []byte{0x82, 0xE2, 0x91, 0x00}
-	response, err := channel.Transmit(command)
+	response, err := channel.Transmit(t.Context(), command)
 	if err != nil {
 		t.Fatalf("Transmit() error = %v", err)
 	}
@@ -173,7 +171,7 @@ func TestQMILPAChannelDoesNotActivateSlot(t *testing.T) {
 	if reader.closes != 1 {
 		t.Fatalf("Close() calls = %d, want 1", reader.closes)
 	}
-	if _, err := channel.Transmit(command); !errors.Is(err, errQMILPAChannelClosed) {
+	if _, err := channel.Transmit(t.Context(), command); !errors.Is(err, errQMILPAChannelClosed) {
 		t.Fatalf("Transmit() after close error = %v, want %v", err, errQMILPAChannelClosed)
 	}
 }

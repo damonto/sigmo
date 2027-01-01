@@ -14,17 +14,19 @@ import (
 // CheckProfileCapacity reads the current RSP capability before a
 // transfer can affect the source. It cannot predict the final package size.
 func (l *Lease) CheckProfileCapacity(ctx context.Context) error {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
 	if err := ctx.Err(); err != nil || !l.reader.Managed {
-		return err
+		return operationError(ctx, err)
 	}
-	info, err := l.client.EUICCInfo2()
+	info, err := l.client.EUICCInfo2(ctx)
 	if err != nil {
-		return fmt.Errorf("read target eUICC capacity: %w", err)
+		return fmt.Errorf("read target eUICC capacity: %w", operationError(ctx, err))
 	}
 	if !info.RSPCapabilities.Has(sgp22.RSPAdditionalProfile) {
 		return errors.New("target eUICC cannot accept another profile")
 	}
-	return ctx.Err()
+	return operationError(ctx, ctx.Err())
 }
 
 // CardIdentity identifies an eUICC across profile switches. The reader
@@ -101,5 +103,7 @@ func (l *Lease) DisableSource(ctx context.Context, id sgp22.ICCID) error {
 		return err
 	}
 	defer l.cache.invalidateProfileData()
-	return l.client.DisableProfile(id, false)
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
+	return l.client.DisableProfile(ctx, id, false)
 }

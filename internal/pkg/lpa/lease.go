@@ -23,58 +23,70 @@ const (
 // raw client private. Closing that raw client directly would skip lease
 // release and leave a closed client in the pool.
 type clientView struct {
+	// ctx is the lifetime of this checkout, including modem retirement.
+	ctx    context.Context
 	client *euicclpa.Client
 	cache  *cardReadCache
+	logger *slog.Logger
 }
 
 func (c *clientView) EID() ([]byte, error) {
-	return c.client.EID()
+	eid, err := c.client.EID(c.ctx)
+	return eid, operationError(c.ctx, err)
 }
 
 func (c *clientView) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
-	return c.client.ListProfile(searchCriteria, tags)
+	items, err := c.client.ListProfile(c.ctx, searchCriteria, tags)
+	return items, operationError(c.ctx, err)
 }
 
 func (c *clientView) ListNotification(filters ...sgp22.NotificationEvent) ([]*sgp22.NotificationMetadata, error) {
-	return c.client.ListNotification(filters...)
+	items, err := c.client.ListNotification(c.ctx, filters...)
+	return items, operationError(c.ctx, err)
 }
 
 func (c *clientView) RetrieveNotificationList(searchCriteria any) ([]*sgp22.PendingNotification, error) {
-	return c.client.RetrieveNotificationList(searchCriteria)
+	items, err := c.client.RetrieveNotificationList(c.ctx, searchCriteria)
+	return items, operationError(c.ctx, err)
 }
 
 func (c *clientView) HandleNotification(notification *sgp22.PendingNotification) error {
-	return c.client.HandleNotification(notification)
+	return operationError(c.ctx, c.client.HandleNotification(c.ctx, notification))
 }
 
 func (c *clientView) RemoveNotificationFromList(sequenceNumber sgp22.SequenceNumber) error {
 	// Removing a stored notification can change the available card memory.
 	defer c.cache.invalidateInfo()
-	return c.client.RemoveNotificationFromList(sequenceNumber)
+	return operationError(c.ctx, c.client.RemoveNotificationFromList(c.ctx, sequenceNumber))
 }
 
 func (c *clientView) EnableProfile(identifier any, refresh bool) error {
 	defer c.cache.invalidateProfileData()
-	return c.client.EnableProfile(identifier, refresh)
+	return operationError(c.ctx, c.client.EnableProfile(c.ctx, identifier, refresh))
 }
 
 func (c *clientView) SetNickname(iccid sgp22.ICCID, nickname string) error {
 	defer c.cache.invalidateProfileData()
-	return c.client.SetNickname(iccid, nickname)
+	return operationError(c.ctx, c.client.SetNickname(c.ctx, iccid, nickname))
 }
 
-func (c *clientView) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
+func (c *clientView) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*euicclpa.ProfileResult, error) {
+	ctx, cancel := c.bindContext(ctx)
+	defer cancel()
 	defer c.cache.invalidateProfileData()
-	// euicc-go delivers the signed receipt in recipient order. Preserve a
-	// pending result for the caller without draining unrelated notifications.
-	return c.client.DownloadProfile(ctx, activationCode, opts)
+	result, err := c.client.DownloadProfile(ctx, activationCode, opts)
+	if result == nil {
+		return nil, operationError(ctx, err)
+	}
+	// Keep the receipt and its independent follow-up errors together.
+	return result, err
 }
 
 // Lease grants serialized access to a pooled eUICC client. Close returns the
 // client to the pool; Invalidate retires it after an operation that triggers a
 // SIM refresh.
 type Lease struct {
-	*clientView
+	clientView
 	owner   *Client
 	reader  modem.CardReader
 	release func(leaseDisposition) error
@@ -84,11 +96,9 @@ type Lease struct {
 	closeErr  error
 }
 
-func newLease(owner *Client, reader modem.CardReader, release func(leaseDisposition) error) *Lease {
-	var view *clientView
-	if owner != nil {
-		view = owner.clientView
-	}
+func newLease(ctx context.Context, owner *Client, reader modem.CardReader, release func(leaseDisposition) error) *Lease {
+	view := owner.clientView
+	view.ctx = ctx
 	return &Lease{clientView: view, owner: owner, reader: reader, release: release}
 }
 
@@ -129,67 +139,40 @@ func (l *Lease) Logger() *slog.Logger {
 
 // Explicit contexts can carry narrower deadlines and operation-specific values
 // such as deletion approval. Keep those while honoring the lifetime of the
-// borrowed channel, even when euicc-go replaces the HTTP client's context.
-func (l *Lease) bindContext(ctx context.Context) (context.Context, func()) {
-	if l.owner.operation == nil {
-		return ctx, func() {}
-	}
-	lifetime := l.owner.operation.context()
-	ctx, cancel := context.WithCancelCause(ctx)
-	stop := context.AfterFunc(lifetime, func() { cancel(context.Cause(lifetime)) })
-	if cause := context.Cause(lifetime); cause != nil {
-		cancel(cause)
-	}
-	return ctx, func() {
-		stop()
-		cancel(nil)
-	}
+// borrowed channel.
+func (c *clientView) bindContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return bindLifetime(ctx, c.ctx)
 }
 
 // DownloadProfile downloads on the leased channel until cancellation or retirement.
-func (l *Lease) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
+func (l *Lease) DownloadProfile(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) (*euicclpa.ProfileResult, error) {
 	if err := l.CheckProvisioning(ctx); err != nil {
 		return nil, err
 	}
-	ctx, cancel := l.bindContext(ctx)
-	defer cancel()
 	return l.clientView.DownloadProfile(ctx, activationCode, opts)
 }
 
 func (l *Lease) Delete(ctx context.Context, id sgp22.ICCID) error {
+	if !l.reader.Managed {
+		return l.clientView.Delete(ctx, id)
+	}
+	// A managed delete ends the activation. Confirm absence and deliver its
+	// notifications using a fresh, verified lease.
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
-	// A local delete ends the activation. The application must confirm
-	// absence and deliver notifications using a fresh, verified lease.
-	if l.reader.Managed {
-		return l.owner.deleteSelectedProfile(ctx, id, nil)
-	}
-	return l.owner.Delete(ctx, id)
+	return l.deleteSelectedProfile(ctx, id, nil)
 }
 
 func (l *Lease) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
 	if l.reader.Managed {
 		return errors.New("managed source deletion requires a separate activation for readback")
 	}
-	ctx, cancel := l.bindContext(ctx)
-	defer cancel()
-	return l.owner.DeleteSource(ctx, id)
+	return l.clientView.DeleteSource(ctx, id)
 }
 
-func (l *Lease) SendNotification(searchCriteria any, delete bool) error {
-	return l.owner.SendNotification(searchCriteria, delete)
-}
-
-func (l *Lease) Download(ctx context.Context, activationCode *euicclpa.ActivationCode, opts *euicclpa.DownloadOptions) error {
-	_, err := l.DownloadProfile(ctx, activationCode, opts)
-	return err
-}
-
-func (l *Lease) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntry, error) {
+func (l *Lease) Discovery(ctx context.Context, imei string) ([]sgp22.EventEntry, error) {
 	if err := l.CheckProvisioning(ctx); err != nil {
 		return nil, err
 	}
-	ctx, cancel := l.bindContext(ctx)
-	defer cancel()
-	return l.owner.Discovery(ctx, imei)
+	return l.clientView.Discovery(ctx, imei)
 }

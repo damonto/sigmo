@@ -4,10 +4,10 @@ go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/damonto/euicc-go v1.2.1-0.20261231065605-ef2044b0af22
-	github.com/damonto/ims-go v0.1.8-0.20261231062607-4249b0dd8676
-	github.com/damonto/ts43-go v0.1.7-0.20261231063301-1b66c672e668
-	github.com/damonto/wwan-go v0.2.1-0.20261231064233-bc05cf2767fc
+	github.com/damonto/euicc-go v1.2.1-0.20270101164250-2a9a301a72dc
+	github.com/damonto/ims-go v0.1.8-0.20270101164603-70bdd5b97b53
+	github.com/damonto/ts43-go v0.1.7-0.20270101164410-5631f93b043a
+	github.com/damonto/wwan-go v0.2.1-0.20270101162840-19a87a8e900e
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-playground/locales v0.14.2
 	github.com/go-playground/universal-translator v0.18.2

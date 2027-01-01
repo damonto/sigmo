@@ -104,12 +104,12 @@ func TestPendingTransferContinuesSameSession(t *testing.T) {
 					case ts43.OperationAcquireConf:
 						queries++
 						if tt.installed && manages == 1 {
-							body = `{"APPLICATION":{"PrimaryConfiguration":{"ServiceStatus":3,"DownloadInfo":{"ProfileSmdpAddress":"smdp.example"}}}}`
+							body = `{"APPLICATION":{"OperationResult":1,"PrimaryConfiguration":{"ServiceStatus":3,"DownloadInfo":{"ProfileSmdpAddress":"smdp.example","ProfileIccid":"8985200012345678901"}}}}`
 							break
 						}
-						body = `{"APPLICATION":{"PrimaryConfiguration":{"ServiceStatus":1,"DownloadInfo":{"ProfileSmdpAddress":"smdp.example"}}}}`
+						body = `{"APPLICATION":{"OperationResult":1,"PrimaryConfiguration":{"ServiceStatus":1,"DownloadInfo":{"ProfileSmdpAddress":"smdp.example","ProfileIccid":"8985200012345678901"}}}}`
 						if queries == downloadQueries+1 {
-							body = `{"APPLICATION":{"PrimaryConfiguration":{"ServiceStatus":2,"PollingInterval":0}}}`
+							body = `{"APPLICATION":{"OperationResult":1,"PrimaryConfiguration":{"ServiceStatus":2,"PollingInterval":0}}}`
 							if tt.queryError {
 								code = http.StatusServiceUnavailable
 							}
@@ -129,7 +129,7 @@ func TestPendingTransferContinuesSameSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.installed {
-				result, err = client.CompleteActivation(t.Context(), result, ts43.ActivationResult{ICCID: "installed"})
+				result, err = client.CompleteActivation(t.Context(), result, ts43.ActivationResult{ICCID: "8985200012345678901"})
 			} else {
 				result, err = client.Continue(t.Context(), result, ts43.ContinueRequest{Websheet: &ts43.WebsheetResult{Event: ts43.WebsheetEventFinishFlow}})
 			}

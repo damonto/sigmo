@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/damonto/euicc-go/driver"
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 	wwanmodem "github.com/damonto/wwan-go/modem"
 	"github.com/damonto/wwan-go/qcom"
@@ -18,6 +20,8 @@ import (
 )
 
 func TestEnableProfileConfirmsFinalState(t *testing.T) {
+	// euicc-go marks a transport failure during a write as uncertain.
+	qmiInternal := errors.Join(elpa.ErrStateUncertain, qcom.QMIErrorInternal)
 	for _, tt := range []struct {
 		name            string
 		enableErr       error
@@ -33,15 +37,16 @@ func TestEnableProfileConfirmsFinalState(t *testing.T) {
 		{name: "successful reply still requires state confirmation", wantEnsure: true},
 		{name: "successful reply with disabled target", disabled: true, wantFailure: true, wantEnsure: true, wantMessage: "target eSIM profile is not enabled"},
 		{name: "successful reply with replaced eUICC", wrongEUICC: true, wantFailure: true, wantEnsure: true, wantMessage: "eUICC changed"},
-		{name: "QMI internal error after successful switch", enableErr: qcom.QMIErrorInternal, wantEnsure: true},
-		{name: "QMI invalid argument after successful switch", enableErr: qcom.QMIErrorInvalidArgument, wantEnsure: true},
-		{name: "QMI aborted after successful switch", enableErr: qcom.QMIErrorAborted, wantEnsure: true},
-		{name: "retired QMI client after successful switch", enableErr: qcom.QMIErrorInvalidClientID, wantEnsure: true},
-		{name: "replacement retires during confirmation", enableErr: qcom.QMIErrorInternal, retiredOnce: true, wantEnsure: true},
-		{name: "target never becomes ready", enableErr: qcom.QMIErrorInternal, ensureErr: context.DeadlineExceeded, wantFailure: true, wantEnsure: true},
-		{name: "target remains disabled", enableErr: qcom.QMIErrorInternal, disabled: true, wantFailure: true, wantEnsure: true, wantMessage: "target eSIM profile is not enabled"},
-		{name: "eUICC replaced", enableErr: qcom.QMIErrorInternal, wrongEUICC: true, wantFailure: true, wantEnsure: true, wantMessage: "eUICC changed"},
-		{name: "confirmation keeps failing", enableErr: qcom.QMIErrorInternal, confirmationErr: qcom.QMIErrorInternal, wantFailure: true, wantEnsure: true},
+		{name: "QMI internal error after successful switch", enableErr: qmiInternal, wantEnsure: true},
+		{name: "QMI invalid argument after successful switch", enableErr: errors.Join(elpa.ErrStateUncertain, qcom.QMIErrorInvalidArgument), wantEnsure: true},
+		{name: "QMI aborted after successful switch", enableErr: errors.Join(elpa.ErrStateUncertain, qcom.QMIErrorAborted), wantEnsure: true},
+		{name: "retired QMI client after successful switch", enableErr: errors.Join(elpa.ErrStateUncertain, qcom.QMIErrorInvalidClientID), wantEnsure: true},
+		{name: "replacement retires during confirmation", enableErr: qmiInternal, retiredOnce: true, wantEnsure: true},
+		{name: "target never becomes ready", enableErr: qmiInternal, ensureErr: context.DeadlineExceeded, wantFailure: true, wantEnsure: true},
+		{name: "target remains disabled", enableErr: qmiInternal, disabled: true, wantFailure: true, wantEnsure: true, wantMessage: "target eSIM profile is not enabled"},
+		{name: "eUICC replaced", enableErr: qmiInternal, wrongEUICC: true, wantFailure: true, wantEnsure: true, wantMessage: "eUICC changed"},
+		{name: "confirmation keeps failing", enableErr: qmiInternal, confirmationErr: qcom.QMIErrorInternal, wantFailure: true, wantEnsure: true},
+		{name: "unsent command leaves the target unchanged", enableErr: errors.Join(driver.ErrCommandNotSent, qcom.QMIErrorAborted), wantFailure: true},
 		{name: "CAT busy is a card rejection", enableErr: sgp22.ErrCatBusy, wantFailure: true},
 		{name: "missing ICCID is a card rejection", enableErr: sgp22.ErrICCIDNotFound, wantFailure: true},
 		{name: "unknown error is preserved", enableErr: errors.New("invalid command"), wantFailure: true},

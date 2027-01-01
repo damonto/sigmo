@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/damonto/euicc-go/driver"
+	"github.com/damonto/wwan-go/apdu"
 )
 
 var (
@@ -23,8 +25,8 @@ var (
 	}
 )
 
-func estkmeSEs(channel driver.SmartCardChannel, logger *slog.Logger) ([]SE, bool, error) {
-	skuName, err := readESTKSkuName(channel, logger)
+func estkmeSEs(ctx context.Context, channel driver.SmartCardChannel, logger *slog.Logger) ([]SE, bool, error) {
+	skuName, err := readESTKSkuName(ctx, channel, logger)
 	if err != nil {
 		logger.Debug("read ESTKme SKU", "error", err)
 		if errors.Is(err, errAIDNotSupported) {
@@ -60,15 +62,15 @@ func isESTKmeDualSESKU(skuName string) bool {
 	return slices.Contains([]string{"ESTKme Max", "ESTKme Plus+"}, skuName)
 }
 
-func readESTKSkuName(channel driver.SmartCardChannel, logger *slog.Logger) (string, error) {
+func readESTKSkuName(ctx context.Context, channel driver.SmartCardChannel, logger *slog.Logger) (string, error) {
 	if channel == nil {
 		return "", errors.New("smart card channel is required")
 	}
-	if err := channel.Connect(); err != nil {
+	if err := channel.Connect(ctx); err != nil {
 		return "", fmt.Errorf("connect card: %w", err)
 	}
 
-	logicalChannel, err := channel.OpenLogicalChannel(estkProductAID)
+	logicalChannel, err := channel.OpenLogicalChannel(ctx, estkProductAID)
 	if err != nil {
 		return "", fmt.Errorf("open ESTKme product AID: %w", err)
 	}
@@ -80,7 +82,7 @@ func readESTKSkuName(channel driver.SmartCardChannel, logger *slog.Logger) (stri
 
 	command := []byte{0x00, 0x00, 0x03, 0x00, 0x00}
 	setLogicalChannel(command, logicalChannel)
-	response, err := channel.Transmit(command)
+	response, err := channel.Transmit(ctx, command)
 	if err != nil {
 		return "", fmt.Errorf("read SKU name: %w", err)
 	}
@@ -91,14 +93,11 @@ func readESTKSkuName(channel driver.SmartCardChannel, logger *slog.Logger) (stri
 	return strings.TrimSpace(value), nil
 }
 
-func decodeESTKString(response []byte) (string, bool) {
-	if len(response) < 2 {
+func decodeESTKString(response apdu.Response) (string, bool) {
+	if !response.OK() {
 		return "", false
 	}
-	if response[len(response)-2] != 0x90 || response[len(response)-1] != 0x00 {
-		return "", false
-	}
-	return string(response[:len(response)-2]), true
+	return string(response.Data()), true
 }
 
 func setLogicalChannel(command []byte, channel byte) {

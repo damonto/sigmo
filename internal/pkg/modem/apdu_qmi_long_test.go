@@ -36,13 +36,13 @@ func TestQMIStandardChannelPreservesUnexpectedStatus(t *testing.T) {
 	r := &longResponseReader{reply: reply}
 	r.openedChannel = 19
 	c := &qmiLPAChannel{reader: r}
-	if _, err := c.OpenLogicalChannel(lpa.GSMAISDRApplicationAID); err != nil {
+	if _, err := c.OpenLogicalChannel(t.Context(), lpa.GSMAISDRApplicationAID); err != nil {
 		t.Fatal(err)
 	}
 	if r.opens != 1 || !bytes.Equal(r.openedAID, lpa.GSMAISDRApplicationAID) {
 		t.Fatalf("expected one standard ISD-R SELECT, got %d opens with final AID %x", r.opens, r.openedAID)
 	}
-	if got, err := c.Transmit(cmd); err != nil || !bytes.Equal(got, reply) || r.calls != 1 || r.transmitChannel != 19 || !bytes.Equal(r.command, cmd) {
+	if got, err := c.Transmit(t.Context(), cmd); err != nil || !bytes.Equal(got, reply) || r.calls != 1 || r.transmitChannel != 19 || !bytes.Equal(r.command, cmd) {
 		t.Fatalf("unexpected response length %d, calls %d, err %v", len(got), r.calls, err)
 	}
 }

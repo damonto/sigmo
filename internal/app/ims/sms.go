@@ -11,7 +11,6 @@ import (
 	"time"
 
 	imsgo "github.com/damonto/ims-go"
-	imssms "github.com/damonto/ims-go/ims/sms"
 	messagepkg "github.com/damonto/sigmo/internal/pkg/message"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/storage"
@@ -37,10 +36,6 @@ const (
 	smsSubmissionRetention = 6 * time.Hour
 	smsStatusUpdateTimeout = 5 * time.Second
 )
-
-func smsDeliveryReportTimeout() time.Duration {
-	return imssms.DefaultDeliveryReportTimeout()
-}
 
 func (c *coordinator) SendSMS(ctx context.Context, modem *mmodem.Modem, to string, text string) (storage.Message, error) {
 	profileID, err := modem.ProfileID(ctx)
@@ -157,10 +152,6 @@ type smsStatusUpdate struct {
 }
 
 func (c *coordinator) watchSMSSubmissionUpdates(ctx context.Context, modemID string, profileID string, submission imsgo.SMSSubmission) {
-	c.watchSMSSubmissionUpdatesWithTimeout(ctx, modemID, profileID, submission, smsDeliveryReportTimeout())
-}
-
-func (c *coordinator) watchSMSSubmissionUpdatesWithTimeout(ctx context.Context, modemID string, profileID string, submission imsgo.SMSSubmission, timeout time.Duration) {
 	defer func() {
 		c.stopSMSSubmissionTracking(modemID, profileID, submission.ID)
 		submission.Close()
@@ -169,35 +160,16 @@ func (c *coordinator) watchSMSSubmissionUpdatesWithTimeout(ctx context.Context, 
 		return
 	}
 
-	// Requested delivery reports are not guaranteed to arrive, so the caller
-	// must bound how long it keeps ims-go's per-submission tracking alive.
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
-	for {
-		select {
-		case update, ok := <-submission.Updates:
-			if !ok {
-				return
-			}
-			logSMSSubmissionUpdate(modemID, profileID, update)
-			status := smsSubmissionUpdateStatus(update)
-			if status == "" {
-				continue
-			}
-			statusUpdate, ok := c.recordSMSSubmissionUpdate(modemID, profileID, update, status)
-			if !ok {
-				continue
-			}
+	// ims-go closes Updates after the last report or delivery timeout.
+	for update := range submission.Updates {
+		logSMSSubmissionUpdate(modemID, profileID, update)
+		status := smsSubmissionUpdateStatus(update)
+		if status == "" {
+			continue
+		}
+		statusUpdate, ok := c.recordSMSSubmissionUpdate(modemID, profileID, update, status)
+		if ok {
 			c.updateStoredSMSStatus(ctx, modemID, update.Recipient, statusUpdate)
-		case <-timer.C:
-			slog.Warn("wait IMS SMS delivery report",
-				"imei", modemID,
-				"profile_id", profileID,
-				"submission_id", submission.ID,
-				"timeout", timeout,
-			)
-			return
 		}
 	}
 }

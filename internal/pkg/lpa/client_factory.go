@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/settings"
 )
 
@@ -54,11 +55,8 @@ func newWithChannelFactoryLocked(ctx context.Context, cfg ChannelConfig, factory
 	if currentSettings == nil {
 		currentSettings = settings.Default()
 	}
-	operation := newOperationContext(ctx)
 	instance := &Client{
-		clientView: &clientView{},
-		logger:     logger,
-		operation:  operation,
+		clientView: clientView{ctx: ctx, logger: logger},
 	}
 	opts := &lpa.Options{
 		Version: lpa.V2,
@@ -90,11 +88,10 @@ func (l *Client) tryCreateClient(ctx context.Context, opts *lpa.Options, factory
 		if channel == nil {
 			return errors.Join(errs, fmt.Errorf("open channel for AID %X: channel is nil", opts.AID))
 		}
-		ownedChannel := &contextSmartCardChannel{operation: l.operation, SmartCardChannel: channel}
+		ownedChannel := &contextSmartCardChannel{cleanup: modem.SIMCleanupContext(ctx), SmartCardChannel: channel}
 		opts.Channel = ownedChannel
-		client, err := lpa.New(opts)
+		client, err := lpa.New(ctx, opts)
 		if err == nil {
-			client.HTTP = client.HTTP.WithContext(ctx)
 			l.clientView.client = client
 			l.channel = ownedChannel
 			l.logger.Info("LPA client created", "AID", fmt.Sprintf("%X", opts.AID))

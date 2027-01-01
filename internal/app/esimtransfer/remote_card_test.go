@@ -75,13 +75,13 @@ func TestRemoteCardLogicalChannel(t *testing.T) {
 			return err
 		}
 		channel := iso7816.NewChannel(tx)
-		if err := channel.Connect(); err != nil {
+		if err := channel.Connect(ctx); err != nil {
 			return err
 		}
-		if _, err := channel.OpenLogicalChannel([]byte{0xA0, 0x00}); err != nil {
+		if _, err := channel.OpenLogicalChannel(ctx, []byte{0xA0, 0x00}); err != nil {
 			return err
 		}
-		response, err := channel.Transmit(command)
+		response, err := channel.Transmit(ctx, command)
 		if err != nil {
 			return err
 		}

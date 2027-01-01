@@ -8,7 +8,6 @@ import (
 	"time"
 
 	imsgo "github.com/damonto/ims-go"
-	imssms "github.com/damonto/ims-go/ims/sms"
 	"github.com/damonto/sigmo/internal/pkg/storage"
 )
 
@@ -86,26 +85,6 @@ func TestSMSSubmissionUpdateStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := smsSubmissionUpdateStatus(tt.update); got != tt.want {
 				t.Fatalf("smsSubmissionUpdateStatus() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSMSDeliveryReportTimeoutMatchesVowifiDefault(t *testing.T) {
-	tests := []struct {
-		name string
-		want time.Duration
-	}{
-		{name: "default", want: imssms.DefaultDeliveryReportTimeout()},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := smsDeliveryReportTimeout()
-			if got <= 0 {
-				t.Fatalf("smsDeliveryReportTimeout() = %v, want positive duration", got)
-			}
-			if got != tt.want {
-				t.Fatalf("smsDeliveryReportTimeout() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -216,16 +195,24 @@ func TestSMSSubmissionTrackingAggregatesSegments(t *testing.T) {
 	}
 }
 
-func TestWatchSMSSubmissionUpdatesStopsOnTimeout(t *testing.T) {
+func TestWatchSMSSubmissionUpdatesDrainsBeforeCleanup(t *testing.T) {
+	store, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	tests := []struct {
 		name           string
 		submission     imsgo.SMSSubmission
 		updates        []imsgo.SMSSubmissionUpdate
-		pendingStore   string
 		wantSubmission int
 	}{
 		{
-			name: "idle open channel returns",
+			name: "empty stream returns",
 			submission: imsgo.SMSSubmission{
 				ID: "sms-1",
 			},
@@ -251,13 +238,13 @@ func TestWatchSMSSubmissionUpdatesStopsOnTimeout(t *testing.T) {
 					{Index: 0},
 				},
 			},
-			pendingStore:   "delivered",
+			updates:        []imsgo.SMSSubmissionUpdate{{SubmissionID: "sms-3", SegmentIndex: 0, State: imsgo.SMSDelivered}},
 			wantSubmission: 1,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &coordinator{}
+			c := &coordinator{store: store}
 			msg := storage.Message{
 				ModemID:     "modem-1",
 				ProfileID:   "profile-a",
@@ -269,28 +256,13 @@ func TestWatchSMSSubmissionUpdatesStopsOnTimeout(t *testing.T) {
 			if len(tt.submission.Segments) > 0 {
 				c.trackOutgoingSMSSubmission(msg, tt.submission)
 			}
-			if tt.pendingStore != "" {
-				key := outgoingSMSSubmissionKey(msg.ModemID, msg.ProfileID, tt.submission.ID)
-				c.smsSubmissions[key].pendingStore = tt.pendingStore
-			}
-
 			updates := make(chan imsgo.SMSSubmissionUpdate, len(tt.updates))
 			for _, update := range tt.updates {
 				updates <- update
 			}
+			close(updates)
 			tt.submission.Updates = updates
-
-			done := make(chan struct{})
-			go func() {
-				c.watchSMSSubmissionUpdatesWithTimeout(t.Context(), msg.ModemID, msg.ProfileID, tt.submission, 10*time.Millisecond)
-				close(done)
-			}()
-
-			select {
-			case <-done:
-			case <-time.After(500 * time.Millisecond):
-				t.Fatal("watchSMSSubmissionUpdatesWithTimeout() did not return")
-			}
+			c.watchSMSSubmissionUpdates(t.Context(), msg.ModemID, msg.ProfileID, tt.submission)
 			if got := len(c.smsSubmissions); got != tt.wantSubmission {
 				t.Fatalf("smsSubmissions = %d, want %d", got, tt.wantSubmission)
 			}

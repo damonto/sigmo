@@ -16,9 +16,11 @@ import (
 	"github.com/damonto/sigmo/internal/app/websheet"
 )
 
-func TestWebsheetDeleteTokenKeepsCarrierSession(t *testing.T) {
+func TestWebsheetStaysOpenUntilCarrierChangesPage(t *testing.T) {
 	continued := make(chan int, 1)
 	authentications := 0
+	checks := 0
+	const nextPage = "http://127.0.0.1/install"
 	client, err := ts43.New(&ts43.Config{
 		Logger:      slog.New(slog.DiscardHandler),
 		Entitlement: ts43.Entitlement{Server: "https://carrier.example"},
@@ -35,8 +37,13 @@ func TestWebsheetDeleteTokenKeepsCarrierSession(t *testing.T) {
 			case ts43.OperationManage:
 				body = `{"APPLICATION":{"OperationResult":1,"SubscriptionResult":1,"SubscriptionServiceURL":"http://127.0.0.1/carrier"}}`
 			case ts43.OperationAcquireConf:
-				continued <- authentications
-				body = `{"APPLICATION":{"PrimaryConfiguration":{"ServiceStatus":2,"PollingInterval":0}}}`
+				checks++
+				if checks == 1 {
+					continued <- authentications
+					body = `{"APPLICATION":{"OperationResult":1,"PrimaryConfiguration":{"ServiceStatus":2,"PollingInterval":0}}}`
+				} else {
+					body = `{"APPLICATION":{"OperationResult":1,"PrimaryConfiguration":{"ServiceStatus":1,"DownloadInfo":{"SubscriptionServiceURL":"` + nextPage + `"}}}}`
+				}
 			default:
 				t.Errorf("unexpected carrier operation %q", req.URL.Query().Get("operation"))
 				return nil, errors.New("unexpected carrier operation")
@@ -69,7 +76,12 @@ func TestWebsheetDeleteTokenKeepsCarrierSession(t *testing.T) {
 		session := newWSSession(ctx, conn, cancel)
 		defer session.close()
 		runner := &transferRunner{websheets: broker}
-		_, err = runner.handleWebsheet(ctx, session, &transferState{ts43Client: client}, result, event)
+		next, err := runner.handleWebsheet(ctx, session, &transferState{ts43Client: client}, result, event)
+		if err == nil {
+			if page, ok := next.Event.(ts43.WebsheetEvent); !ok || page.Websheet.URL != nextPage {
+				t.Errorf("next carrier event = %+v", next.Event)
+			}
+		}
 		finished <- err
 	}))
 	t.Cleanup(server.Close)
@@ -110,8 +122,18 @@ func TestWebsheetDeleteTokenKeepsCarrierSession(t *testing.T) {
 	if current, err := broker.Get(message.Websheet.ID); err != nil || current != page {
 		t.Fatalf("carrier session was replaced: %v", err)
 	}
-	cancel()
-	if err := <-finished; !errors.Is(err, context.Canceled) {
-		t.Fatalf("session cancellation = %v", err)
+	if err := page.Callback(websheet.Callback{Event: "checkProfileServiceStatus"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("transfer did not advance to the new carrier page")
+	}
+	if _, err := broker.Get(message.Websheet.ID); err == nil {
+		t.Fatal("previous carrier page is still open")
 	}
 }

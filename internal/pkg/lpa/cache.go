@@ -155,7 +155,7 @@ func readTarget[T any](ctx context.Context, p *Pool, m *modem.Modem, target pool
 		return result, errSIMSlotChanged
 	}
 	var snapshot cardReadCache
-	if err := load(client.clientView, &snapshot); err != nil {
+	if err := load(&client.clientView, &snapshot); err != nil {
 		return result, err
 	}
 	result, _ = cached(target.se, &snapshot)
@@ -204,7 +204,7 @@ func readCard[T any](ctx context.Context, entry *poolEntry, identity modem.SIMId
 	}
 	item, ok := cached(se, &cache)
 	if !ok {
-		err = load(client.clientView, &cache)
+		err = load(&client.clientView, &cache)
 		if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 			errors.Is(err, qcom.ErrClientIDRevoked) || errors.Is(err, qcom.QMIErrorInvalidClientID) || wwan.IsTerminalError(err)) {
 			// An interrupted APDU may have left a pending response on this channel.

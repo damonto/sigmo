@@ -22,7 +22,10 @@ type profileCard struct {
 	afterRead func()
 }
 
-func (c *profileCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
+func (c *profileCard) Transmit(ctx context.Context, req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.reads++
 	request, err := req.MarshalBERTLV()
 	if err != nil {
@@ -55,7 +58,7 @@ func (c *profileCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) er
 	))
 }
 
-func (*profileCard) TransmitRaw([]byte) ([]byte, error) {
+func (*profileCard) TransmitRaw(context.Context, []byte) ([]byte, error) {
 	return nil, errors.New("unexpected raw APDU")
 }
 
@@ -131,7 +134,7 @@ func TestPoolActiveProfile(t *testing.T) {
 				key := seKey.elementKey(se.ID)
 				entry := &poolEntry{
 					key:    key,
-					client: &Client{clientView: &clientView{client: &euicclpa.Client{APDU: card}}},
+					client: &Client{clientView: clientView{client: &euicclpa.Client{APDU: card}}},
 					gate:   make(chan struct{}, 1),
 				}
 				entry.gate <- struct{}{}

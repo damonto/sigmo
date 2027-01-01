@@ -122,9 +122,6 @@ func (m *Modem) readSIMPINStatus(ctx context.Context) (SIMPINStatus, error) {
 	if err != nil {
 		return SIMPINStatus{}, ErrSIMPINUnavailable
 	}
-	if status.Lock == "" {
-		status.Lock = wwanmodem.SIMLockUnknown
-	}
 	m.runtimeMu.Lock()
 	defer m.runtimeMu.Unlock()
 	if identity != m.simIdentityLocked() {

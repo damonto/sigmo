@@ -31,14 +31,15 @@ func smdsDownloadConfig(ctx context.Context, targetLPA targetProfileClient, even
 
 // Both discovery servers can report the same order. TS.43 provides no
 // matching ID at this stage to choose between distinct pending orders.
-func uniqueDownloadEvent(entries []*sgp22.EventEntry) (*sgp22.EventEntry, error) {
+func uniqueDownloadEvent(entries []sgp22.EventEntry) (*sgp22.EventEntry, error) {
 	var selected *sgp22.EventEntry
-	for _, entry := range entries {
-		if entry == nil || entry.Address == "" || entry.EventID == "" {
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Address == "" || entry.EventID == "" {
 			continue
 		}
 		// SGP.22 v2 omits the event type. In v3 only 1 denotes download.
-		if entry.EventType != 0 && entry.EventType != 1 {
+		if entry.EventType != sgp22.EventUnspecified && entry.EventType != sgp22.EventDownload {
 			continue
 		}
 		if selected == nil {

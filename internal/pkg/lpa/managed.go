@@ -10,13 +10,10 @@ import (
 // session. Transfers check this before changing the source or contacting
 // the carrier. The download itself checks again on the same lease.
 func (l *Lease) CheckProvisioning(ctx context.Context) error {
-	if !l.reader.Managed {
-		return ctx.Err()
-	}
 	ctx, cancel := l.bindContext(ctx)
 	defer cancel()
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
+	if err := ctx.Err(); err != nil || !l.reader.Managed {
+		return operationError(ctx, err)
 	}
 	return operationError(ctx, modem.CheckProvisioning(ctx, l.owner.channel.SmartCardChannel))
 }
@@ -52,7 +49,7 @@ func (p *Pool) acquireManaged(ctx context.Context, target poolTarget, open Chann
 	})
 	var session *Lease
 	if err == nil {
-		session = newLease(client, reader, func(leaseDisposition) error { return client.Close() })
+		session = newLease(ctx, client, reader, func(leaseDisposition) error { return client.Close() })
 	}
 	return finishAcquisition(ctx, session, err, func() {
 		finish()

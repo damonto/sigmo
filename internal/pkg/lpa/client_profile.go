@@ -28,12 +28,12 @@ func confirmDeletion(ctx context.Context, id sgp22.ICCID) error {
 	return ctx.Err()
 }
 
-func (l *Client) Delete(ctx context.Context, id sgp22.ICCID) error {
+func (l *clientView) Delete(ctx context.Context, id sgp22.ICCID) error {
 	return l.delete(ctx, id, nil)
 }
 
 // DeleteSource allows a transfer to disable its approved source when there is no fallback profile.
-func (l *Client) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
+func (l *clientView) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
 	return l.delete(ctx, id, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -45,7 +45,7 @@ func (l *Client) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
 			case <-ctx.Done():
 				return fmt.Errorf("wait for source profile refresh: %w", errors.Join(ctx.Err(), lastErr))
 			case <-ticker.C:
-				profile, err := l.rawClient().ProfileDetails(id)
+				profile, err := l.client.ProfileDetails(ctx, id)
 				if err == nil && profile.ProfileState == sgp22.ProfileDisabled {
 					return nil
 				}
@@ -55,8 +55,10 @@ func (l *Client) DeleteSource(ctx context.Context, id sgp22.ICCID) error {
 	})
 }
 
-func (l *Client) delete(ctx context.Context, id sgp22.ICCID, waitForRefresh func(context.Context) error) error {
-	currentNotifications, err := l.ListNotification()
+func (l *clientView) delete(ctx context.Context, id sgp22.ICCID, waitForRefresh func(context.Context) error) error {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
+	currentNotifications, err := l.client.ListNotification(ctx)
 	if err != nil {
 		return err
 	}
@@ -69,7 +71,7 @@ func (l *Client) delete(ctx context.Context, id sgp22.ICCID, waitForRefresh func
 		return err
 	}
 
-	deletionNotifications, err := l.ListNotification(sgp22.NotificationEventDelete)
+	deletionNotifications, err := l.client.ListNotification(ctx, sgp22.NotificationEventDelete)
 	if err != nil {
 		return err
 	}
@@ -77,7 +79,7 @@ func (l *Client) delete(ctx context.Context, id sgp22.ICCID, waitForRefresh func
 	for _, n := range deletionNotifications {
 		if n.SequenceNumber > lastSeq && bytes.Equal(n.ICCID, id) {
 			l.logger.Info("sending deletion notification", "sequence", n.SequenceNumber)
-			if err := l.SendNotification(n.SequenceNumber, false); err != nil {
+			if err := l.sendNotification(ctx, n.SequenceNumber); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		}
@@ -86,13 +88,13 @@ func (l *Client) delete(ctx context.Context, id sgp22.ICCID, waitForRefresh func
 }
 
 // The application's deletion flow checks the selected profile before mutating it.
-func (l *Client) deleteSelectedProfile(ctx context.Context, id sgp22.ICCID, waitForRefresh func(context.Context) error) error {
+func (l *clientView) deleteSelectedProfile(ctx context.Context, id sgp22.ICCID, waitForRefresh func(context.Context) error) error {
 	defer l.cache.invalidateProfileData()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	client := l.rawClient()
-	profile, err := client.ProfileDetails(id)
+	client := l.client
+	profile, err := client.ProfileDetails(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -111,7 +113,7 @@ func (l *Client) deleteSelectedProfile(ctx context.Context, id sgp22.ICCID, wait
 		if waitForRefresh == nil {
 			return errors.New("disable the active profile before deletion")
 		}
-		if err := client.DisableProfile(id, true); err != nil {
+		if err := client.DisableProfile(ctx, id, true); err != nil {
 			return err
 		}
 		if err := waitForRefresh(ctx); err != nil {
@@ -123,37 +125,32 @@ func (l *Client) deleteSelectedProfile(ctx context.Context, id sgp22.ICCID, wait
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return client.DeleteProfile(id)
+	return client.DeleteProfile(ctx, id)
 }
 
-func (l *Client) SendNotification(searchCriteria any, delete bool) error {
-	notifications, err := l.RetrieveNotificationList(searchCriteria)
+// SendNotification resends a selected notification and leaves it on the card.
+func (l *clientView) SendNotification(sequence sgp22.SequenceNumber) error {
+	return l.sendNotification(l.ctx, sequence)
+}
+
+func (l *clientView) sendNotification(ctx context.Context, sequence sgp22.SequenceNumber) error {
+	notifications, err := l.client.RetrieveNotificationList(ctx, sequence)
 	if err != nil {
-		return err
+		return operationError(ctx, err)
 	}
 	var errs error
 	for _, notification := range notifications {
-		if err := l.HandleNotification(notification); err != nil {
+		if err := l.client.HandleNotification(ctx, notification); err != nil {
 			errs = errors.Join(errs, err)
-			continue
-		}
-		if delete {
-			if err := l.RemoveNotificationFromList(notification.Notification.SequenceNumber); err != nil {
-				errs = errors.Join(errs, err)
-			}
 		}
 	}
-	return errs
+	return operationError(ctx, errs)
 }
 
-func (l *Client) Download(ctx context.Context, activationCode *lpa.ActivationCode, opts *lpa.DownloadOptions) error {
-	l.logger.Info("downloading profile")
-	_, err := l.DownloadProfile(ctx, activationCode, opts)
-	return err
-}
-
-func (l *Client) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntry, error) {
-	var entries []*sgp22.EventEntry
+func (l *clientView) Discovery(ctx context.Context, imei string) ([]sgp22.EventEntry, error) {
+	ctx, cancel := l.bindContext(ctx)
+	defer cancel()
+	var entries []sgp22.EventEntry
 	var errs error
 	addresses := []url.URL{
 		{Scheme: "https", Host: "lpa.ds.gsma.com"},
@@ -161,17 +158,15 @@ func (l *Client) Discovery(ctx context.Context, imei string) ([]*sgp22.EventEntr
 	}
 	for _, address := range addresses {
 		l.logger.Info("discovering profiles", "address", address.Host)
-		discovered, err := l.rawClient().Discovery(ctx, &address, lpa.DeviceInfo{IMEI: imei}, "")
+		discovered, err := l.client.Discovery(ctx, &address, lpa.DeviceInfo{IMEI: imei}, "")
+		if ctx.Err() != nil {
+			return nil, operationError(ctx, ctx.Err())
+		}
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("discover profiles from %s: %w", address.Host, err))
 			continue
 		}
-		for _, entry := range discovered {
-			if entry == nil {
-				continue
-			}
-			entries = append(entries, entry)
-		}
+		entries = append(entries, discovered...)
 	}
 	if len(entries) == 0 && errs != nil {
 		return nil, errs

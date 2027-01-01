@@ -29,9 +29,9 @@ type DownloadResult struct {
 	RecordNotSaved    bool
 }
 
-// ProfileDownloader returns the card's installation receipt on the current channel.
+// ProfileDownloader returns the installation outcome on the current channel.
 type ProfileDownloader interface {
-	DownloadProfile(context.Context, *elpa.ActivationCode, *elpa.DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error)
+	DownloadProfile(context.Context, *elpa.ActivationCode, *elpa.DownloadOptions) (*elpa.ProfileResult, error)
 }
 
 func (p *provisioning) Download(ctx context.Context, modem *mmodem.Modem, seID string, activationCode *elpa.ActivationCode, opts DownloadOptions) (DownloadResult, error) {
@@ -90,30 +90,25 @@ func InstallProfile(ctx context.Context, client ProfileDownloader, records *stor
 			return value, err
 		}
 	}
-	receipt, downloadErr := client.DownloadProfile(ctx, code, &interaction)
-	if downloadErr != nil && !errors.Is(downloadErr, elpa.ErrNotificationPending) {
-		return DownloadResult{}, downloadErr
-	}
-	if receipt == nil {
+	outcome, downloadErr := client.DownloadProfile(ctx, code, &interaction)
+	if outcome == nil || !outcome.Installed || outcome.Installation == nil {
 		if downloadErr == nil {
-			downloadErr = errors.New("missing eSIM installation receipt")
+			downloadErr = errors.New("eSIM installation was not confirmed")
 		}
 		return DownloadResult{}, downloadErr
 	}
-	if err := receipt.Valid(); err != nil {
-		if downloadErr != nil {
-			return DownloadResult{}, downloadErr
-		}
-		return DownloadResult{}, err
-	}
-	result := DownloadResult{
-		ICCID:             installedICCID(receipt, previewICCID, opts.TargetICCID),
-		NotificationError: downloadErr,
+	receipt := outcome.Installation
+	result := DownloadResult{ICCID: installedICCID(receipt, previewICCID, opts.TargetICCID)}
+	// A pending installation receipt is a warning. A failure delivering a
+	// follow-up RPM notification belongs to that separate operation.
+	if failure, ok := downloadErr.(*elpa.OperationError); ok && failure.Notification != nil && !errors.Is(failure.Notification, elpa.ErrFollowupRPM) {
+		result.NotificationError = &elpa.OperationError{Notification: failure.Notification}
+		downloadErr = failure.WithoutNotification()
 	}
 	if len(result.ICCID) == 0 {
 		slog.Warn("installed eSIM has no identifiable ICCID")
 		result.RecordNotSaved = true
-		return result, nil
+		return result, downloadErr
 	}
 	record.ICCID = result.ICCID.String()
 	record.DownloadedAt = time.Now().UTC()
@@ -126,7 +121,7 @@ func InstallProfile(ctx context.Context, client ProfileDownloader, records *stor
 		slog.Warn("archive installed eSIM download", "error", err)
 		result.RecordNotSaved = true
 	}
-	return result, nil
+	return result, downloadErr
 }
 
 func installedICCID(receipt *sgp22.LoadBoundProfilePackageResponse, preview sgp22.ICCID, target string) sgp22.ICCID {

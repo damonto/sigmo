@@ -390,8 +390,8 @@ func TestTS43WebsheetResult(t *testing.T) {
 	tests := []struct {
 		name     string
 		callback websheet.Callback
-		want     ts43.WebsheetCallbackEvent
-		wantNext ts43.Operation
+		want     ts43.WebsheetResult
+		wantErr  bool
 	}{
 		{
 			name: "activation code",
@@ -401,7 +401,15 @@ func TestTS43WebsheetResult(t *testing.T) {
 				ICCID:          "8901",
 				IMEI:           "123456789012345",
 			},
-			want: ts43.WebsheetEventProfileReadyWithActivationCode,
+			want: ts43.WebsheetResult{
+				Event: ts43.WebsheetEventProfileReadyWithActivationCode, ActivationCode: "1$example.com$matching-id",
+				ICCID: "8901", IMEI: "123456789012345",
+			},
+		},
+		{
+			name:     "default SM-DP+ alias",
+			callback: websheet.Callback{Event: "defaultSmdp", SMDPFQDN: "carrier.example", ICCID: "8901"},
+			want:     ts43.WebsheetResult{Event: ts43.WebsheetEventProfileReadyWithDefaultSMDP, SMDPFQDN: "carrier.example", ICCID: "8901"},
 		},
 		{
 			name: "finish transfer acquire configuration",
@@ -409,37 +417,35 @@ func TestTS43WebsheetResult(t *testing.T) {
 				Event:      "finishFlow",
 				NextAction: "AcquireConfiguration",
 			},
-			want:     ts43.WebsheetEventFinishFlow,
-			wantNext: ts43.OperationAcquireConf,
+			want: ts43.WebsheetResult{Event: ts43.WebsheetEventFinishFlow, NextAction: ts43.OperationAcquireConf},
 		},
 		{
 			name:     "delete token",
 			callback: websheet.Callback{Event: "deleteToken"},
-			want:     ts43.WebsheetEventDeleteToken,
+			want:     ts43.WebsheetResult{Event: ts43.WebsheetEventDeleteToken},
 		},
 		{
 			name:     "status",
 			callback: websheet.Callback{Event: "checkProfileServiceStatus"},
-			want:     ts43.WebsheetEventCheckProfileServiceStatus,
+			want:     ts43.WebsheetResult{Event: ts43.WebsheetEventCheckProfileServiceStatus},
 		},
 		{
 			name:     "delete profile",
 			callback: websheet.Callback{Event: "deleteProfileInUse", ICCID: "8901"},
-			want:     ts43.WebsheetEventDeleteProfileInUse,
+			want:     ts43.WebsheetResult{Event: ts43.WebsheetEventDeleteProfileInUse, ICCID: "8901"},
 		},
+		{name: "missing activation code", callback: websheet.Callback{Event: "activation"}, wantErr: true},
+		{name: "Wi-Fi calling dismissal", callback: websheet.Callback{Source: "vowifi", Event: "dismissFlow"}, wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ts43WebsheetResult(tt.callback)
-			if err != nil {
+			if (err != nil) != tt.wantErr {
 				t.Fatalf("ts43WebsheetResult() error = %v", err)
 			}
-			if got.Event != tt.want {
-				t.Fatalf("Event = %v, want %v", got.Event, tt.want)
-			}
-			if got.NextAction != tt.wantNext {
-				t.Fatalf("NextAction = %v, want %v", got.NextAction, tt.wantNext)
+			if err == nil && *got != tt.want {
+				t.Fatalf("ts43WebsheetResult() = %+v, want %+v", *got, tt.want)
 			}
 		})
 	}

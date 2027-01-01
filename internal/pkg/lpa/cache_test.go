@@ -114,8 +114,7 @@ func TestProfileWritesInvalidateCardCache(t *testing.T) {
 		{name: "delete followed by notification error", run: func(ctx context.Context, l *Lease) error {
 			return l.Delete(WithDeletionApproval(ctx, iccid.String()), iccid)
 		}, fail: true},
-		{name: "download", run: func(ctx context.Context, l *Lease) error { return l.Download(ctx, ac, opts) }, fail: true},
-		{name: "transfer download", run: func(ctx context.Context, l *Lease) error {
+		{name: "download", run: func(ctx context.Context, l *Lease) error {
 			_, err := l.DownloadProfile(ctx, ac, opts)
 			return err
 		}, fail: true},
@@ -335,7 +334,10 @@ type inventoryCard struct {
 	afterProfileRead func()
 }
 
-func (c *inventoryCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
+func (c *inventoryCard) Transmit(ctx context.Context, req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch request := req.(type) {
 	case *sgp22.GetEuiccDataRequest:
 		c.reads.eid++
@@ -412,7 +414,7 @@ func successfulProfileWrite(tag bertlv.Tag) *bertlv.TLV {
 	return bertlv.NewChildren(tag, bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{0}))
 }
 
-func (*inventoryCard) TransmitRaw([]byte) ([]byte, error) {
+func (*inventoryCard) TransmitRaw(context.Context, []byte) ([]byte, error) {
 	return nil, errors.New("unexpected raw APDU")
 }
 
@@ -427,9 +429,11 @@ func newInventoryPool() *Pool {
 func (p *Pool) addInventoryCard(device *modem.Modem, slot uint8, seID string, card *inventoryCard) {
 	key := currentPoolSlot(device, slot).elementKey(seID)
 	entry := newPoolEntry(p, key, &Client{
-		clientView: &clientView{client: &euicclpa.Client{APDU: card, HTTP: &euicchttp.Client{Client: &http.Client{}}}},
-		logger:     slog.Default(),
-		shutdown:   func() error { return nil },
+		clientView: clientView{
+			client: &euicclpa.Client{APDU: card, HTTP: &euicchttp.Client{Client: &http.Client{}}},
+			logger: slog.Default(),
+		},
+		shutdown: func() error { return nil },
 	}, "")
 	entry.gate <- struct{}{}
 	p.entries[key] = entry

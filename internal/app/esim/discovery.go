@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/damonto/euicc-go/sgp22"
 	"github.com/damonto/sigmo/internal/pkg/lpa"
 	mmodem "github.com/damonto/sigmo/internal/pkg/modem"
 	"github.com/damonto/sigmo/internal/pkg/storage"
@@ -37,6 +38,9 @@ func (p *provisioning) Discovery(ctx context.Context, modem *mmodem.Modem, seID 
 
 	response := make([]Discovery, 0, len(entries))
 	for _, entry := range entries {
+		if entry.EventType != sgp22.EventUnspecified && entry.EventType != sgp22.EventDownload {
+			continue
+		}
 		response = append(response, Discovery{
 			EventID: entry.EventID,
 			Address: entry.Address,

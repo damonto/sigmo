@@ -116,9 +116,8 @@ func TestLeaseCancellationReleasesGateAndSIMReservation(t *testing.T) {
 
 func TestLeaseBindsCallerContextForPersistentClient(t *testing.T) {
 	base := t.Context()
-	operation := newOperationContext(base)
 	entry := &poolEntry{
-		client: &Client{operation: operation},
+		client: &Client{clientView: clientView{ctx: base}},
 		gate:   make(chan struct{}, 1),
 	}
 	entry.gate <- struct{}{}
@@ -129,14 +128,19 @@ func TestLeaseBindsCallerContextForPersistentClient(t *testing.T) {
 		t.Fatalf("lease() error = %v", err)
 	}
 	cancel()
-	if !errors.Is(operation.context().Err(), context.Canceled) {
-		t.Fatalf("operation context error = %v, want %v", operation.context().Err(), context.Canceled)
+	if !errors.Is(client.ctx.Err(), context.Canceled) {
+		t.Fatalf("operation context error = %v, want %v", client.ctx.Err(), context.Canceled)
 	}
 	if err := client.Close(); err != nil {
 		t.Fatalf("release lease: %v", err)
 	}
-	if operation.context() != base {
-		t.Fatal("operation context was not reset to the pool lifetime context")
+	next, err := lease(base, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if next.ctx != base || client.ctx.Err() == nil {
+		t.Fatal("reusing the card changed the lifetime of a lease")
 	}
 }
 
@@ -465,7 +469,7 @@ func TestPoolRoutesDefaultSEOnlyToActiveSlot(t *testing.T) {
 		PrimarySIMSlot:      2,
 		SIMSlots:            []uint32{1, 2},
 	}
-	wantClient := &Client{clientView: &clientView{client: &euicclpa.Client{}}}
+	wantClient := &Client{clientView: clientView{client: &euicclpa.Client{}}}
 	key := currentPoolSlot(m, 2).elementKey(SEIDDefault)
 	entry := &poolEntry{key: key, client: wantClient, gate: make(chan struct{}, 1), done: make(chan struct{})}
 	entry.gate <- struct{}{}

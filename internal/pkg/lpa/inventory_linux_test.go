@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	elpa "github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/sigmo/internal/pkg/modem"
 )
 
@@ -43,7 +44,7 @@ func TestVestaInventoryDuringActivation(t *testing.T) {
 		{"ordinary modem", device("two", 1), m, errSIMSlotChanged, errSIMSlotChanged, 1},
 		{"wrong slot", m, device("one", 2), errSIMSlotChanged, modem.ErrSIMActivationChanged, 1},
 		{"wrong device", m, device("two", 1), modem.ErrReaderNotReady, modem.ErrSIMActivationChanged, 1},
-		{"ambiguous", m, m, modem.ErrOperationUncertain, modem.ErrOperationUncertain, 1},
+		{"ambiguous", m, m, elpa.ErrStateUncertain, elpa.ErrStateUncertain, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
