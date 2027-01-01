@@ -136,6 +136,26 @@ describe('useModems', () => {
     expect(api.getModems).toHaveBeenCalledOnce()
   })
 
+  it('keeps the last SIM visible until the switch settles', async () => {
+    vi.useFakeTimers()
+    const stable = modem('physical')
+    api.getModems
+      .mockResolvedValueOnce([{ ...stable, switching: true }])
+      .mockResolvedValueOnce([stable])
+    let state!: ReturnType<typeof useModems>
+    mount({
+      template: '<div />',
+      setup() {
+        state = useModems()
+      },
+    })
+    await state.fetchModems()
+    expect(state.getModemById(stable.id)?.sim).toEqual(stable.sim)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(api.getModems).toHaveBeenCalledTimes(2)
+    expect(state.getModemById(stable.id)).toEqual(stable)
+  })
+
   it('pauses SIM classification retries during updates and resumes afterward', async () => {
     vi.useFakeTimers()
     api.getModems.mockResolvedValueOnce([modem('unknown')]).mockResolvedValueOnce([modem('euicc')])

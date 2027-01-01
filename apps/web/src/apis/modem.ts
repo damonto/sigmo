@@ -2,6 +2,7 @@ import { fetchJson } from '@/lib/fetch'
 
 import type {
   ModemDetailResponse,
+  ModemIdentity,
   ModemListResponse,
   ModemSettings,
   ModemSettingsResponse,
@@ -27,6 +28,9 @@ export const useModemApi = () => {
   const getModems = (options: { quiet?: boolean } = {}) => {
     return fetchJson<ModemListResponse>('modems', undefined, options.quiet)
   }
+
+  const getModemIdentities = () =>
+    fetchJson<ModemIdentity[]>('modems?view=identity', undefined, true)
 
   /**
    * Fetch single modem by ID
@@ -174,6 +178,7 @@ export const useModemApi = () => {
 
   return {
     getModems,
+    getModemIdentities,
     getModem,
     unlockSim,
     switchSimSlot,

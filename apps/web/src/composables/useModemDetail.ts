@@ -2,9 +2,11 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 
 import { useEsimApi } from '@/apis/esim'
 import { useSEApi } from '@/apis/se'
-import { useModemResource } from '@/composables/useModemResource'
+import type { TransferDevices } from '@/composables/useEsimTransferSession'
+import { invalidateModemResource, useModemResource } from '@/composables/useModemResource'
 import { sessionRevision } from '@/lib/authSession'
 import type { EsimProfile, EsimProfileApiResponse } from '@/types/esim'
+import { SIM_KIND } from '@/types/modem'
 import type { SEsResponse } from '@/types/se'
 
 /** Owns inventory for one device identity; status updates reuse its current snapshot. */
@@ -35,7 +37,10 @@ export const useModemDetail = () => {
   let disposed = false
 
   const isCurrentEsimModem = (id: string) =>
-    !disposed && modem.value?.id === id && modem.value.simKind === 'euicc'
+    !disposed &&
+    modem.value?.id === id &&
+    !modem.value.switching &&
+    modem.value.simKind === SIM_KIND.euicc
 
   const resetEsimData = () => {
     generation++
@@ -160,6 +165,8 @@ export const useModemDetail = () => {
     if (!afterWrite && detailRequest?.id === id && detailRequest.revision === revision)
       return detailRequest.promise
 
+    // Capture the affected resource before navigation can rebind or dispose this view.
+    const postWriteOverview = afterWrite ? invalidate() : undefined
     // Publish ownership before changing modemId, which can synchronously rebind the resource.
     const request = {
       id,
@@ -167,9 +174,8 @@ export const useModemDetail = () => {
       refreshingOverview: true,
       promise: Promise.resolve()
         .then(async () => {
-          if (detailRequest !== request) return
-          if (afterWrite) await invalidate()
-          else await refreshModemResource()
+          if (postWriteOverview) await postWriteOverview
+          else if (detailRequest === request) await refreshModemResource()
           if (detailRequest !== request || revision !== sessionRevision()) return
           request.refreshingOverview = false
           await Promise.all([fetchSEs(id), fetchEsimProfiles(id)])
@@ -181,6 +187,16 @@ export const useModemDetail = () => {
     detailRequest = request
     modemId.value = id
     return request.promise
+  }
+
+  const reconcileTransfer = async ({ targetId, sourceId }: TransferDevices) => {
+    // Only the mounted detail owns an eSIM inventory. Other devices share their overview.
+    const refresh = (id: string) =>
+      !disposed && modemId.value === id ? fetchModemDetail(id, true) : invalidateModemResource(id)
+    await Promise.all([
+      refresh(targetId),
+      sourceId && sourceId !== targetId ? refresh(sourceId) : undefined,
+    ])
   }
 
   watch(
@@ -196,6 +212,7 @@ export const useModemDetail = () => {
     [
       () => modem.value?.id,
       () => modem.value?.simKind,
+      () => modem.value?.switching === true,
       () => modem.value?.sim.identifier,
       () => modem.value?.sim.slot,
     ],
@@ -229,13 +246,14 @@ export const useModemDetail = () => {
     isEsimProfilesLoading,
     error: modemError,
     hasModem: computed(() => modem.value !== null),
-    isSIMKindUnknown: computed(() => modem.value?.simKind === 'unknown'),
-    isPhysicalModem: computed(() => modem.value?.simKind === 'physical'),
-    isEsimModem: computed(() => modem.value?.simKind === 'euicc'),
+    isSIMKindUnknown: computed(() => modem.value?.simKind === SIM_KIND.unknown),
+    isPhysicalModem: computed(() => modem.value?.simKind === SIM_KIND.physical),
+    isEsimModem: computed(() => modem.value?.simKind === SIM_KIND.euicc),
     setPhysicalReminder,
     fetchModemDetail,
     fetchSEs,
     fetchEsimProfiles,
     invalidateEsimProfiles,
+    reconcileTransfer,
   }
 }

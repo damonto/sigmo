@@ -8,11 +8,23 @@ import {
   type LucideIcon,
 } from '@lucide/vue'
 
-import type { Modem } from '@/types/modem'
+import { SIM_KIND, type Modem, type SIMKind } from '@/types/modem'
 
 /** Returns the first usable device label, falling back to the modem ID. */
 export const displayModemName = (modem: Modem) =>
   modem.name.trim() || modem.sim.operatorName.trim() || modem.id
+
+/** Returns the localized label key for the active slot's hardware type. */
+export const simKindLabelKey = (kind?: SIMKind) => {
+  switch (kind) {
+    case SIM_KIND.euicc:
+      return 'labels.esim'
+    case SIM_KIND.physical:
+      return 'labels.psim'
+    default:
+      return 'labels.simUnknown'
+  }
+}
 
 /** Reports whether a device has cellular registration, a data bearer, or Wi-Fi Calling. */
 export const isModemConnected = (modem: Modem) =>

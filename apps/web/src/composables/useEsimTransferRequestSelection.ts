@@ -1,6 +1,11 @@
 import { computed, ref, watch, type Ref } from 'vue'
 
-import type { EsimTransferRequest, EsimTransferSelection } from '@/types/esimPeer'
+import { ESIM_TRANSFER_PROFILE } from '@/constants/esimProtocol'
+import {
+  isTransferApproval,
+  type EsimTransferRequest,
+  type EsimTransferSelection,
+} from '@/types/esimPeer'
 
 /** Keeps the source owner's selection bound to the currently displayed request. */
 export const useEsimTransferRequestSelection = (
@@ -16,8 +21,9 @@ export const useEsimTransferRequestSelection = (
   )
   const profiles = computed(
     () =>
-      source.value?.profiles.filter((profile) => profile.supported && profile.type === 'esim') ??
-      [],
+      source.value?.profiles.filter(
+        (profile) => profile.supported && profile.type === ESIM_TRANSFER_PROFILE.esim,
+      ) ?? [],
   )
   const profile = computed(() => profiles.value.find((item) => item.id === profileID.value))
   const requiresSourceImei = computed(() => source.value?.source.requiresSourceImei ?? false)
@@ -25,7 +31,7 @@ export const useEsimTransferRequestSelection = (
     const device = source.value?.source
     const selected = profile.value
     if (
-      request.value?.phase !== 'authorization' ||
+      !isTransferApproval(request.value) ||
       !device ||
       !selected ||
       (requiresSourceImei.value && !/^\d{15}$/.test(sourceImei.value))

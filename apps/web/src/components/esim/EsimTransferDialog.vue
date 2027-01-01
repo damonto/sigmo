@@ -19,10 +19,13 @@ import { Dialog, DialogFooter } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useEsimTransfer } from '@/composables/useEsimTransfer'
+import type { TransferDevices } from '@/composables/useEsimTransferSession'
+import { ESIM_TRANSFER_SOURCE } from '@/constants/esimProtocol'
 import {
   TRANSFER_CLIENT_ERROR,
+  TRANSFER_ERROR_CODE,
   TRANSFER_STATE,
-  transferStageLabelKey,
+  transferStages,
 } from '@/constants/esimTransfer'
 import type { EsimTransferSource } from '@/types/esim'
 
@@ -33,7 +36,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'completed'): void
+  (event: 'settled', devices: TransferDevices): void
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -41,7 +44,8 @@ const { t } = useI18n()
 
 const modemIdRef = computed(() => props.modemId)
 const transfer = useEsimTransfer(modemIdRef, {
-  onCompleted: () => emit('completed'),
+  isTargetCurrent: (seId) => !!seId && seId === props.targetSeId,
+  onSettled: (devices) => emit('settled', devices),
 })
 const {
   canStartTransfer,
@@ -71,6 +75,7 @@ type TransferHeaderFocus = {
 const remoteAddress = ref('')
 const remoteAddressId = useId()
 const requestRemote = () => {
+  if (!props.targetSeId) return
   profileDialogOpen.value = true
   transferStarted.value = true
   transfer.connectRemote(props.targetSeId, remoteAddress.value)
@@ -117,11 +122,11 @@ const transferResultOpen = computed(() => open.value && transferStarted.value &&
 const selectedSourceDetail = computed(() => {
   const source = transfer.selectedSource.value
   if (!source) return ''
-  if (source.type === 'ccid') return t('modemDetail.esim.transferCcid')
+  if (source.type === ESIM_TRANSFER_SOURCE.ccid) return t('modemDetail.esim.transferCcid')
   return source.detail ?? ''
 })
 const stageLabel = computed(() => {
-  const labelKey = transferStageLabelKey[transfer.stage.value]
+  const labelKey = transferStages.get(transfer.stage.value)?.labelKey
   if (labelKey) return t(labelKey)
   if (transfer.stage.value) return transfer.stage.value
   return t('modemDetail.esim.transferStagePreparing')
@@ -130,7 +135,11 @@ const transferResultTone = computed(() =>
   transfer.state.value === TRANSFER_STATE.error ? 'error' : 'success',
 )
 const transferResultTitle = computed(() => {
-  if (transfer.state.value === TRANSFER_STATE.error) return t('modemDetail.esim.transferFailed')
+  if (isError.value) {
+    return transfer.errorMessage.value === TRANSFER_ERROR_CODE.resultUncertain
+      ? t('esimPeer.uncertainTitle')
+      : t('modemDetail.esim.transferFailed')
+  }
   if (transfer.state.value === TRANSFER_STATE.completed)
     return t('modemDetail.esim.transferCompleted')
   return ''
@@ -150,13 +159,15 @@ const transferErrorMessage = computed(() => {
   switch (transfer.errorMessage.value) {
     case TRANSFER_CLIENT_ERROR.invalidResponse:
       return t('modemDetail.esim.transferInvalidResponse')
+    case TRANSFER_CLIENT_ERROR.targetChanged:
+      return t('errors.conflict')
     case TRANSFER_CLIENT_ERROR.connectionClosed:
-      return props.remote ? t('esimPeer.uncertain') : t('modemDetail.esim.transferConnectionClosed')
-    case 'transfer_result_uncertain':
+      return t('modemDetail.esim.transferConnectionClosed')
+    case TRANSFER_ERROR_CODE.resultUncertain:
       return t('esimPeer.uncertain')
-    case 'transfer_remote_unsupported':
+    case TRANSFER_ERROR_CODE.remoteUnsupported:
       return t('esimPeer.unsupported')
-    case 'transfer_remote_failed':
+    case TRANSFER_ERROR_CODE.remoteFailed:
       return t('esimPeer.failed')
     default:
       return transfer.errorMessage.value || t('modemDetail.esim.transferFailed')
@@ -270,7 +281,7 @@ watch(
         <Button
           type="submit"
           class="w-full"
-          :disabled="!remoteAddress.trim()"
+          :disabled="!props.targetSeId || !remoteAddress.trim()"
           >{{ t('esimPeer.request') }}</Button
         >
       </form>

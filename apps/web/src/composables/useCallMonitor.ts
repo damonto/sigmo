@@ -69,9 +69,9 @@ export const useCallMonitor = (
     refreshing = true
     const revision = sessionRevision()
     try {
-      const data = await useModemApi().getModems({ quiet: true })
-      if (stopped || revision !== sessionRevision()) return
-      const ids = new Set((data ?? []).map((modem) => modem.id))
+      const data = await useModemApi().getModemIdentities()
+      if (!data || stopped || revision !== sessionRevision()) return
+      const ids = new Set(data.map((modem) => modem.id))
       for (const [id, socket] of sockets) {
         if (!ids.has(id)) {
           socket.close()

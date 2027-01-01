@@ -1,16 +1,18 @@
-import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 
 import { useEsimApi } from '@/apis/esim'
 import {
   TRANSFER_STAGE,
   TRANSFER_STATE,
-  transferStageProgress,
+  transferStages,
   type EsimTransferState,
 } from '@/constants/esimTransfer'
 import {
   useEsimTransferSession,
+  type TransferDevices,
   type TransferUserInput,
 } from '@/composables/useEsimTransferSession'
+import { sessionRevision } from '@/lib/authSession'
 import type {
   EsimDownloadPreview,
   EsimTransferProfile,
@@ -18,8 +20,9 @@ import type {
   EsimTransferWebsheet,
 } from '@/types/esim'
 
-type Options = {
-  onCompleted?: () => void
+interface Options {
+  isTargetCurrent?: (seId: string) => boolean
+  onSettled?: (devices: TransferDevices) => void
 }
 
 export type TransferStatus = {
@@ -29,19 +32,19 @@ export type TransferStatus = {
   errorMessage: string
 }
 
+const RESET_TRANSFER = 'reset'
+const WEBSHEET_CLOSED = 'websheet_closed'
+
 export type TransferEvent =
-  | { type: 'reset' }
-  | { type: 'loading_sources' }
-  | { type: 'loading_profiles' }
-  | { type: 'ready' }
-  | { type: 'connecting' }
-  | { type: 'progress'; stage?: string }
-  | { type: 'user_input' }
-  | { type: 'source_deletion' }
-  | { type: 'websheet' }
-  | { type: 'websheet_closed' }
-  | { type: 'completed' }
-  | { type: 'error'; message: string }
+  | { type: typeof RESET_TRANSFER | typeof WEBSHEET_CLOSED }
+  | { type: typeof TRANSFER_STATE.progress; stage?: string }
+  | { type: typeof TRANSFER_STATE.error; message: string }
+  | {
+      type: Exclude<
+        EsimTransferState,
+        typeof TRANSFER_STATE.idle | typeof TRANSFER_STATE.progress | typeof TRANSFER_STATE.error
+      >
+    }
 
 const initialTransferStatus = (): TransferStatus => ({
   state: TRANSFER_STATE.idle,
@@ -55,23 +58,22 @@ export const reduceEsimTransferStatus = (
   event: TransferEvent,
 ): TransferStatus => {
   switch (event.type) {
-    case 'reset':
+    case RESET_TRANSFER:
       return initialTransferStatus()
-    case 'loading_sources':
-      return { ...initialTransferStatus(), state: TRANSFER_STATE.loadingSources }
-    case 'loading_profiles':
-      return { ...current, state: TRANSFER_STATE.loadingProfiles, errorMessage: '' }
-    case 'ready':
-      return { ...current, state: TRANSFER_STATE.ready, errorMessage: '' }
-    case 'connecting':
+    case TRANSFER_STATE.loadingSources:
+      return { ...initialTransferStatus(), state: event.type }
+    case TRANSFER_STATE.loadingProfiles:
+    case TRANSFER_STATE.ready:
+      return { ...current, state: event.type, errorMessage: '' }
+    case TRANSFER_STATE.connecting:
       return {
         ...current,
-        state: TRANSFER_STATE.connecting,
+        state: event.type,
         stage: TRANSFER_STAGE.preparing,
-        progress: transferStageProgress[TRANSFER_STAGE.preparing],
+        progress: progressForStage(TRANSFER_STAGE.preparing, 0),
         errorMessage: '',
       }
-    case 'progress': {
+    case TRANSFER_STATE.progress: {
       const stage = event.stage ?? current.stage
       return {
         ...current,
@@ -83,19 +85,17 @@ export const reduceEsimTransferStatus = (
         progress: progressForStage(stage, current.progress),
       }
     }
-    case 'user_input':
-      return { ...current, state: TRANSFER_STATE.userInput }
-    case 'source_deletion':
-      return { ...current, state: TRANSFER_STATE.sourceDeletion }
-    case 'websheet':
-      return { ...current, state: TRANSFER_STATE.websheet }
-    case 'websheet_closed':
+    case TRANSFER_STATE.userInput:
+    case TRANSFER_STATE.sourceDeletion:
+    case TRANSFER_STATE.websheet:
+      return { ...current, state: event.type }
+    case WEBSHEET_CLOSED:
       return current.state === TRANSFER_STATE.websheet
         ? { ...current, state: TRANSFER_STATE.progress }
         : current
-    case 'completed':
+    case TRANSFER_STATE.completed:
       return { ...current, state: TRANSFER_STATE.completed, progress: 100, errorMessage: '' }
-    case 'error':
+    case TRANSFER_STATE.error:
       if (
         current.state === TRANSFER_STATE.completed ||
         current.state === TRANSFER_STATE.error ||
@@ -107,18 +107,17 @@ export const reduceEsimTransferStatus = (
   }
 }
 
-const progressForStage = (stage: string, current: number) => {
-  const next = transferStageProgress[stage]
-  if (next === undefined) return current
-  return Math.min(Math.max(next, 0), 100)
-}
+const progressForStage = (stage: string, current: number) =>
+  transferStages.get(stage)?.progress ?? current
 
+/** Binds discovery, prompts and terminal results to the originating device and login. */
 export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Options) => {
   const esimApi = useEsimApi()
-  const state = ref<EsimTransferState>(TRANSFER_STATE.idle)
-  const stage = ref('')
-  const progress = ref(0)
-  const errorMessage = ref('')
+  const status = shallowRef(initialTransferStatus())
+  const state = computed(() => status.value.state)
+  const stage = computed(() => status.value.stage)
+  const progress = computed(() => status.value.progress)
+  const errorMessage = computed(() => status.value.errorMessage)
   const ccidError = ref('')
   const remote = ref(false)
   const sources = ref<EsimTransferSource[]>([])
@@ -173,69 +172,55 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     carrierWebsheet.value = null
   }
 
+  const applyTransferEvent = (event: TransferEvent) => {
+    status.value = reduceEsimTransferStatus(status.value, event)
+  }
+
   const resetAll = () => {
     readRevision++
     remote.value = false
-    state.value = TRANSFER_STATE.idle
-    stage.value = ''
-    progress.value = 0
-    errorMessage.value = ''
     ccidError.value = ''
     sources.value = []
     selectedSource.value = null
     sourceImei.value = ''
     resetSelection()
-  }
-
-  const applyTransferEvent = (event: TransferEvent) => {
-    const next = reduceEsimTransferStatus(
-      {
-        state: state.value,
-        stage: stage.value,
-        progress: progress.value,
-        errorMessage: errorMessage.value,
-      },
-      event,
-    )
-    state.value = next.state
-    stage.value = next.stage
-    progress.value = next.progress
-    errorMessage.value = next.errorMessage
+    applyTransferEvent({ type: RESET_TRANSFER })
   }
 
   const session = useEsimTransferSession({
+    isTargetCurrent: options?.isTargetCurrent,
+    onSettled: options?.onSettled,
     onSourceSelected: (profile) => {
       selectedProfile.value = profile
-      applyTransferEvent({ type: 'progress', stage: TRANSFER_STAGE.preparing })
+      applyTransferEvent({ type: TRANSFER_STATE.progress, stage: TRANSFER_STAGE.preparing })
     },
     onProgress: (nextStage) => {
-      applyTransferEvent({ type: 'progress', stage: nextStage })
+      applyTransferEvent({ type: TRANSFER_STATE.progress, stage: nextStage })
     },
     onPreview: (profile) => {
-      previewProfile.value = profile ?? previewProfile.value
-      applyTransferEvent({ type: 'progress' })
+      previewProfile.value = profile
+      applyTransferEvent({ type: TRANSFER_STATE.progress })
     },
     onUserInput: (input) => {
       userInput.value = input
       userInputResponse.value = ''
-      applyTransferEvent({ type: 'user_input' })
+      applyTransferEvent({ type: TRANSFER_STATE.userInput })
     },
     onSourceDeletion: (iccid) => {
       sourceDeletionICCID.value = iccid
-      applyTransferEvent({ type: 'source_deletion' })
+      applyTransferEvent({ type: TRANSFER_STATE.sourceDeletion })
     },
     onWebsheet: (websheet) => {
       carrierWebsheet.value = websheet
-      applyTransferEvent({ type: 'websheet' })
+      applyTransferEvent({ type: TRANSFER_STATE.websheet })
     },
     onCompleted: (unsaved) => {
       recordNotSaved.value = unsaved
-      applyTransferEvent({ type: 'completed' })
-      options?.onCompleted?.()
+      applyTransferEvent({ type: TRANSFER_STATE.completed })
     },
     onError: (message, unsaved) => {
       recordNotSaved.value = unsaved === true
-      applyTransferEvent({ type: 'error', message })
+      applyTransferEvent({ type: TRANSFER_STATE.error, message })
     },
   })
 
@@ -243,19 +228,21 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     const targetId = modemId.value
     if (!targetId || targetId === 'unknown') return
     session.close()
-    remote.value = false
     resetAll()
     const revision = readRevision
-    applyTransferEvent({ type: 'loading_sources' })
+    applyTransferEvent({ type: TRANSFER_STATE.loadingSources })
     try {
       const data = await esimApi.getTransferSources(targetId)
       if (!isCurrentRead(revision, targetId)) return
       sources.value = data?.sources ?? []
       ccidError.value = data?.ccidError ?? ''
-      applyTransferEvent({ type: 'ready' })
+      applyTransferEvent({ type: TRANSFER_STATE.ready })
     } catch (err) {
       if (!isCurrentRead(revision, targetId)) return
-      applyTransferEvent({ type: 'error', message: err instanceof Error ? err.message : '' })
+      applyTransferEvent({
+        type: TRANSFER_STATE.error,
+        message: err instanceof Error ? err.message : '',
+      })
     }
   }
 
@@ -273,7 +260,7 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
     const source = selectedSource.value
     if (!targetId || targetId === 'unknown' || !source) return
     const revision = ++readRevision
-    applyTransferEvent({ type: 'loading_profiles' })
+    applyTransferEvent({ type: TRANSFER_STATE.loadingProfiles })
     resetSelection()
     try {
       const data = await esimApi.getTransferProfiles(targetId, {
@@ -283,10 +270,13 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
       })
       if (!isCurrentRead(revision, targetId)) return
       profiles.value = (data ?? []).filter((profile) => profile.supported === true)
-      applyTransferEvent({ type: 'ready' })
+      applyTransferEvent({ type: TRANSFER_STATE.ready })
     } catch (err) {
       if (!isCurrentRead(revision, targetId)) return
-      applyTransferEvent({ type: 'error', message: err instanceof Error ? err.message : '' })
+      applyTransferEvent({
+        type: TRANSFER_STATE.error,
+        message: err instanceof Error ? err.message : '',
+      })
     }
   }
 
@@ -299,7 +289,7 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
       return
     readRevision++
     session.close()
-    applyTransferEvent({ type: 'connecting' })
+    applyTransferEvent({ type: TRANSFER_STATE.connecting })
     previewProfile.value = null
     session.start(targetId, {
       seId: seId.trim(),
@@ -313,29 +303,40 @@ export const useEsimTransfer = (modemId: Readonly<Ref<string>>, options?: Option
   const connectRemote = (seId: string, address: string) => {
     resetAll()
     remote.value = true
-    applyTransferEvent({ type: 'progress', stage: TRANSFER_STAGE.waitingAuthorization })
+    applyTransferEvent({
+      type: TRANSFER_STATE.progress,
+      stage: TRANSFER_STAGE.waitingAuthorization,
+    })
     session.connectRemote(modemId.value, seId, address.trim())
   }
 
   const submitUserInput = (accept: boolean) => {
-    session.submitUserInput(accept, userInputResponse.value.trim())
-    applyTransferEvent({ type: 'progress' })
+    if (session.submitUserInput(accept, userInputResponse.value.trim()))
+      applyTransferEvent({ type: TRANSFER_STATE.progress })
   }
 
   const confirmSourceDeletion = (accept: boolean) => {
-    session.confirmSourceDeletion(accept)
-    applyTransferEvent({ type: 'progress' })
+    if (session.confirmSourceDeletion(accept)) applyTransferEvent({ type: TRANSFER_STATE.progress })
   }
 
   const completeWebsheet = () => {
     carrierWebsheet.value = null
-    applyTransferEvent({ type: 'websheet_closed' })
+    applyTransferEvent({ type: WEBSHEET_CLOSED })
   }
 
   const cancelTransfer = () => {
     session.cancel()
     resetAll()
   }
+
+  watch(
+    [modemId, sessionRevision],
+    () => {
+      session.close()
+      resetAll()
+    },
+    { flush: 'sync' },
+  )
 
   onBeforeUnmount(() => {
     readRevision++

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { ESIM_MESSAGE, ESIM_TRANSFER_PROFILE, ESIM_TRANSFER_SOURCE } from '@/constants/esimProtocol'
 import type { CarrierWebsheetInfo } from '@/types/websheet'
 import type { Reminder } from '@/types/reminder'
 
@@ -43,6 +44,12 @@ export type EsimDiscoverItem = {
 
 export type EsimDiscoverResponse = EsimDiscoverItem[]
 
+/** The secure element selected for one operation, checked against the current SIM inventory. */
+export interface EsimTarget {
+  readonly seId: string
+  isCurrent(): boolean
+}
+
 /** Activation parameters for one download on the selected secure element. */
 export interface EsimInstallPayload {
   seId: string
@@ -63,22 +70,54 @@ export const esimDownloadRecordSchema = z.object({
 
 export type EsimDownloadRecord = z.infer<typeof esimDownloadRecordSchema>
 
-export type EsimDownloadPreview = {
-  iccid: string
-  serviceProviderName: string
-  profileName: string
-  profileNickname?: string
-  profileState: string
-  profileOwner: EsimProfileOwner
-  icon?: string
-  regionCode?: string
-}
+const profileOwnerSchema = z.object({
+  mcc: z.string(),
+  mnc: z.string(),
+  gid1: z.string().optional(),
+  gid2: z.string().optional(),
+})
 
-export type EsimProfileOwner = {
-  mcc: string
-  mnc: string
-  gid1?: string
-  gid2?: string
+export type EsimProfileOwner = z.infer<typeof profileOwnerSchema>
+
+export const esimDownloadPreviewSchema = z.object({
+  iccid: z.string(),
+  serviceProviderName: z.string(),
+  profileName: z.string(),
+  profileNickname: z.string().optional(),
+  profileState: z.string(),
+  profileOwner: profileOwnerSchema,
+  icon: z.string().optional(),
+  regionCode: z.string().optional(),
+})
+
+export type EsimDownloadPreview = z.infer<typeof esimDownloadPreviewSchema>
+
+const downloadMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal(ESIM_MESSAGE.progress), stage: z.string().optional() }),
+  z.object({ type: z.literal(ESIM_MESSAGE.preview), profile: esimDownloadPreviewSchema }),
+  z.object({ type: z.literal(ESIM_MESSAGE.confirmationCodeRequired) }),
+  z.object({
+    type: z.literal(ESIM_MESSAGE.completed),
+    notificationPending: z.boolean().optional(),
+    recordNotSaved: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal(ESIM_MESSAGE.error),
+    message: z.string().optional(),
+    recordNotSaved: z.boolean().optional(),
+  }),
+])
+const downloadHeaderSchema = z.object({ type: z.string() })
+const DOWNLOAD_MESSAGE_TYPES = new Set<string>(
+  downloadMessageSchema.options.map((option) => option.shape.type.value),
+)
+
+export type EsimDownloadMessage = z.infer<typeof downloadMessageSchema>
+
+/** Ignores future message types and validates the payload of each known download event. */
+export function parseEsimDownloadMessage(value: unknown): EsimDownloadMessage | undefined {
+  const { type } = downloadHeaderSchema.parse(value)
+  return DOWNLOAD_MESSAGE_TYPES.has(type) ? downloadMessageSchema.parse(value) : undefined
 }
 
 /** Display metadata for an installed eSIM, including its last known number. */
@@ -103,32 +142,36 @@ export type EsimProfile = {
   reminder?: Reminder
 }
 
-export type EsimTransferSource = {
-  type: 'modem' | 'ccid'
-  id: string
-  name: string
-  detail?: string
-  requiresSourceImei: boolean
-}
+export const esimTransferSourceSchema = z.object({
+  type: z.enum([ESIM_TRANSFER_SOURCE.modem, ESIM_TRANSFER_SOURCE.ccid]),
+  id: z.string(),
+  name: z.string(),
+  detail: z.string().optional(),
+  requiresSourceImei: z.boolean(),
+})
+
+export type EsimTransferSource = z.infer<typeof esimTransferSourceSchema>
 
 export type EsimTransferSourcesResponse = {
   sources: EsimTransferSource[]
   ccidError?: string
 }
 
-export type EsimTransferProfile = {
-  id: string
-  seId?: string
-  type: 'esim' | 'physical'
-  name: string
-  serviceProviderName?: string
-  iccid: string
-  icon?: string
-  regionCode?: string
-  enabled: boolean
-  supported: boolean
-  unsupportedReason?: string
-  carrierName?: string
-}
+export const esimTransferProfileSchema = z.object({
+  id: z.string(),
+  seId: z.string().optional(),
+  type: z.enum(ESIM_TRANSFER_PROFILE),
+  name: z.string(),
+  serviceProviderName: z.string().optional(),
+  iccid: z.string(),
+  icon: z.string().optional(),
+  regionCode: z.string().optional(),
+  enabled: z.boolean(),
+  supported: z.boolean(),
+  unsupportedReason: z.string().optional(),
+  carrierName: z.string().optional(),
+})
+
+export type EsimTransferProfile = z.infer<typeof esimTransferProfileSchema>
 
 export type EsimTransferWebsheet = CarrierWebsheetInfo

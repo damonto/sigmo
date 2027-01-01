@@ -422,6 +422,7 @@ const zh = {
     esim: 'eSIM',
     psim: 'pSIM',
     simUnknown: '正在识别 SIM',
+    simSwitching: '正在切换 SIM 卡',
     roaming: '漫游',
     signal: '信号强度',
     accessTech: '接入制式',

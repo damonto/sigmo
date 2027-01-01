@@ -28,6 +28,16 @@ describe('useModemApi', () => {
     await expect(useModemApi().getSettings('a')).rejects.toThrow('Invalid modem settings')
   })
 
+  it('requests only identities for the call monitor', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('[{"id":"a","name":"Travel"}]'))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await useModemApi().getModemIdentities()).toEqual([{ id: 'a', name: 'Travel' }])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/modems?view=identity'),
+      expect.any(Object),
+    )
+  })
+
   it('replaces the SIM slot selection with an explicit desired state', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetchMock)

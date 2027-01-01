@@ -28,7 +28,7 @@ const devices = computed(() =>
     return {
       modem,
       title,
-      subtitle: subtitle === title ? '' : subtitle,
+      subtitle: modem.switching ? t('labels.simSwitching') : subtitle === title ? '' : subtitle,
       connected: isModemConnected(modem),
     }
   }),

@@ -12,6 +12,7 @@ export type HomeModemItem = {
   registrationState: string
   accessTechnology: string | null
   simKind: SIMKind
+  switching?: boolean
   number: string
   signalQuality: number
   airplaneMode: boolean

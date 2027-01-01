@@ -11,6 +11,7 @@ import type { SEsResponse } from '@/types/se'
 const modemResource = vi.hoisted(() => ({
   modem: undefined as Ref<Modem | null> | undefined,
   refresh: vi.fn(),
+  invalidateDevice: vi.fn(),
 }))
 
 const esimApi = vi.hoisted(() => ({
@@ -25,12 +26,13 @@ vi.mock('@/composables/useModemResource', async () => {
   const { computed, ref } = await vi.importActual<typeof import('vue')>('vue')
   modemResource.modem = ref(null)
   return {
-    useModemResource: () => ({
+    invalidateModemResource: modemResource.invalidateDevice,
+    useModemResource: (id: Readonly<Ref<string>>) => ({
       modem: modemResource.modem,
       isLoading: computed(() => false),
       error: computed(() => null),
       refresh: modemResource.refresh,
-      invalidate: modemResource.refresh,
+      invalidate: () => modemResource.invalidateDevice(id.value),
     }),
   }
 })
@@ -106,6 +108,44 @@ const deferred = <T>() => {
 }
 
 describe('useModemDetail', () => {
+  it('replaces a stale eSIM inventory and also refreshes the transfer source', async () => {
+    let detail: ReturnType<typeof useModemDetail> | undefined
+    mount({
+      template: '<div />',
+      setup() {
+        detail = useModemDetail()
+      },
+    })
+    if (!detail || !modemResource.modem) throw new Error('missing modem resource')
+    modemResource.modem.value = modem('euicc')
+    await detail.fetchModemDetail('modem-1')
+    const pending = deferred<EsimProfilesResponse>()
+    esimApi.getEsims.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(esimResponse('new'))
+    const previous = detail.fetchEsimProfiles('modem-1')
+    await detail.reconcileTransfer({ targetId: 'modem-1', sourceId: 'modem-2' })
+    pending.resolve(esimResponse('stale'))
+    await previous
+    expect(detail.esimProfiles.value[0]?.name).toBe('profile-new')
+    expect(modemResource.invalidateDevice).toHaveBeenCalledTimes(2)
+    expect(modemResource.invalidateDevice).toHaveBeenCalledWith('modem-1')
+    expect(modemResource.invalidateDevice).toHaveBeenCalledWith('modem-2')
+  })
+
+  it('invalidates the transfer target even if the detail unmounts in the same turn', async () => {
+    let detail!: ReturnType<typeof useModemDetail>
+    const wrapper = mount({
+      template: '<div />',
+      setup() {
+        detail = useModemDetail()
+      },
+    })
+    await detail.fetchModemDetail('modem-1')
+    const reconciliation = detail.reconcileTransfer({ targetId: 'modem-1' })
+    wrapper.unmount()
+    await reconciliation
+    expect(modemResource.invalidateDevice).toHaveBeenCalledExactlyOnceWith('modem-1')
+  })
+
   it('shares overlapping explicit refreshes and keeps the previous snapshot while refreshing', async () => {
     let detail: ReturnType<typeof useModemDetail> | undefined
     mount({
@@ -320,6 +360,7 @@ describe('useModemDetail', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    modemResource.invalidateDevice.mockResolvedValue(undefined)
     modemResource.modem!.value = null
     esimApi.getEsims.mockResolvedValue({ ses: [] })
     seApi.getSEs.mockResolvedValue({ ses: [] })

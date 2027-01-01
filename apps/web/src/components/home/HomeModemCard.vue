@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import ModemSignalStatus from '@/components/modem/ModemSignalStatus.vue'
 import CarrierLogo from '@/components/CarrierLogo.vue'
+import { simKindLabelKey } from '@/composables/useModemDisplay'
 import { formatPhoneDisplay } from '@/lib/phoneNumberInput'
 import type { SIMKind } from '@/types/modem'
 
@@ -20,6 +21,7 @@ const props = defineProps<{
   registrationState: string
   accessTechnology: string | null
   simKind: SIMKind
+  switching?: boolean
   number: string
   signalQuality: number
   airplaneMode: boolean
@@ -46,11 +48,9 @@ const showRoamingLabel = computed(
   () => !props.airplaneMode && isRoaming.value && Boolean(props.registeredOperatorCode),
 )
 const roamingLabel = computed(() => props.registeredOperatorName || props.registeredOperatorCode)
-const esimLabel = computed(() => {
-  if (props.simKind === 'euicc') return t('labels.esim')
-  if (props.simKind === 'physical') return t('labels.psim')
-  return t('labels.simUnknown')
-})
+const esimLabel = computed(() =>
+  t(props.switching ? 'labels.simSwitching' : simKindLabelKey(props.simKind)),
+)
 const techLabel = computed(() =>
   props.airplaneMode ? t('modemDetail.settings.networkAirplaneModeStatus') : tech.value,
 )

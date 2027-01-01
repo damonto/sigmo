@@ -1,3 +1,5 @@
+import { ESIM_DOWNLOAD_STAGE } from './esimProtocol'
+
 export const TRANSFER_STATE = {
   idle: 'idle',
   loadingSources: 'loading_sources',
@@ -16,19 +18,21 @@ export type EsimTransferState = (typeof TRANSFER_STATE)[keyof typeof TRANSFER_ST
 
 export const TRANSFER_PEER_VERSION = 1
 
-export const TRANSFER_MESSAGE = {
-  start: 'start',
-  progress: 'progress',
-  preview: 'preview',
-  userInput: 'user_input',
-  sourceDeletion: 'source_deletion',
-  websheet: 'websheet',
+export const TRANSFER_REQUEST_PHASE = {
+  authorization: 'authorization',
+  decided: 'decided',
+  running: 'running',
+  ended: 'ended',
+} as const
+
+export const TRANSFER_REQUEST_OUTCOME = {
   completed: 'completed',
-  error: 'error',
-  cancel: 'cancel',
+  failed: 'failed',
+  uncertain: 'uncertain',
 } as const
 
 export const TRANSFER_STAGE = {
+  ...ESIM_DOWNLOAD_STAGE,
   waitingAuthorization: 'waiting_authorization',
   preparing: 'preparing',
   carrier: 'carrier',
@@ -37,39 +41,45 @@ export const TRANSFER_STAGE = {
   enabling: 'enabling',
   completing: 'completing',
   deleting: 'deleting',
-  authenticatingClient: 'Authenticating Client',
-  authenticatingServer: 'Authenticating Server',
-  installing: 'Installing',
 } as const
 
 export const TRANSFER_CLIENT_ERROR = {
   invalidResponse: 'invalid transfer response',
   connectionClosed: 'connection closed',
+  targetChanged: 'transfer target changed',
 } as const
 
-export const transferStageProgress: Record<string, number> = {
-  [TRANSFER_STAGE.preparing]: 10,
-  [TRANSFER_STAGE.carrier]: 25,
-  [TRANSFER_STAGE.websheet]: 35,
-  [TRANSFER_STAGE.downloading]: 45,
-  [TRANSFER_STAGE.authenticatingClient]: 45,
-  [TRANSFER_STAGE.authenticatingServer]: 60,
-  [TRANSFER_STAGE.installing]: 75,
-  [TRANSFER_STAGE.enabling]: 88,
-  [TRANSFER_STAGE.deleting]: 90,
-  [TRANSFER_STAGE.completing]: 95,
-}
+export const TRANSFER_ERROR_CODE = {
+  remoteFailed: 'transfer_remote_failed',
+  remoteUnsupported: 'transfer_remote_unsupported',
+  resultUncertain: 'transfer_result_uncertain',
+} as const
 
-export const transferStageLabelKey: Record<string, string> = {
-  [TRANSFER_STAGE.waitingAuthorization]: 'esimPeer.waitingAuthorization',
-  [TRANSFER_STAGE.preparing]: 'modemDetail.esim.transferStagePreparing',
-  [TRANSFER_STAGE.carrier]: 'modemDetail.esim.transferStageCarrier',
-  [TRANSFER_STAGE.websheet]: 'modemDetail.esim.transferStageWebsheet',
-  [TRANSFER_STAGE.downloading]: 'modemDetail.esim.transferStageDownloading',
-  [TRANSFER_STAGE.authenticatingClient]: 'modemDetail.esim.downloadStageInitializing',
-  [TRANSFER_STAGE.authenticatingServer]: 'modemDetail.esim.downloadStageConnecting',
-  [TRANSFER_STAGE.installing]: 'modemDetail.esim.downloadStageInstalling',
-  [TRANSFER_STAGE.enabling]: 'modemDetail.esim.transferStageEnabling',
-  [TRANSFER_STAGE.completing]: 'modemDetail.esim.transferStageCompleting',
-  [TRANSFER_STAGE.deleting]: 'modemDetail.esim.transferStageDeleting',
-}
+export const transferStages = new Map<string, { labelKey: string; progress?: number }>([
+  [TRANSFER_STAGE.waitingAuthorization, { labelKey: 'esimPeer.waitingAuthorization' }],
+  [TRANSFER_STAGE.preparing, { labelKey: 'modemDetail.esim.transferStagePreparing', progress: 10 }],
+  [TRANSFER_STAGE.carrier, { labelKey: 'modemDetail.esim.transferStageCarrier', progress: 25 }],
+  [TRANSFER_STAGE.websheet, { labelKey: 'modemDetail.esim.transferStageWebsheet', progress: 35 }],
+  [
+    TRANSFER_STAGE.downloading,
+    { labelKey: 'modemDetail.esim.transferStageDownloading', progress: 45 },
+  ],
+  [
+    TRANSFER_STAGE.authenticatingClient,
+    { labelKey: 'modemDetail.esim.downloadStageInitializing', progress: 45 },
+  ],
+  [
+    TRANSFER_STAGE.authenticatingServer,
+    { labelKey: 'modemDetail.esim.downloadStageConnecting', progress: 60 },
+  ],
+  [
+    TRANSFER_STAGE.installing,
+    { labelKey: 'modemDetail.esim.downloadStageInstalling', progress: 75 },
+  ],
+  [TRANSFER_STAGE.enabling, { labelKey: 'modemDetail.esim.transferStageEnabling', progress: 88 }],
+  [TRANSFER_STAGE.deleting, { labelKey: 'modemDetail.esim.transferStageDeleting', progress: 90 }],
+  [
+    TRANSFER_STAGE.completing,
+    { labelKey: 'modemDetail.esim.transferStageCompleting', progress: 95 },
+  ],
+])

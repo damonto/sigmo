@@ -19,9 +19,12 @@ const hasItems = computed(() => props.items.length > 0)
 </script>
 
 <template>
-  <HomeModemSkeletonList v-if="props.isLoading" />
+  <HomeModemSkeletonList v-if="props.isLoading && !hasItems" />
 
-  <div v-else-if="hasItems" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+  <div
+    v-else-if="hasItems"
+    class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+  >
     <RouterLink
       v-for="item in props.items"
       :key="item.id"
@@ -32,7 +35,10 @@ const hasItems = computed(() => props.items.length > 0)
     </RouterLink>
   </div>
 
-  <Card v-else class="border-0 shadow-sm">
+  <Card
+    v-else
+    class="border-0 shadow-sm"
+  >
     <CardContent class="py-10 text-center">
       <p class="text-sm text-muted-foreground">
         {{ t('home.noModems') }}

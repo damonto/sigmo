@@ -1,33 +1,43 @@
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, ref, shallowRef, watch, type Ref } from 'vue'
 
 import { sessionRevision } from '@/lib/authSession'
 import { useEsimApi } from '@/apis/esim'
-import type { EsimDiscoverItem, EsimInstallPayload } from '@/types/esim'
+import type { EsimDiscoverItem, EsimInstallPayload, EsimTarget } from '@/types/esim'
 
 interface Options {
   modemId: Readonly<Ref<string>>
   installDialogOpen: Ref<boolean>
-  hasSecureElement: (seId: string) => boolean
-  startDownload: (payload: EsimInstallPayload) => void
+  captureTarget: (seId: string) => EsimTarget | undefined
+  startDownload: (payload: EsimInstallPayload, isTargetCurrent: () => boolean) => void
 }
 
 /** Starts a download from the event selected for the original secure element. */
-export function useEsimDiscover({ modemId, installDialogOpen, hasSecureElement, startDownload }: Options) {
+export function useEsimDiscover({
+  modemId,
+  installDialogOpen,
+  captureTarget,
+  startDownload,
+}: Options) {
   const esimApi = useEsimApi()
 
   const discoverDialogOpen = ref(false)
   const discoverOptions = ref<EsimDiscoverItem[]>([])
   const selectedDiscoverIndex = ref<number>()
   const isDiscoverLoading = ref(false)
-  const discoverSEID = ref('')
+  const discoverTarget = shallowRef<EsimTarget>()
 
   const selectedDownload = computed<EsimInstallPayload | undefined>(() => {
     const index = selectedDiscoverIndex.value
-    const seId = discoverSEID.value
-    if (index === undefined || !hasSecureElement(seId)) return
+    const target = discoverTarget.value
+    if (index === undefined || !target?.isCurrent()) return
     const entry = discoverOptions.value[index]
     if (!entry?.address.trim()) return
-    return { seId, smdp: entry.address, activationCode: entry.eventId, confirmationCode: '' }
+    return {
+      seId: target.seId,
+      smdp: entry.address,
+      activationCode: entry.eventId,
+      confirmationCode: '',
+    }
   })
   const hasDiscoverSelection = computed(() => selectedDownload.value !== undefined)
 
@@ -36,16 +46,17 @@ export function useEsimDiscover({ modemId, installDialogOpen, hasSecureElement, 
 
   const openDiscoverDialog = async (seId: string) => {
     const targetId = modemId.value
-    if (!targetId || targetId === 'unknown') return
-    if (!hasSecureElement(seId) || discoverDialogOpen.value) return
+    if (!targetId || targetId === 'unknown' || discoverDialogOpen.value) return
+    const target = captureTarget(seId)
+    if (!target) return
     const current = ++generation
     restoreInstallDialog = true
     installDialogOpen.value = false
     discoverDialogOpen.value = true
-    discoverSEID.value = seId
+    discoverTarget.value = target
     isDiscoverLoading.value = true
     try {
-      const data = await esimApi.discoverEsims(targetId, seId)
+      const data = await esimApi.discoverEsims(targetId, target.seId)
       if (current !== generation || !discoverDialogOpen.value) return
       discoverOptions.value = data ?? []
     } catch {
@@ -57,10 +68,11 @@ export function useEsimDiscover({ modemId, installDialogOpen, hasSecureElement, 
 
   const confirmDiscoverSelection = () => {
     const payload = selectedDownload.value
-    if (!payload) return
+    const target = discoverTarget.value
+    if (!payload || !target) return
     restoreInstallDialog = false
     discoverDialogOpen.value = false
-    startDownload(payload)
+    startDownload(payload, target.isCurrent)
   }
 
   watch(
@@ -71,7 +83,7 @@ export function useEsimDiscover({ modemId, installDialogOpen, hasSecureElement, 
       isDiscoverLoading.value = false
       discoverOptions.value = []
       selectedDiscoverIndex.value = undefined
-      discoverSEID.value = ''
+      discoverTarget.value = undefined
       if (restoreInstallDialog) installDialogOpen.value = true
       restoreInstallDialog = false
     },

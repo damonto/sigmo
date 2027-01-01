@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vu
 import { useModemApi } from '@/apis/modem'
 import { sessionRevision } from '@/lib/authSession'
 import { createSIMKindRetry } from '@/composables/simKindRetry'
-import type { Modem } from '@/types/modem'
+import { SIM_KIND, type Modem } from '@/types/modem'
 import type { Reminder } from '@/types/reminder'
 
 interface ModemResourceState {
@@ -39,7 +39,9 @@ const createResource = (
   const simKindRetry = createSIMKindRetry()
 
   const scheduleSIMKindRetry = () => {
-    const pending = consumers > 0 && modem.value?.simKind === 'unknown'
+    const pending =
+      consumers > 0 &&
+      (modem.value?.switching === true || modem.value?.simKind === SIM_KIND.unknown)
     simKindRetry.schedule(pending, () => void load('retry'))
   }
 
@@ -111,6 +113,10 @@ const resourceFor = (id: string, modemApi: ReturnType<typeof useModemApi>) => {
   return resource
 }
 
+/** Refreshes an affected device even after its original view has been rebound. */
+export const invalidateModemResource = (id: string): Promise<void> =>
+  resourceFor(id, useModemApi()).invalidate()
+
 /**
  * Shares reads for one device and login. Invalidate after writes to discard stale reads.
  */
@@ -139,7 +145,8 @@ export const useModemResource = (modemId: ComputedRef<string>, refreshOnVisit = 
   function setPhysicalReminder(iccid: string, reminder?: Reminder) {
     const resource = current.value
     const snapshot = resource?.modem.value
-    if (!resource || snapshot?.simKind !== 'physical' || snapshot.sim.identifier !== iccid) return
+    if (!resource || snapshot?.simKind !== SIM_KIND.physical || snapshot.sim.identifier !== iccid)
+      return
     resource.modem.value = { ...snapshot, sim: { ...snapshot.sim, reminder } }
     if (resource.isLoading.value) void resource.invalidate()
   }

@@ -1,7 +1,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { decideEsimTransferRequest } from '@/apis/esimPeer'
-import { useCapabilities } from '@/composables/useCapabilities'
+import { FEATURE, useCapabilities } from '@/composables/useCapabilities'
+import { TRANSFER_REQUEST_PHASE } from '@/constants/esimTransfer'
 import { resolveAPIWebSocketURL } from '@/lib/apiUrl'
 import { sessionRevision } from '@/lib/authSession'
 import {
@@ -27,7 +28,11 @@ export const useEsimTransferRequests = () => {
     const visible = requests.value.filter((request) => !dismissed.has(request.id))
     return (
       visible.find(isTransferApproval) ??
-      visible.find((request) => request.phase === 'running' || request.phase === 'ended')
+      visible.find(
+        (request) =>
+          request.phase === TRANSFER_REQUEST_PHASE.running ||
+          request.phase === TRANSFER_REQUEST_PHASE.ended,
+      )
     )
   })
 
@@ -36,13 +41,10 @@ export const useEsimTransferRequests = () => {
     socket = null
     previous?.close()
     requests.value = []
-    activeDecision = undefined
-    busy.value = false
-    error.value = ''
   }
 
   const connect = () => {
-    if (stopped || socket || !capabilities.hasFeature('esimTransfer')) return
+    if (stopped || socket || !capabilities.hasFeature(FEATURE.esimTransfer)) return
     const connection = new WebSocket(resolveAPIWebSocketURL('esim-transfer-requests/events'))
     socket = connection
     connection.onmessage = (event: MessageEvent<string>) => {
@@ -71,8 +73,13 @@ export const useEsimTransferRequests = () => {
     if (stopped || busy.value || !isTransferApproval(request) || (accept && !selection)) return
     // A dialog's stale click must not apply to a newer request selected by the
     // subscription while Vue is updating the page.
-    const latest = requests.value.find((value) => value.id === request.id)
-    if (latest?.revision !== request.revision || latest.phase !== request.phase) return
+    const displayed = current.value
+    if (
+      displayed?.id !== request.id ||
+      displayed.revision !== request.revision ||
+      displayed.phase !== request.phase
+    )
+      return
     const decision = Symbol('transfer decision')
     activeDecision = decision
     busy.value = true
@@ -80,12 +87,7 @@ export const useEsimTransferRequests = () => {
     try {
       await decideEsimTransferRequest(request, accept, selection)
     } catch (failure) {
-      const displayed = current.value
-      if (
-        activeDecision === decision &&
-        displayed?.id === request.id &&
-        displayed.revision === request.revision
-      ) {
+      if (activeDecision === decision) {
         error.value = failure instanceof Error ? failure.message : ''
       }
     } finally {
@@ -107,12 +109,25 @@ export const useEsimTransferRequests = () => {
     requests.value = requests.value.filter((value) => value.id !== request.id)
   }
 
-  watch(sessionRevision, () => {
-    close()
-    dismissed.clear()
-  })
+  watch(
+    [() => current.value?.id, () => current.value?.revision, () => current.value?.phase],
+    () => {
+      activeDecision = undefined
+      busy.value = false
+      error.value = ''
+    },
+    { flush: 'sync' },
+  )
+  watch(
+    sessionRevision,
+    () => {
+      dismissed.clear()
+      close()
+    },
+    { flush: 'sync' },
+  )
   watch(capabilities.features, () => {
-    if (capabilities.hasFeature('esimTransfer')) connect()
+    if (capabilities.hasFeature(FEATURE.esimTransfer)) connect()
     else close()
   })
   onMounted(() => {

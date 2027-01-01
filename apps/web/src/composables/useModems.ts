@@ -4,7 +4,7 @@ import { useModemApi } from '@/apis/modem'
 import { createSIMKindRetry } from '@/composables/simKindRetry'
 import { useAppUpdate } from '@/composables/useAppUpdate'
 import { sessionRevision } from '@/lib/authSession'
-import type { Modem } from '@/types/modem'
+import { SIM_KIND, type Modem } from '@/types/modem'
 
 // Global modems state
 const modems = ref<Modem[]>([])
@@ -16,7 +16,9 @@ let consumers = 0
 
 const scheduleSIMKindRetry = () => {
   const pending =
-    consumers > 0 && !updating.value && modems.value.some((modem) => modem.simKind === 'unknown')
+    consumers > 0 &&
+    !updating.value &&
+    modems.value.some((modem) => modem.switching || modem.simKind === SIM_KIND.unknown)
   simKindRetry.schedule(pending, () => {
     // Retain cached inventory after background failures and let the next retry run.
     void loadModems(true).catch(() => undefined)

@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import EsimDownloadResultModal from '@/components/esim/EsimDownloadResultModal.vue'
 import EsimLineItem from '@/components/esim/EsimLineItem.vue'
 import EsimTransferDialog from '@/components/esim/EsimTransferDialog.vue'
 import EsimTransferProfileStep from '@/components/esim/EsimTransferProfileStep.vue'
@@ -33,9 +34,9 @@ const unsupported: EsimTransferProfile = {
 }
 const passthrough = { template: '<div><slot /></div>' }
 
-async function openTransfer(initiallyOpen = false) {
+async function openTransfer(props: { open?: boolean; remote?: boolean } = {}) {
   const wrapper = mount(EsimTransferDialog, {
-    props: { modemId: 'target', targetSeId: 'se-a', open: initiallyOpen },
+    props: { modemId: 'target', targetSeId: 'se-a', open: false, ...props },
     global: {
       stubs: {
         Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' },
@@ -73,10 +74,58 @@ describe('EsimTransferDialog', () => {
   })
 
   it('loads sources when initially mounted open', async () => {
-    const wrapper = await openTransfer(true)
+    const wrapper = await openTransfer({ open: true })
     expect(api.getTransferSources).toHaveBeenCalledExactlyOnceWith('target')
     expect(wrapper.findComponent(EsimTransferSourceItem).exists()).toBe(true)
   })
+
+  it.each([
+    {
+      approved: false,
+      title: 'modemDetail.esim.transferFailed',
+      message: 'modemDetail.esim.transferConnectionClosed',
+    },
+    { approved: true, title: 'esimPeer.uncertainTitle', message: 'esimPeer.uncertain' },
+  ])(
+    'shows the remote disconnect result for approved=$approved',
+    async ({ approved, title, message }) => {
+      const socket = {
+        readyState: 1,
+        send: vi.fn(),
+        close: vi.fn(),
+        onopen: vi.fn(),
+        onmessage: vi.fn(),
+        onclose: vi.fn(),
+      }
+      vi.stubGlobal(
+        'WebSocket',
+        class {
+          static OPEN = 1
+          constructor() {
+            return socket
+          }
+        },
+      )
+      const wrapper = await openTransfer({ remote: true })
+      await wrapper.get('input[type="url"]').setValue('https://source.example')
+      await wrapper.get('form').trigger('submit')
+      socket.onopen()
+      if (approved) {
+        socket.onmessage(
+          new MessageEvent('message', {
+            data: JSON.stringify({ type: 'source_selected', version: 1, sourceProfile: inactive }),
+          }),
+        )
+      }
+      socket.onclose()
+      await flushPromises()
+      expect(wrapper.getComponent(EsimDownloadResultModal).props()).toMatchObject({
+        open: true,
+        title,
+        message,
+      })
+    },
+  )
 
   it('hides unsupported lines and requires manual selection of a supported line', async () => {
     const wrapper = await openProfiles([unsupported, inactive])

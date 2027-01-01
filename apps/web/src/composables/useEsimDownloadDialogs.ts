@@ -2,6 +2,7 @@ import { computed, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useEsimDownload } from './useEsimDownload'
 import { useNavigationGuard } from './useNavigationGuard'
+import { DOWNLOAD_STATE } from '@/constants/esimDownload'
 
 interface DownloadResult {
   notificationPending?: boolean
@@ -10,6 +11,13 @@ interface DownloadResult {
   title: string
   message: string
 }
+
+const downloadErrorLabel = {
+  none: 'modemDetail.esim.downloadErrorFallback',
+  failed: 'modemDetail.esim.downloadErrorFallback',
+  disconnected: 'modemDetail.esim.downloadDisconnected',
+  targetChanged: 'errors.conflict',
+} as const
 
 /** Presents a single download attempt and prevents navigation until it settles. */
 export function useEsimDownloadDialogs(
@@ -34,22 +42,23 @@ export function useEsimDownloadDialogs(
     submitConfirmationCode,
     cancelDownload,
     closeDialog,
-  } = useEsimDownload(modemId, {
-    onCompleted: () => {
-      if (!modemId.value || modemId.value === 'unknown') return
-      void invalidateEsimProfiles(modemId.value)
-    },
-  })
+  } = useEsimDownload(modemId, { onCompleted: invalidateEsimProfiles })
 
   useNavigationGuard(() => downloadActive.value)
 
   const isProgressModalOpen = computed(
-    () => downloadState.value === 'connecting' || downloadState.value === 'progress',
+    () =>
+      downloadState.value === DOWNLOAD_STATE.connecting ||
+      downloadState.value === DOWNLOAD_STATE.progress,
   )
-  const isPreviewModalOpen = computed(() => downloadState.value === 'preview')
-  const isConfirmationModalOpen = computed(() => downloadState.value === 'confirmation')
+  const isPreviewModalOpen = computed(() => downloadState.value === DOWNLOAD_STATE.preview)
+  const isConfirmationModalOpen = computed(
+    () => downloadState.value === DOWNLOAD_STATE.confirmation,
+  )
   const isResultModalOpen = computed(
-    () => downloadState.value === 'completed' || downloadState.value === 'error',
+    () =>
+      downloadState.value === DOWNLOAD_STATE.completed ||
+      downloadState.value === DOWNLOAD_STATE.error,
   )
   const stageLabel = computed(() => {
     if (downloadStage.value === 'initializing')
@@ -61,19 +70,15 @@ export function useEsimDownloadDialogs(
 
   const progressTitle = computed(() => t('modemDetail.esim.downloadTitle'))
   const downloadResult = computed<DownloadResult | undefined>((previous) => {
-    if (downloadState.value === 'error') {
-      const fallback =
-        errorType.value === 'disconnected'
-          ? t('modemDetail.esim.downloadDisconnected')
-          : t('modemDetail.esim.downloadErrorFallback')
+    if (downloadState.value === DOWNLOAD_STATE.error) {
       return {
         tone: 'error',
         recordNotSaved: recordNotSaved.value,
         title: t('modemDetail.esim.downloadErrorTitle'),
-        message: errorMessage.value || fallback,
+        message: errorMessage.value || t(downloadErrorLabel[errorType.value]),
       }
     }
-    if (downloadState.value === 'completed') {
+    if (downloadState.value === DOWNLOAD_STATE.completed) {
       const name = downloadedName.value || t('modemDetail.esim.downloadCompletedFallbackName')
       return {
         tone: 'success',
@@ -84,7 +89,7 @@ export function useEsimDownloadDialogs(
       }
     }
     // Keep the icon and text stable while the result dialog fades out.
-    return downloadState.value === 'idle' ? previous : undefined
+    return downloadState.value === DOWNLOAD_STATE.idle ? previous : undefined
   })
 
   const confirmationTitle = computed(() => t('modemDetail.esim.downloadConfirmationTitle'))

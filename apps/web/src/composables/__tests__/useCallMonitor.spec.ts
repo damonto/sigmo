@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useCallMonitor } from '@/composables/useCallMonitor'
 import type { CallRecord } from '@/types/call'
 
-const api = vi.hoisted(() => ({ getModems: vi.fn() }))
+const api = vi.hoisted(() => ({ getModemIdentities: vi.fn() }))
 const { updating } = await vi.hoisted(async () => ({ updating: (await import('vue')).ref(false) }))
 
 vi.mock('@/composables/useAppUpdate', () => ({ useAppUpdate: () => ({ updating }) }))
@@ -45,7 +45,7 @@ const call: CallRecord = {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   updating.value = false
-  api.getModems.mockReset().mockResolvedValue([{ id: 'a' }, { id: 'b' }])
+  api.getModemIdentities.mockReset().mockResolvedValue([{ id: 'a' }, { id: 'b' }])
   Socket.instances = []
   vi.stubGlobal('WebSocket', Socket)
 })
@@ -68,16 +68,15 @@ describe('backend-wide call observation', () => {
     )
 
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(api.getModems).not.toHaveBeenCalled()
+    expect(api.getModemIdentities).not.toHaveBeenCalled()
 
     updating.value = false
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(api.getModems).toHaveBeenCalledTimes(1)
-    expect(api.getModems).toHaveBeenCalledWith({ quiet: true })
+    expect(api.getModemIdentities).toHaveBeenCalledTimes(1)
 
     updating.value = true
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(api.getModems).toHaveBeenCalledTimes(1)
+    expect(api.getModemIdentities).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the active audio owner until idle, then offers another device', async () => {

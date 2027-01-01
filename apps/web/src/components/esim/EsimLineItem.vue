@@ -3,6 +3,7 @@ import { Ban } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 
 import EsimProfileAvatar from '@/components/esim/EsimProfileAvatar.vue'
+import { ESIM_TRANSFER_PROFILE } from '@/constants/esimProtocol'
 import type { EsimTransferProfile } from '@/types/esim'
 
 const props = defineProps<{
@@ -40,7 +41,7 @@ const { t } = useI18n()
         </span>
         <span class="block truncate text-xs text-muted-foreground">
           {{
-            props.profile.type === 'physical'
+            props.profile.type === ESIM_TRANSFER_PROFILE.physical
               ? t('modemDetail.esim.transferPhysicalCard')
               : props.profile.iccid
           }}

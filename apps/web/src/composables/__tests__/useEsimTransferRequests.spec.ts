@@ -10,7 +10,8 @@ const api = vi.hoisted(() => ({
   capabilities: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/fetch', () => ({ fetchJson: api.decide }))
-vi.mock('@/composables/useCapabilities', () => ({
+vi.mock('@/composables/useCapabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/composables/useCapabilities')>()),
   useCapabilities: () => ({
     features: ref(['esimTransfer']),
     hasFeature: () => true,
@@ -95,7 +96,11 @@ describe('global eSIM approvals', () => {
     ])
     expect(approvals?.current.value?.phase).toBe('running')
     expect(api.decide).toHaveBeenCalledTimes(1)
+    socket?.snapshot([request])
+    const pending = approvals?.current.value
     invalidateSession()
+    if (approvals && pending) await approvals.decide(pending, false)
+    expect(api.decide).toHaveBeenCalledTimes(1)
     await flushPromises()
     expect(socket?.closed).toBe(true)
     expect(approvals?.current.value).toBeUndefined()
@@ -171,9 +176,17 @@ describe('global eSIM approvals', () => {
     await flushPromises()
     RequestSocket.instances[0]?.snapshot([request])
     const displayed = approvals?.current.value
+    if (!approvals || !displayed) throw new Error('missing approval')
+    api.decide.mockRejectedValueOnce(new Error('decision failed'))
+    await approvals.decide(displayed, true, selection)
+    expect(approvals.error.value).toBe('decision failed')
+    RequestSocket.instances[0]?.snapshot([{ ...request, id: 'request-2' }, request])
+    expect(approvals.current.value?.id).toBe('request-2')
+    expect(approvals.error.value).toBe('')
+    await approvals.decide(displayed, false)
     RequestSocket.instances[0]?.snapshot([{ ...request, revision: 3, phase: 'ended' }])
-    if (approvals && displayed) await approvals.decide(displayed, true, selection)
-    expect(api.decide).not.toHaveBeenCalled()
+    await approvals.decide(displayed, true, selection)
+    expect(api.decide).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

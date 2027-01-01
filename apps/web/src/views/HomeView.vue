@@ -29,6 +29,7 @@ const modemItems = computed<HomeModemItem[]>(() =>
     registrationState: modem.registrationState,
     accessTechnology: modem.accessTechnology,
     simKind: modem.simKind,
+    switching: modem.switching === true,
     number: modem.number ?? '',
     signalQuality: modem.signalQuality,
     airplaneMode: modem.airplaneMode,

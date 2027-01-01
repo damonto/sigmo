@@ -1,34 +1,37 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
+import { DOWNLOAD_STATE } from '@/constants/esimDownload'
+import { ESIM_DOWNLOAD_STAGE, ESIM_MESSAGE } from '@/constants/esimProtocol'
 import { sessionRevision } from '@/lib/authSession'
 import { resolveAPIWebSocketURL } from '@/lib/apiUrl'
-import type { EsimDownloadPreview, EsimInstallPayload } from '@/types/esim'
+import {
+  parseEsimDownloadMessage,
+  type EsimDownloadMessage,
+  type EsimDownloadPreview,
+  type EsimInstallPayload,
+} from '@/types/esim'
 
-export type EsimDownloadState =
-  'idle' | 'connecting' | 'progress' | 'preview' | 'confirmation' | 'completed' | 'error'
+export type EsimDownloadState = (typeof DOWNLOAD_STATE)[keyof typeof DOWNLOAD_STATE]
 
 export type EsimDownloadStage = 'initializing' | 'connecting' | 'installing' | ''
 
-type DownloadServerMessage = {
-  notificationPending?: boolean
-  recordNotSaved?: boolean
-  type: string
-  stage?: string
-  profile?: EsimDownloadPreview
-  message?: string
-}
+type DownloadErrorType = 'none' | 'failed' | 'disconnected' | 'targetChanged'
 
-type DownloadErrorType = 'none' | 'failed' | 'disconnected'
+type DownloadCommand =
+  | ({ type: typeof ESIM_MESSAGE.start } & EsimInstallPayload)
+  | { type: typeof ESIM_MESSAGE.confirm; accept: boolean }
+  | { type: typeof ESIM_MESSAGE.confirmationCode; code: string }
+  | { type: typeof ESIM_MESSAGE.cancel }
 
 type Options = {
-  onCompleted?: () => void
+  onCompleted?: (modemId: string) => void
 }
 
-const stageMap: Record<string, EsimDownloadStage> = {
-  'Authenticating Client': 'initializing',
-  'Authenticating Server': 'connecting',
-  Installing: 'installing',
-}
+const downloadStages = new Map<string, EsimDownloadStage>([
+  [ESIM_DOWNLOAD_STAGE.authenticatingClient, 'initializing'],
+  [ESIM_DOWNLOAD_STAGE.authenticatingServer, 'connecting'],
+  [ESIM_DOWNLOAD_STAGE.installing, 'installing'],
+])
 
 const progressSteps: Record<Exclude<EsimDownloadStage, ''>, number> = {
   initializing: 10,
@@ -48,8 +51,9 @@ const normalizeInstallPayload = (payload: EsimInstallPayload): EsimInstallPayloa
   confirmationCode: payload.confirmationCode.trim(),
 })
 
+/** Manages one download and checks the chosen card when the socket opens. */
 export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
-  const downloadState = ref<EsimDownloadState>('idle')
+  const downloadState = ref<EsimDownloadState>(DOWNLOAD_STATE.idle)
   const downloadStage = ref<EsimDownloadStage>('')
   const progress = ref(0)
   const errorType = ref<DownloadErrorType>('none')
@@ -61,13 +65,22 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
   let ws: WebSocket | null = null
   let installingTimer: number | null = null
 
+  const isActive = computed(() => {
+    const state = downloadState.value
+    return (
+      state !== DOWNLOAD_STATE.idle &&
+      state !== DOWNLOAD_STATE.completed &&
+      state !== DOWNLOAD_STATE.error
+    )
+  })
+
   const downloadedName = computed(() => {
     const profile = previewProfile.value
     return profile?.profileName || profile?.serviceProviderName || profile?.profileNickname || ''
   })
 
   const resetState = () => {
-    downloadState.value = 'idle'
+    downloadState.value = DOWNLOAD_STATE.idle
     downloadStage.value = ''
     progress.value = 0
     errorType.value = 'none'
@@ -112,142 +125,136 @@ export const useEsimDownload = (modemId: Ref<string>, options?: Options) => {
     }
   }
 
-  const sendMessage = (payload: object) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify(payload))
+  const sendMessage = (payload: DownloadCommand) => {
+    if (ws?.readyState !== WebSocket.OPEN) return false
+    try {
+      ws.send(JSON.stringify(payload))
+      return true
+    } catch {
+      return false
+    }
   }
 
   const buildWsUrl = (id: string) => {
     return resolveAPIWebSocketURL(`modems/${id}/esim-downloads/sessions`)
   }
 
-  const handleServerMessage = (message: DownloadServerMessage) => {
-    if (
-      downloadState.value === 'idle' ||
-      downloadState.value === 'error' ||
-      downloadState.value === 'completed'
-    ) {
-      return
-    }
+  const failDownload = (type: Exclude<DownloadErrorType, 'none'>, message = '') => {
+    closeWebSocket()
+    errorType.value = type
+    errorMessage.value = message
+    downloadState.value = DOWNLOAD_STATE.error
+  }
+
+  const handleServerMessage = (message: EsimDownloadMessage) => {
+    if (!isActive.value) return
     switch (message.type) {
-      case 'progress': {
-        const nextStage = stageMap[message.stage ?? ''] ?? ''
+      case ESIM_MESSAGE.progress: {
+        if (
+          downloadState.value === DOWNLOAD_STATE.preview ||
+          downloadState.value === DOWNLOAD_STATE.confirmation
+        )
+          return
+        const nextStage = downloadStages.get(message.stage ?? '')
         if (nextStage) {
-          downloadState.value = 'progress'
+          downloadState.value = DOWNLOAD_STATE.progress
           setStage(nextStage)
         }
         return
       }
-      case 'preview':
-        previewProfile.value = message.profile ?? null
-        downloadState.value = 'preview'
+      case ESIM_MESSAGE.preview:
+        previewProfile.value = message.profile
+        downloadState.value = DOWNLOAD_STATE.preview
         stopInstallingTimer()
         return
-      case 'confirmation_code_required':
-        downloadState.value = 'confirmation'
+      case ESIM_MESSAGE.confirmationCodeRequired:
+        downloadState.value = DOWNLOAD_STATE.confirmation
         stopInstallingTimer()
         return
-      case 'completed':
+      case ESIM_MESSAGE.completed: {
+        // A synchronous result observer can switch modems, log out, or start another download.
+        const completedModemId = modemId.value
+        const revision = sessionRevision()
+        closeWebSocket()
         notificationPending.value = message.notificationPending === true
         recordNotSaved.value = message.recordNotSaved === true
-        downloadState.value = 'completed'
         setProgress(100)
-        stopInstallingTimer()
-        closeWebSocket()
-        options?.onCompleted?.()
+        downloadState.value = DOWNLOAD_STATE.completed
+        if (sessionRevision() === revision) options?.onCompleted?.(completedModemId)
         return
-      case 'error':
+      }
+      case ESIM_MESSAGE.error:
         recordNotSaved.value = message.recordNotSaved === true
-        downloadState.value = 'error'
-        errorType.value = 'failed'
-        errorMessage.value = message.message?.trim() ?? ''
-        stopInstallingTimer()
-        closeWebSocket()
-        return
-      default:
+        failDownload('failed', message.message?.trim())
         return
     }
   }
 
-  const isActive = computed(() =>
-    ['connecting', 'progress', 'confirmation', 'preview'].includes(downloadState.value),
-  )
-
-  const startDownload = (payload: EsimInstallPayload) => {
+  const startDownload = (payload: EsimInstallPayload, isTargetCurrent: () => boolean) => {
     if (!modemId.value || modemId.value === 'unknown') return
     closeWebSocket()
     resetState()
     const normalizedPayload = normalizeInstallPayload(payload)
 
-    downloadState.value = 'connecting'
+    downloadState.value = DOWNLOAD_STATE.connecting
     setStage('initializing')
 
     const conn = new WebSocket(buildWsUrl(modemId.value))
     ws = conn
     conn.onopen = () => {
       if (ws !== conn) return
-      sendMessage({
-        type: 'start',
-        seId: normalizedPayload.seId,
-        smdp: normalizedPayload.smdp,
-        activationCode: normalizedPayload.activationCode,
-        confirmationCode: normalizedPayload.confirmationCode,
-      })
+      if (!isTargetCurrent()) {
+        failDownload('targetChanged')
+        return
+      }
+      if (!sendMessage({ ...normalizedPayload, type: ESIM_MESSAGE.start })) {
+        failDownload('disconnected')
+      }
     }
     conn.onmessage = (event) => {
       if (ws !== conn) return
+      let message: EsimDownloadMessage | undefined
       try {
-        const message = JSON.parse(event.data) as DownloadServerMessage
-        handleServerMessage(message)
-      } catch (err) {
-        console.error('[useEsimDownload] Failed to parse message:', err)
-      }
-    }
-    conn.onerror = () => {
-      if (ws !== conn) return
-      if (downloadState.value === 'completed') return
-      downloadState.value = 'error'
-      errorType.value = 'failed'
-      stopInstallingTimer()
-      closeWebSocket()
-    }
-    conn.onclose = () => {
-      if (ws !== conn) return
-      if (
-        downloadState.value === 'completed' ||
-        downloadState.value === 'error' ||
-        downloadState.value === 'idle'
-      ) {
+        message = parseEsimDownloadMessage(JSON.parse(event.data))
+      } catch {
+        failDownload('failed')
         return
       }
-      downloadState.value = 'error'
-      errorType.value = 'disconnected'
-      stopInstallingTimer()
-      closeWebSocket()
+      if (message) handleServerMessage(message)
+    }
+    conn.onerror = () => {
+      if (ws === conn && isActive.value) failDownload('failed')
+    }
+    conn.onclose = () => {
+      if (ws === conn && isActive.value) failDownload('disconnected')
     }
   }
 
   const confirmPreview = (accept: boolean) => {
-    if (downloadState.value !== 'preview') return
-    sendMessage({ type: 'confirm', accept })
+    if (downloadState.value !== DOWNLOAD_STATE.preview) return
+    const sent = sendMessage({ type: ESIM_MESSAGE.confirm, accept })
     if (!accept) {
-      sendMessage({ type: 'cancel' })
+      sendMessage({ type: ESIM_MESSAGE.cancel })
       closeWebSocket()
       resetState()
       return
     }
-    downloadState.value = 'progress'
+    if (sent) downloadState.value = DOWNLOAD_STATE.progress
+    else failDownload('disconnected')
   }
 
   const submitConfirmationCode = (code: string) => {
     const normalized = code.trim()
-    if (!normalized || downloadState.value !== 'confirmation') return
-    sendMessage({ type: 'confirmation_code', code: normalized })
-    downloadState.value = 'progress'
+    if (!normalized || downloadState.value !== DOWNLOAD_STATE.confirmation) return
+    if (sendMessage({ type: ESIM_MESSAGE.confirmationCode, code: normalized })) {
+      downloadState.value = DOWNLOAD_STATE.progress
+    } else {
+      failDownload('disconnected')
+    }
   }
 
   const cancelDownload = () => {
-    sendMessage({ type: 'cancel' })
+    sendMessage({ type: ESIM_MESSAGE.cancel })
     closeWebSocket()
     resetState()
   }

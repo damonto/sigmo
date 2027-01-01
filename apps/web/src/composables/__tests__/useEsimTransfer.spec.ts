@@ -1,14 +1,13 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import messages from '../../../../ios/SigmoTests/Fixtures/esim_transfer.json'
 import { reduceEsimTransferStatus, useEsimTransfer } from '@/composables/useEsimTransfer'
+import { invalidateSession } from '@/lib/authSession'
+import { parseTransferMessage } from '@/types/esimPeer'
 import type { EsimTransferProfile, EsimTransferSource } from '@/types/esim'
-import {
-  TRANSFER_CLIENT_ERROR,
-  TRANSFER_MESSAGE,
-  TRANSFER_STAGE,
-  TRANSFER_STATE,
-} from '@/constants/esimTransfer'
+import { ESIM_MESSAGE } from '@/constants/esimProtocol'
+import { TRANSFER_CLIENT_ERROR, TRANSFER_STAGE, TRANSFER_STATE } from '@/constants/esimTransfer'
 
 const api = vi.hoisted(() => ({
   getTransferSources: vi.fn(),
@@ -60,6 +59,11 @@ const deferred = <T>() => {
 }
 
 describe('useEsimTransfer', () => {
+  it.each(messages)('checks the shared server message $name', ({ valid, message }) => {
+    if (valid) expect(parseTransferMessage(message).type).toBe(message.type)
+    else expect(() => parseTransferMessage(message)).toThrow()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     FakeWebSocket.instances = []
@@ -88,14 +92,164 @@ describe('useEsimTransfer', () => {
   }
   const unsupported: EsimTransferProfile = { ...inactive, id: 'unsupported', supported: false }
 
-  const prepareTransfer = async (onCompleted?: () => void) => {
+  const prepareTransfer = async (onSettled?: () => void, target = ref('modem-1')) => {
     api.getTransferProfiles.mockResolvedValueOnce([inactive])
-    const transfer = useEsimTransfer(ref('modem-1'), { onCompleted })
+    const transfer = useEsimTransfer(target, { onSettled })
     transfer.selectSource(source)
     await transfer.loadProfiles()
     transfer.selectedProfile.value = inactive
     return transfer
   }
+
+  it('does not send the handshake if the selected card changes while the socket opens', () => {
+    const target = ref('default')
+    const onSettled = vi.fn()
+    const transfer = useEsimTransfer(ref('modem-1'), {
+      isTargetCurrent: (id) => id === target.value,
+      onSettled,
+    })
+    transfer.connectRemote('default', 'https://source.example')
+    const socket = FakeWebSocket.instances[0]
+    if (!socket) throw new Error('expected transfer socket')
+    target.value = ''
+    socket.onopen?.()
+    expect(socket.sent).toEqual([])
+    expect(transfer.errorMessage.value).toBe(TRANSFER_CLIENT_ERROR.targetChanged)
+    expect(onSettled).not.toHaveBeenCalled()
+  })
+
+  it.each(['completed', 'uncertain', 'cancel', 'disconnect', 'navigate'])(
+    'reconciles both original devices only once after %s and never replays the start',
+    async (reason) => {
+      const onSettled = vi.fn()
+      const target = ref('modem-1')
+      const transfer = await prepareTransfer(onSettled, target)
+      transfer.startTransfer('se')
+      const socket = FakeWebSocket.instances[0]
+      if (!socket) throw new Error('expected transfer socket')
+      socket.onopen?.()
+      switch (reason) {
+        case 'completed':
+          socket.message({ type: 'completed' })
+          break
+        case 'uncertain':
+          socket.message({ type: 'error', code: 'transfer_result_uncertain' })
+          break
+        case 'cancel':
+          transfer.cancelTransfer()
+          break
+        case 'disconnect':
+          socket.onerror?.()
+          expect(transfer.errorMessage.value).toBe('transfer_result_uncertain')
+          break
+        case 'navigate':
+          target.value = 'modem-2'
+          break
+      }
+      const state = transfer.state.value
+      socket.onclose?.()
+      socket.message({ type: 'source_deletion', iccid: '8901' })
+      socket.message({ type: 'completed' })
+      expect(transfer.state.value).toBe(state)
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith({
+        targetId: 'modem-1',
+        sourceId: 'source-1',
+      })
+      expect(socket.sent.map((payload) => JSON.parse(payload).type)).toEqual(
+        reason === 'cancel' ? ['start', 'cancel'] : ['start'],
+      )
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    },
+  )
+
+  it('keeps a new transfer open when a terminal event triggers a synchronous retry', async () => {
+    const onSettled = vi.fn()
+    const transfer = await prepareTransfer(onSettled)
+    transfer.startTransfer('se')
+    const original = FakeWebSocket.instances[0]
+    if (!original) throw new Error('missing transfer session')
+    original.onopen?.()
+    const stop = watch(
+      transfer.state,
+      (state) => {
+        if (state === TRANSFER_STATE.error) transfer.connectRemote('se', 'https://source.example')
+      },
+      { flush: 'sync' },
+    )
+    try {
+      original.message({ type: 'error', message: 'retry' })
+      const retry = FakeWebSocket.instances[1]
+      expect(retry?.readyState).toBe(FakeWebSocket.OPEN)
+      expect(transfer.stage.value).toBe(TRANSFER_STAGE.waitingAuthorization)
+      expect(transfer.errorMessage.value).toBe('')
+      retry?.onopen?.()
+      expect(JSON.parse(retry?.sent[0] ?? '').type).toBe(ESIM_MESSAGE.source)
+      expect(onSettled).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      transfer.cancelTransfer()
+    }
+  })
+
+  it('ignores a previous login and never reconciles an unsubmitted transfer', async () => {
+    const onSettled = vi.fn()
+    const transfer = await prepareTransfer(onSettled)
+    transfer.startTransfer('se')
+    transfer.cancelTransfer()
+    transfer.connectRemote('se', 'https://source.example')
+    FakeWebSocket.instances[1]?.onopen?.()
+    transfer.cancelTransfer()
+    transfer.connectRemote('se', 'https://source.example')
+    const socket = FakeWebSocket.instances[2]
+    socket?.onopen?.()
+    socket?.message({ type: 'source_selected', version: 1, sourceProfile: inactive })
+    invalidateSession()
+    socket?.message({ type: 'completed' })
+    expect(transfer.state.value).toBe(TRANSFER_STATE.idle)
+    expect(socket?.readyState).toBe(3)
+    expect(onSettled).not.toHaveBeenCalled()
+  })
+
+  it('reconciles only the local target of a peer transfer', () => {
+    const onSettled = vi.fn()
+    const transfer = useEsimTransfer(ref('target'), { onSettled })
+    transfer.connectRemote('se', 'https://source.example')
+    const socket = FakeWebSocket.instances[0]
+    socket?.onopen?.()
+    socket?.message({ type: 'source_selected', version: 1, sourceProfile: inactive })
+    socket?.onclose?.()
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith({ targetId: 'target' })
+  })
+
+  it('never offers deletion for a missing ICCID', async () => {
+    const transfer = await prepareTransfer()
+    transfer.startTransfer('se')
+    const socket = FakeWebSocket.instances[0]
+    socket?.onopen?.()
+    socket?.message({ type: 'source_deletion' })
+    transfer.confirmSourceDeletion(true)
+    expect(transfer.state.value).toBe(TRANSFER_STATE.error)
+    expect(socket?.sent).toHaveLength(1)
+  })
+
+  it('only answers the current prompt once and rejects a repeated deletion', async () => {
+    const transfer = await prepareTransfer()
+    transfer.startTransfer('se')
+    const socket = FakeWebSocket.instances[0]
+    socket?.onopen?.()
+    transfer.confirmSourceDeletion(true)
+    socket?.message({ type: 'user_input', input: { text: 'Continue?', freeText: false } })
+    transfer.confirmSourceDeletion(true)
+    expect(transfer.state.value).toBe(TRANSFER_STATE.userInput)
+    transfer.submitUserInput(true)
+    transfer.submitUserInput(true)
+    socket?.message({ type: 'source_deletion', iccid: '8901' })
+    transfer.confirmSourceDeletion(true)
+    transfer.confirmSourceDeletion(true)
+    socket?.message({ type: 'source_deletion', iccid: '8901' })
+    expect(transfer.state.value).toBe(TRANSFER_STATE.error)
+    expect(socket?.sent).toHaveLength(3)
+  })
 
   it('does not restart a transfer while it is running or after it completes', async () => {
     api.getTransferProfiles.mockResolvedValueOnce([inactive])
@@ -382,14 +536,14 @@ describe('useEsimTransfer', () => {
     ws.onopen?.()
 
     expect(JSON.parse(ws.sent[0] ?? '{}')).toMatchObject({
-      type: TRANSFER_MESSAGE.start,
+      type: ESIM_MESSAGE.start,
       sourceType: 'modem',
       sourceId: 'source-1',
       profileId: inactive.id,
     })
 
     ws.message({
-      type: TRANSFER_MESSAGE.preview,
+      type: ESIM_MESSAGE.preview,
       profile: {
         iccid: '8902',
         serviceProviderName: 'Carrier',
@@ -398,7 +552,7 @@ describe('useEsimTransfer', () => {
         profileOwner: { mcc: '208', mnc: '09' },
       },
     })
-    ws.message({ type: TRANSFER_MESSAGE.completed })
+    ws.message({ type: ESIM_MESSAGE.completed })
 
     expect(transfer.state.value).toBe(TRANSFER_STATE.completed)
     expect(transfer.previewProfile.value?.profileName).toBe('Transferred line')
@@ -430,7 +584,7 @@ describe('useEsimTransfer', () => {
     ws.onopen?.()
 
     expect(JSON.parse(ws.sent[0] ?? '{}')).toMatchObject({
-      type: TRANSFER_MESSAGE.start,
+      type: ESIM_MESSAGE.start,
       sourceType: 'ccid',
       sourceId: 'reader-1',
       profileId: inactive.id,
@@ -459,7 +613,7 @@ describe('useEsimTransfer', () => {
     expect(ws).toBeDefined()
     if (!ws) return
     ws.message({
-      type: TRANSFER_MESSAGE.websheet,
+      type: ESIM_MESSAGE.websheet,
       websheet: {
         id: 'sheet-1',
         embedUrl: '/api/v1/websheets/sheet-1',
@@ -472,7 +626,7 @@ describe('useEsimTransfer', () => {
     expect(transfer.state.value).toBe(TRANSFER_STATE.websheet)
     expect(transfer.carrierWebsheet.value?.id).toBe('sheet-1')
 
-    ws.message({ type: TRANSFER_MESSAGE.progress, stage: TRANSFER_STAGE.downloading })
+    ws.message({ type: ESIM_MESSAGE.progress, stage: TRANSFER_STAGE.downloading })
     expect(transfer.state.value).toBe(TRANSFER_STATE.websheet)
     expect(transfer.stage.value).toBe(TRANSFER_STAGE.downloading)
     expect(transfer.carrierWebsheet.value?.id).toBe('sheet-1')
@@ -522,6 +676,12 @@ describe('reduceEsimTransferStatus', () => {
       stage: TRANSFER_STAGE.downloading,
       progress: 45,
     })
+
+    for (const stage of ['future_stage', 'constructor']) {
+      const unknown = reduceEsimTransferStatus(downloading, { type: 'progress', stage })
+      expect(unknown.stage).toBe(stage)
+      expect(unknown.progress).toBe(downloading.progress)
+    }
 
     const completed = reduceEsimTransferStatus(downloading, { type: 'completed' })
     expect(completed).toMatchObject({

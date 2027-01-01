@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ModemNetworkSummary from '@/components/modem/ModemNetworkSummary.vue'
 import SimPinDialog from '@/components/modem/SimPinDialog.vue'
 import type { InternetPublicResponse, InternetTrafficResponse } from '@/types/internet'
+import type { EsimInstallPayload } from '@/types/esim'
 import type { Modem } from '@/types/modem'
 import type { SEsResponse } from '@/types/se'
 import type { SimPinStatus } from '@/types/simPin'
@@ -32,6 +33,7 @@ const detailHarness = vi.hoisted(() => ({
   seInfo: undefined as Ref<SEsResponse | null> | undefined,
   isSELoading: undefined as Ref<boolean> | undefined,
   refreshModemList: vi.fn(),
+  startDownload: vi.fn<(payload: EsimInstallPayload, isCurrent: () => boolean) => void>(),
   fetchModemDetail: vi.fn(),
   invalidateEsimProfiles: vi.fn(),
   setPhysicalReminder: vi.fn(),
@@ -43,6 +45,7 @@ const detailHarness = vi.hoisted(() => ({
   reconnectWiFiCalling: vi.fn(),
   disconnectWiFiCalling: vi.fn(),
   wifiCallingFeature: false,
+  esimTransferFeature: false,
   internetConnectionEnabled: undefined as ComputedRef<boolean> | undefined,
   wifiCallingSettingsEnabled: undefined as ComputedRef<boolean> | undefined,
 }))
@@ -123,7 +126,8 @@ vi.mock('@/composables/useCapabilities', () => ({
   },
   useCapabilities: () => ({
     hasFeature: (feature: string) =>
-      feature === 'wifi_calling' ? detailHarness.wifiCallingFeature : false,
+      (feature === 'wifi_calling' && detailHarness.wifiCallingFeature) ||
+      (feature === 'esim_transfer' && detailHarness.esimTransferFeature),
     fetchCapabilities: vi.fn(),
   }),
 }))
@@ -205,7 +209,7 @@ vi.mock('@/composables/useEsimDownload', async () => {
       recordNotSaved: ref(false),
       previewProfile: ref(null),
       downloadedName: ref(''),
-      startDownload: vi.fn(),
+      startDownload: detailHarness.startDownload,
       confirmPreview: vi.fn(),
       submitConfirmationCode: vi.fn(),
       cancelDownload: vi.fn(),
@@ -427,6 +431,7 @@ describe('ModemDetailView', () => {
     detailHarness.reconnectWiFiCalling.mockResolvedValue(undefined)
     detailHarness.disconnectWiFiCalling.mockResolvedValue(undefined)
     detailHarness.wifiCallingFeature = false
+    detailHarness.esimTransferFeature = false
     detailHarness.internetConnectionEnabled = undefined
     detailHarness.wifiCallingSettingsEnabled = undefined
     simAppHarness.openRootMenu.mockClear()
@@ -738,6 +743,84 @@ describe('ModemDetailView', () => {
     expect(desktopInstall.attributes('disabled')).toBeUndefined()
     await desktopInstall.trigger('click')
     expect(wrapper.findComponent({ name: 'EsimInstallDialog' }).props('open')).toBe(true)
+  })
+
+  it('keeps a manual download bound to the SIM chosen at confirmation', async () => {
+    const { modem, seInfo } = detailHarness
+    if (!modem || !seInfo) throw new Error('missing device fixtures')
+    modem.value = { ...physicalModem(), simKind: 'euicc' }
+    seInfo.value = { ses: [{ id: 'default', label: 'eUICC', eid: 'eid-1' }] }
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="install-esim"]').trigger('click')
+    const payload = {
+      seId: 'default',
+      smdp: 'smdp.example',
+      activationCode: '',
+      confirmationCode: '',
+    }
+    wrapper.getComponent({ name: 'EsimInstallDialog' }).vm.$emit('confirm', payload)
+    const call = detailHarness.startDownload.mock.lastCall
+    expect(call?.[0]).toEqual(payload)
+    expect(call?.[1]()).toBe(true)
+    modem.value.sim.identifier = 'replacement'
+    expect(call?.[1]()).toBe(false)
+  })
+
+  it.each(['eid-1', ''])('rejects an install form after EID "%s" changes', async (eid) => {
+    const { modem, seInfo } = detailHarness
+    if (!modem || !seInfo) throw new Error('missing device fixtures')
+    modem.value = { ...physicalModem(), simKind: 'euicc' }
+    const original = { id: 'default', label: 'eUICC', eid }
+    seInfo.value = { ses: [original] }
+    const wrapper = mountView()
+    const install = wrapper.get('[data-testid="install-esim"]')
+    await install.trigger('click')
+    const form = wrapper.getComponent({ name: 'EsimInstallDialog' })
+    const payload = {
+      seId: original.id,
+      smdp: 'smdp.example',
+      activationCode: '',
+      confirmationCode: '',
+    }
+
+    seInfo.value = { ses: [{ ...original, eid: 'eid-2' }] }
+    await wrapper.vm.$nextTick()
+    form.vm.$emit('confirm', payload)
+    expect(detailHarness.startDownload).not.toHaveBeenCalled()
+
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'EsimInstallDialog' }).exists()).toBe(false)
+    await install.trigger('click')
+    wrapper.getComponent({ name: 'EsimInstallDialog' }).vm.$emit('confirm', payload)
+    expect(detailHarness.startDownload).toHaveBeenCalledTimes(1)
+    expect(detailHarness.startDownload.mock.lastCall?.[1]()).toBe(true)
+  })
+
+  it('keeps a transfer bound to its chosen SIM and secure element', async () => {
+    const { modem, seInfo } = detailHarness
+    if (!modem || !seInfo) throw new Error('missing device fixtures')
+    modem.value = { ...physicalModem(), simKind: 'euicc' }
+    const element = { id: 'default', label: 'eUICC', eid: 'eid-1' }
+    seInfo.value = { ses: [element] }
+    detailHarness.esimTransferFeature = true
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="install-esim"]').trigger('click')
+    wrapper.getComponent({ name: 'EsimInstallDialog' }).vm.$emit('transfer', element.id)
+    await flushPromises()
+    const dialog = wrapper.getComponent({ name: 'EsimTransferDialog' })
+    expect(dialog.props('targetSeId')).toBe(element.id)
+
+    modem.value.switching = true
+    await wrapper.vm.$nextTick()
+    expect(dialog.props('targetSeId')).toBe('')
+    modem.value.switching = false
+    seInfo.value = { ses: [{ ...element, eid: 'eid-2' }] }
+    await wrapper.vm.$nextTick()
+    expect(dialog.props('targetSeId')).toBe('')
+    seInfo.value = { ses: [element] }
+    modem.value.sim.slot += 1
+    await wrapper.vm.$nextTick()
+    expect(dialog.props('targetSeId')).toBe('')
   })
 
   it('shows SIM Application for physical SIM only when available', async () => {

@@ -38,12 +38,17 @@ import {
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useEsimTransferRequests } from '@/composables/useEsimTransferRequests'
 import { useEsimTransferRequestSelection } from '@/composables/useEsimTransferRequestSelection'
-import { transferStageLabelKey } from '@/constants/esimTransfer'
+import { ESIM_TRANSFER_PROFILE } from '@/constants/esimProtocol'
+import {
+  TRANSFER_REQUEST_OUTCOME,
+  TRANSFER_REQUEST_PHASE,
+  transferStages,
+} from '@/constants/esimTransfer'
 import { isTransferApproval } from '@/types/esimPeer'
 
 const { t } = useI18n()
 const { current, busy, error, decide, dismiss } = useEsimTransferRequests()
-const approval = computed(() => (current.value ? isTransferApproval(current.value) : false))
+const approval = computed(() => isTransferApproval(current.value))
 const {
   sourceKey,
   profileID,
@@ -58,10 +63,14 @@ const displayProfile = computed(() => current.value?.profile ?? chosenProfile.va
 const displaySourceName = computed(
   () => current.value?.sourceName ?? chosenSource.value?.source.name,
 )
-const running = computed(() => current.value?.phase === 'running')
-const ended = computed(() => current.value?.phase === 'ended')
-const uncertain = computed(() => ended.value && current.value?.outcome === 'uncertain')
-const completed = computed(() => ended.value && current.value?.outcome === 'completed')
+const running = computed(() => current.value?.phase === TRANSFER_REQUEST_PHASE.running)
+const ended = computed(() => current.value?.phase === TRANSFER_REQUEST_PHASE.ended)
+const uncertain = computed(
+  () => ended.value && current.value?.outcome === TRANSFER_REQUEST_OUTCOME.uncertain,
+)
+const completed = computed(
+  () => ended.value && current.value?.outcome === TRANSFER_REQUEST_OUTCOME.completed,
+)
 
 const presentation = computed(() => {
   if (approval.value) {
@@ -103,7 +112,7 @@ const targetSuffix = computed(() => {
   ].join(' · ')
 })
 const stageHint = computed(() =>
-  t(transferStageLabelKey[current.value?.stage ?? ''] ?? 'esimPeer.keepConnected'),
+  t(transferStages.get(current.value?.stage ?? '')?.labelKey ?? 'esimPeer.keepConnected'),
 )
 const closeLabel = computed(() =>
   t(
@@ -286,7 +295,7 @@ const handleOpenChange = (open: boolean) => {
             </div>
             <span class="shrink-0 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
               {{
-                displayProfile.type === 'physical'
+                displayProfile.type === ESIM_TRANSFER_PROFILE.physical
                   ? t('modemDetail.esim.transferPhysicalCard')
                   : 'eSIM'
               }}

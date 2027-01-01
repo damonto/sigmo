@@ -21,9 +21,17 @@ export type RegisteredOperator = {
   code: string
 }
 
-export type SIMKind = 'unknown' | 'physical' | 'euicc'
+/** Hardware type of the SIM in the active slot. */
+export const SIM_KIND = {
+  unknown: 'unknown',
+  physical: 'physical',
+  euicc: 'euicc',
+} as const
+
+export type SIMKind = (typeof SIM_KIND)[keyof typeof SIM_KIND]
 
 export type ModemApiResponse = {
+  switching?: boolean
   manufacturer: string
   id: string
   primaryPort: string
@@ -50,6 +58,7 @@ export type ModemApiResponse = {
 }
 
 export type ModemListResponse = ModemApiResponse[]
+export type ModemIdentity = Pick<ModemApiResponse, 'id' | 'name'>
 export type ModemDetailResponse = ModemApiResponse
 
 export type Modem = ModemApiResponse

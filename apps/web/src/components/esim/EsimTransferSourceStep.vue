@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import EsimTransferSourceItem from '@/components/esim/EsimTransferSourceItem.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Spinner } from '@/components/ui/spinner'
+import { ESIM_TRANSFER_SOURCE } from '@/constants/esimProtocol'
 import type { EsimTransferSource } from '@/types/esim'
 
 const props = defineProps<{
@@ -22,7 +23,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const sourceDetail = (source: EsimTransferSource) => {
-  if (source.type === 'ccid') return t('modemDetail.esim.transferCcid')
+  if (source.type === ESIM_TRANSFER_SOURCE.ccid) return t('modemDetail.esim.transferCcid')
   return source.detail ?? ''
 }
 </script>

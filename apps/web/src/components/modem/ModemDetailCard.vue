@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { formatByteSize } from '@/lib/formatByteSize'
 import { formatPhoneDisplay } from '@/lib/phoneNumberInput'
 import type { SEsResponse } from '@/types/se'
-import type { Modem } from '@/types/modem'
+import { SIM_KIND, type Modem } from '@/types/modem'
 
 const props = defineProps<{
   modem: Modem
@@ -76,7 +76,10 @@ const secureElements = computed(() => {
       </div>
     </section>
 
-    <section v-if="modem.simKind === 'euicc'" class="space-y-3">
+    <section
+      v-if="modem.simKind === SIM_KIND.euicc"
+      class="space-y-3"
+    >
       <h2 class="text-base font-semibold text-foreground">
         {{ t('modemDetail.overview.euicc') }}
       </h2>
@@ -204,8 +207,11 @@ const secureElements = computed(() => {
     <section class="space-y-3">
       <h2 class="text-base font-semibold text-foreground">Features</h2>
       <div class="flex flex-wrap gap-2">
-        <Badge v-if="modem.simKind === 'euicc'">eSIM Support</Badge>
-        <Badge v-else-if="modem.simKind === 'physical'" variant="secondary">
+        <Badge v-if="modem.simKind === SIM_KIND.euicc">eSIM Support</Badge>
+        <Badge
+          v-else-if="modem.simKind === SIM_KIND.physical"
+          variant="secondary"
+        >
           Physical SIM Only
         </Badge>
         <Badge v-else variant="secondary">{{ t('labels.simUnknown') }}</Badge>

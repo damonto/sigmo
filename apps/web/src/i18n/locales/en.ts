@@ -438,6 +438,7 @@ const en = {
     esim: 'eSIM',
     psim: 'pSIM',
     simUnknown: 'Detecting SIM',
+    simSwitching: 'Switching SIM',
     roaming: 'Roaming',
     signal: 'Signal Quality',
     accessTech: 'Access Tech',

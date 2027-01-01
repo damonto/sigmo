@@ -23,12 +23,12 @@ describe('useEsimDiscover', () => {
     ]
     api.discoverEsims.mockResolvedValue(entries)
     const startDownload = vi.fn()
-    const availableSEs = ref(['se1'])
+    const target = { seId: 'se1', isCurrent: () => true }
     const installDialogOpen = ref(true)
     const discover = useEsimDiscover({
       modemId: ref('modem-1'),
       installDialogOpen,
-      hasSecureElement: (id) => availableSEs.value.includes(id),
+      captureTarget: (id) => (id === target.seId ? target : undefined),
       startDownload,
     })
 
@@ -40,35 +40,38 @@ describe('useEsimDiscover', () => {
     expect(discover.discoverOptions.value).toEqual(entries)
     discover.selectedDiscoverIndex.value = 1
     discover.confirmDiscoverSelection()
-    expect(startDownload).toHaveBeenCalledExactlyOnceWith({
-      seId: 'se1',
-      smdp: 'smdp.example.com',
-      activationCode: '0002',
-      confirmationCode: '',
-    })
+    expect(startDownload).toHaveBeenCalledExactlyOnceWith(
+      { seId: 'se1', smdp: 'smdp.example.com', activationCode: '0002', confirmationCode: '' },
+      target.isCurrent,
+    )
     expect(installDialogOpen.value).toBe(false)
     expect(discover.discoverDialogOpen.value).toBe(false)
   })
 
   it('keeps the selection bound to the secure element used for discovery', async () => {
     api.discoverEsims.mockResolvedValue([{ address: 'smdp.example.com', eventId: '0001' }])
-    const availableSEs = ref(['original'])
+    const originalCardPresent = ref(true)
+    const captureTarget = vi.fn((seId: string) => ({
+      seId,
+      isCurrent: () => originalCardPresent.value,
+    }))
     const startDownload = vi.fn()
     const installDialogOpen = ref(true)
     const discover = useEsimDiscover({
       modemId: ref('modem-1'),
       installDialogOpen,
-      hasSecureElement: (id) => availableSEs.value.includes(id),
+      captureTarget,
       startDownload,
     })
 
     await discover.openDiscoverDialog('original')
     discover.selectedDiscoverIndex.value = 0
     expect(discover.hasDiscoverSelection.value).toBe(true)
-    availableSEs.value = ['replacement']
+    originalCardPresent.value = false
     expect(discover.hasDiscoverSelection.value).toBe(false)
     discover.confirmDiscoverSelection()
     expect(startDownload).not.toHaveBeenCalled()
+    expect(captureTarget).toHaveBeenCalledExactlyOnceWith('original')
     discover.discoverDialogOpen.value = false
     expect(installDialogOpen.value).toBe(true)
   })

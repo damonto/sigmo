@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import {
   Bell,
   CalendarClock,
@@ -48,7 +48,9 @@ import { useModemApi } from '@/apis/modem'
 import { FEATURE, useCapabilities } from '@/composables/useCapabilities'
 import { useEsimDiscover } from '@/composables/useEsimDiscover'
 import { useEsimDownloadDialogs } from '@/composables/useEsimDownloadDialogs'
+import { useEsimInstallSelection } from '@/composables/useEsimInstallSelection'
 import { useEsimProfileQuickActions } from '@/composables/useEsimProfileQuickActions'
+import type { TransferDevices } from '@/composables/useEsimTransferSession'
 import { useModemDetail } from '@/composables/useModemDetail'
 import { refreshModemList } from '@/composables/useModems'
 import { usePhysicalReminder } from '@/composables/usePhysicalReminder'
@@ -56,9 +58,10 @@ import { automationLineKey, useScheduledAutomations } from '@/composables/useSch
 import { useSimApplicationSession } from '@/composables/useSimApplicationSession'
 import { useSimPin } from '@/composables/useSimPin'
 import { useSimSlotSwitch } from '@/composables/useSimSlotSwitch'
+import { sessionRevision } from '@/lib/authSession'
 import { formatReminderTimestamp } from '@/lib/datetime'
 import type { AutomationLine } from '@/types/automation'
-import type { EsimProfile } from '@/types/esim'
+import type { EsimInstallPayload, EsimProfile, EsimTarget } from '@/types/esim'
 
 const EsimInstallDialog = defineAsyncComponent(
   () => import('@/components/esim/EsimInstallDialog.vue'),
@@ -85,6 +88,7 @@ const {
   setPhysicalReminder,
   fetchModemDetail,
   invalidateEsimProfiles,
+  reconcileTransfer,
 } = useModemDetail()
 
 const simPinIdentity = computed(
@@ -115,13 +119,31 @@ const {
   back: backSimApplication,
 } = useSimApplicationSession(modemId)
 
-const installDialogOpen = ref(false)
-const transferDialogOpen = ref(false)
-watch(modemId, () => {
-  installDialogOpen.value = false
-  transferDialogOpen.value = false
+const currentEsimModem = computed(() => {
+  const device = modem.value
+  if (device?.id === modemId.value && isEsimModem.value && !device.switching) return device
 })
-const transferSEID = ref('')
+
+const {
+  open: installDialogOpen,
+  elements: installElements,
+  captureTarget: captureEsimTarget,
+} = useEsimInstallSelection(currentEsimModem, seInfo, () => toast.error(t('errors.conflict')))
+const transferDialogOpen = ref(false)
+watch(
+  [modemId, sessionRevision],
+  () => {
+    installDialogOpen.value = false
+    transferDialogOpen.value = false
+  },
+  { flush: 'sync' },
+)
+
+const transferTarget = shallowRef<EsimTarget>()
+const transferSEID = computed(() => {
+  const target = transferTarget.value
+  return target?.isCurrent() ? target.seId : ''
+})
 const remoteTransfer = ref(false)
 const detailDialogOpen = ref(false)
 const pinUnlockDialogOpen = ref(false)
@@ -191,8 +213,13 @@ const {
 } = useEsimDownloadDialogs(modemId, invalidateEsimProfiles)
 
 const isInstallDisabled = computed(
-  () => isSELoading.value || seInfo.value === null || seInfo.value.ses.length === 0,
+  () => !currentEsimModem.value || isSELoading.value || !seInfo.value?.ses.length,
 )
+
+const installProfile = (payload: EsimInstallPayload) => {
+  const target = captureEsimTarget(payload.seId)
+  if (target) startDownload(payload, target.isCurrent)
+}
 
 const refreshModem = async (targetId = modemId.value) => {
   if (!targetId || targetId === 'unknown') return
@@ -203,6 +230,11 @@ const refreshAfterSimSwitch = () => {
   // List refresh errors are reported by the API client independently of the SIM switch.
   void refreshModemList().catch(() => undefined)
   return refreshModem()
+}
+
+const refreshAfterTransfer = (devices: TransferDevices) => {
+  void refreshModemList().catch(() => undefined)
+  void reconcileTransfer(devices)
 }
 
 const openInstallDialog = () => {
@@ -314,7 +346,7 @@ const {
 } = useEsimDiscover({
   modemId,
   installDialogOpen,
-  hasSecureElement: (id) => seInfo.value?.ses.some((se) => se.id === id) ?? false,
+  captureTarget: captureEsimTarget,
   startDownload,
 })
 
@@ -361,9 +393,9 @@ watch(
 
 const openTransferDialog = (seId: string) => {
   if (!canTransferEsim.value) return
-  if (!seId.trim()) return
-
-  transferSEID.value = seId.trim()
+  const target = captureEsimTarget(seId)
+  if (!target) return
+  transferTarget.value = target
   installDialogOpen.value = false
   transferDialogOpen.value = true
 }
@@ -430,7 +462,13 @@ void fetchCapabilities()
     {{ t('modemDetail.unknown') }}
   </div>
 
-  <Alert v-if="needsSIMUnlock && !pinUnlockDialogOpen && !simPin.open.value">
+  <Alert
+    v-if="modem?.switching"
+    role="status"
+  >
+    <AlertTitle>{{ t('labels.simSwitching') }}</AlertTitle>
+  </Alert>
+  <Alert v-else-if="needsSIMUnlock && !pinUnlockDialogOpen && !simPin.open.value">
     <AlertTitle>{{ t('modemDetail.unlock.lockedTitle') }}</AlertTitle>
     <AlertDescription class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <span>{{
@@ -456,7 +494,7 @@ void fetchCapabilities()
       class="lg:col-span-2"
     >
       <SimSlotSwitcher
-        v-if="!needsPinUnlock"
+        v-if="!needsPinUnlock && !modem.switching"
         v-model="currentSimSlot"
         :slots="simSlots"
         :signal-quality="modem.signalQuality"
@@ -469,7 +507,12 @@ void fetchCapabilities()
       />
     </ModemNetworkSummary>
 
-    <template v-if="isEsimModem">
+    <ModemDetailCard
+      v-if="modem.switching"
+      :modem="modem"
+      :se-info="null"
+    />
+    <template v-else-if="isEsimModem">
       <div class="min-w-0 lg:rounded-xl lg:border lg:bg-card lg:p-4">
         <EsimProfileSection
           :key="modemId"
@@ -720,8 +763,8 @@ void fetchCapabilities()
     v-if="installDialogOpen"
     v-model:open="installDialogOpen"
     :allow-transfer="canTransferEsim"
-    :ses="seInfo?.ses ?? []"
-    @confirm="startDownload"
+    :ses="installElements"
+    @confirm="installProfile"
     @discover="openDiscoverDialog"
     @transfer="
       (seId) => {
@@ -743,7 +786,7 @@ void fetchCapabilities()
     :modem-id="modemId"
     :target-se-id="transferSEID"
     :remote="remoteTransfer"
-    @completed="invalidateEsimProfiles(modemId)"
+    @settled="refreshAfterTransfer"
   />
 
   <EsimDiscoverDialog

@@ -8,12 +8,12 @@ import ModemStickyTopBar from '@/components/modem/ModemStickyTopBar.vue'
 import ModemTitleSwitcher from '@/components/modem/ModemTitleSwitcher.vue'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { displayModemName, isModemConnected } from '@/composables/useModemDisplay'
+import { displayModemName, isModemConnected, simKindLabelKey } from '@/composables/useModemDisplay'
 import { useModems } from '@/composables/useModems'
 import { useStickyTopBar } from '@/composables/useStickyTopBar'
 import { formatPhoneDisplay } from '@/lib/phoneNumberInput'
 
-import type { Modem } from '@/types/modem'
+import { SIM_KIND, type Modem } from '@/types/modem'
 
 const props = withDefaults(
   defineProps<{
@@ -45,18 +45,14 @@ const topBarTitle = computed(() => {
   return props.modem?.name ?? t('modemDetail.unknown')
 })
 const subtitle = computed(() => {
-  if (!props.modem || props.modem.simKind !== 'physical') return t('modemDetail.subtitle')
+  if (props.modem?.simKind !== SIM_KIND.physical) return t('modemDetail.subtitle')
   return t('modemDetail.subtitlePhysical')
 })
 const currentModemId = computed(() => props.modem?.id ?? '')
 const title = computed(() =>
   props.modem ? displayModemName(props.modem) : t('modemDetail.unknown'),
 )
-const simKindLabel = computed(() => {
-  if (props.modem?.simKind === 'euicc') return t('labels.esim')
-  if (props.modem?.simKind === 'physical') return t('labels.psim')
-  return t('labels.simUnknown')
-})
+const simKindLabel = computed(() => t(simKindLabelKey(props.modem?.simKind)))
 const phoneNumber = computed(() => {
   const modem = props.modem
   if (!modem?.number?.trim()) return ''
@@ -74,7 +70,8 @@ const desktopMetadata = computed(() => {
 })
 
 const handleTitleClick = () => {
-  if (route.name !== 'modem-detail' || !props.modem?.id || props.modem.simKind !== 'euicc') return
+  if (route.name !== 'modem-detail' || !props.modem?.id || props.modem.simKind !== SIM_KIND.euicc)
+    return
   const now = Date.now()
   titleClickCount.value =
     now - lastTitleClickAt.value > titleClickWindowMs ? 1 : titleClickCount.value + 1
