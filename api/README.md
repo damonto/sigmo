@@ -4,7 +4,7 @@ This Worker provides encrypted carrier configurations, carrier logos, native
 push, and the iOS sign-in callback. It also owns Telegram device pairing and
 signed Pro leases.
 See [carrier configuration publishing](#carrier-configuration-publishing)
-for the storage secret, upload script, and deployment commands. The R2 bucket must
+for the storage key and catalog release workflow. The R2 bucket must
 stay private: do not enable an `r2.dev` hostname, public bucket access, or a custom
 domain for it. The Worker keeps a normalized carrier catalog at
 `carrier-logos/catalog.json` and serves proxied PNGs through `/logo/:plmn`.
@@ -127,20 +127,16 @@ Also configure these repository values for publishing:
 
 ## Carrier configuration publishing
 
-Keep `entitlement.json`, `wfc.json`, `ims.json`, and the optional `mdn.json`
-for Pro phone-number lookup in a private directory. Reuse the existing
-encryption key at `../scripts/sigmo-keys/config-encryption.raw.b64`. Keep the
-key and carrier files out of version control.
+The standalone private `carrier-config` repository maintains `entitlement.json`,
+`wfc.json`, `ims.json` and the optional `mdn.json` for Pro phone-number lookup.
+Its Python publisher validates and encrypts the catalogs. On catalog changes
+pushed to `main`, its GitHub Actions workflow uploads the snapshot to the private
+R2 bucket before switching `configs/current.json`. The running Worker reads that
+pointer on each authorized configuration request.
 
-Authenticate the Cloudflare CLI with R2 write access to the target bucket.
-From `api/`, run the following commands to upload and deploy the configuration.
-
-```sh
-bun install --frozen-lockfile
-bunx cf workers secrets update SIGMO_CONFIG_ENCRYPTION_KEY --worker sigmo --type secret_text < ../scripts/sigmo-keys/config-encryption.raw.b64
-../scripts/publish-configs.sh /path/to/private/carrier-files --publish
-bun run deploy:production
-```
+For production, the publishing repository and the Worker must use the same
+`SIGMO_CONFIG_ENCRYPTION_KEY`. The private repository's README documents the
+Python environment, offline checks, first publication and rollback.
 
 ## Telegram webhook
 

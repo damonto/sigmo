@@ -43,8 +43,8 @@ an unsuccessful response contained a number field, without logging its value.
 
 Carrier profiles arrive through the existing signed, encrypted Pro catalog.
 The optional `mdn` field preserves schema version 1 compatibility. Private
-`mdn.json` and its offline generator live in the separate ignored repository
-`scripts/carrier-config`, alongside IMS configuration. No carrier endpoints are
+`mdn.json` and its offline generator live alongside the IMS configuration in the
+standalone private `carrier-config` repository. No carrier endpoints are
 embedded in production code. Protocol 1, newer signing formats and other
 unimplemented authentication requirements remain excluded. Advertisement of a
 service does not guarantee every subscriber can use it.

@@ -1,6 +1,8 @@
 package license
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -177,8 +179,12 @@ func TestConfigurationKeyIsIndependentAndPersistent(t *testing.T) {
 
 func configurationResponse(t *testing.T, req *http.Request, controller *Controller, privateKey ed25519.PrivateKey) *http.Response {
 	t.Helper()
-	compressed, revision, err := carrierconfig.Pack(carrierconfig.Files{SchemaVersion: 1, Entitlement: json.RawMessage(`[]`), WFC: json.RawMessage(`[]`), IMS: json.RawMessage(`[]`)})
-	if err != nil {
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write([]byte(`{"schemaVersion":1,"entitlement":[],"wfc":[],"ims":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := base64.RawURLEncoding.DecodeString(req.URL.Query().Get("recipient"))
@@ -192,7 +198,12 @@ func configurationResponse(t *testing.T, req *http.Request, controller *Controll
 	if !ed25519.Verify(controller.identity.PublicKey, []byte("GET\n"+req.URL.RequestURI()+"\n"+req.Header.Get("X-Sigmo-Timestamp")), mustDecode(t, req.Header.Get("X-Sigmo-Signature"))) {
 		t.Fatal("recipient was not covered by the device signature")
 	}
-	grant := configurationGrant{SchemaVersion: 1, DeviceID: controller.identity.DeviceID, SessionID: controller.currentSession().SessionID, Revision: revision, IssuedAt: time.Now(), RefreshAfter: time.Now().Add(time.Minute), ExpiresAt: time.Now().Add(time.Hour), Bundle: base64.RawURLEncoding.EncodeToString(compressed)}
+	now := time.Now()
+	grant := configurationGrant{
+		SchemaVersion: 1, DeviceID: controller.identity.DeviceID, SessionID: controller.currentSession().SessionID,
+		Revision: carrierconfig.Revision(compressed.Bytes()), Bundle: base64.RawURLEncoding.EncodeToString(compressed.Bytes()),
+		IssuedAt: now, RefreshAfter: now.Add(time.Minute), ExpiresAt: now.Add(time.Hour),
+	}
 	payload, _ := json.Marshal(grant)
 	signed, _ := json.Marshal(map[string]string{"payload": base64.RawURLEncoding.EncodeToString(payload), "signature": base64.RawStdEncoding.EncodeToString(ed25519.Sign(privateKey, append([]byte(carrierconfig.SignatureContext), payload...)))})
 	encrypter, err := jose.NewEncrypter(jose.A256GCM, jose.Recipient{Algorithm: jose.ECDH_ES, Key: key}, nil)

@@ -1,4 +1,4 @@
-// Package carrierconfig validates and packages application-owned carrier data.
+// Package carrierconfig reads and validates published carrier configurations.
 package carrierconfig
 
 import (
@@ -68,32 +68,6 @@ func Parse(files Files) (*Config, error) {
 		}
 	}
 	return &config, nil
-}
-
-// Pack validates and compresses the catalogs into one immutable revision.
-func Pack(files Files) ([]byte, string, error) {
-	if _, err := Parse(files); err != nil {
-		return nil, "", err
-	}
-	data, err := json.Marshal(files)
-	if err != nil {
-		return nil, "", fmt.Errorf("encode carrier files: %w", err)
-	}
-	if len(data) > MaxExpandedSize {
-		return nil, "", errors.New("carrier files exceed size limit")
-	}
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	if _, err := writer.Write(data); err != nil {
-		return nil, "", fmt.Errorf("compress carrier files: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return nil, "", fmt.Errorf("close compressed carrier files: %w", err)
-	}
-	if compressed.Len() > MaxCompressedSize {
-		return nil, "", errors.New("compressed carrier files exceed size limit")
-	}
-	return compressed.Bytes(), Revision(compressed.Bytes()), nil
 }
 
 // Revision identifies the exact compressed bytes, independently of encryption.

@@ -9,14 +9,24 @@ import (
 	ts43 "github.com/damonto/ts43-go"
 )
 
-func TestPackUnpack(t *testing.T) {
+func compressedCatalog(t *testing.T, files Files) ([]byte, string) {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if err := json.NewEncoder(writer).Encode(files); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes(), Revision(compressed.Bytes())
+}
+
+func TestUnpack(t *testing.T) {
 	files := Files{SchemaVersion: 1,
 		Entitlement: json.RawMessage(`[{"mccmnc":"00101","carrierName":"test","entitlementServer":"https://carrier.example","supportEsimToEsimTransfer":true,"transferTypeEsim":7}]`),
 		WFC:         json.RawMessage(`[]`), IMS: json.RawMessage(`[]`)}
-	compressed, revision, err := Pack(files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	compressed, revision := compressedCatalog(t, files)
 	config, err := Unpack(compressed, revision)
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +41,7 @@ func TestPackUnpack(t *testing.T) {
 	}
 }
 
-func TestPackValidatesAllFiles(t *testing.T) {
+func TestParseValidatesAllFiles(t *testing.T) {
 	for _, name := range []string{"schema", "entitlement", "wfc", "ims", "mdn", "empty mdn"} {
 		t.Run(name, func(t *testing.T) {
 			files := Files{SchemaVersion: 1, Entitlement: json.RawMessage(`[]`), WFC: json.RawMessage(`[]`), IMS: json.RawMessage(`[]`)}
@@ -49,7 +59,7 @@ func TestPackValidatesAllFiles(t *testing.T) {
 			case "empty mdn":
 				files.MDN = json.RawMessage{}
 			}
-			if _, _, err := Pack(files); err == nil {
+			if _, err := Parse(files); err == nil {
 				t.Fatal("accepted invalid files")
 			}
 		})
@@ -63,10 +73,7 @@ func TestMDNCatalogCompatibility(t *testing.T) {
 		t.Fatalf("legacy catalog = %+v, %v", old, err)
 	}
 	files.MDN = json.RawMessage(`[{"mcc":"001","mnc":"01","entitlementServer":"https://carrier.example/mdn","protocolVersion":"2","signingVersion":2,"userAgent":"test","countryISO":"GB"}]`)
-	data, rev, err := Pack(files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data, rev := compressedCatalog(t, files)
 	current, err := Unpack(data, rev)
 	if err != nil || current.MDN.Empty() {
 		t.Fatalf("MDN catalog lost in packaging: %v", err)
@@ -95,27 +102,7 @@ func TestUnpackAdaptsIMSProfilesForCallMedia(t *testing.T) {
 			{"mcc":"001","mnc":"99"}
 		]`),
 	}
-	data, revision, err := Pack(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	var packed Files
-	if err := json.NewDecoder(reader).Decode(&packed); err != nil {
-		t.Fatal(err)
-	}
-	var original bytes.Buffer
-	if err := json.Compact(&original, files.IMS); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(packed.IMS, original.Bytes()) {
-		t.Fatalf("packed IMS = %s, want %s", packed.IMS, &original)
-	}
-
+	data, revision := compressedCatalog(t, files)
 	config, err := Unpack(data, revision)
 	if err != nil {
 		t.Fatal(err)
