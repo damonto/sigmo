@@ -17,7 +17,7 @@ require (
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/nyaruka/phonenumbers v1.8.1
-	github.com/pion/interceptor v0.1.53
+	github.com/pion/interceptor v0.1.54
 	github.com/pion/opus v0.2.0
 	github.com/pion/rtp v1.10.6
 	github.com/pion/stun/v4 v4.0.1
