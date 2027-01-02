@@ -22,7 +22,7 @@
     "ui:update": "../../scripts/update-shadcn-vue-ui.sh"
   },
   "dependencies": {
-    "@lucide/vue": "^1.96.0",
+    "@lucide/vue": "^1.97.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/vue-form": "^1.33.6",
     "@vueuse/core": "^15.1.0",
