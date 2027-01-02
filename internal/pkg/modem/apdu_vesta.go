@@ -255,7 +255,7 @@ func vestaRequest(ctx context.Context, conn net.Conn, op byte, body []byte) ([]b
 	case 2:
 		return nil, fmt.Errorf("stale Vesta session: %w", ErrSIMActivationChanged)
 	case 3:
-		return nil, ErrReaderNotReady
+		return nil, ErrReaderBusy
 	case 4:
 		return nil, errors.New("operation unsupported by Vesta")
 	case 5:

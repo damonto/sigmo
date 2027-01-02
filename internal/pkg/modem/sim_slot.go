@@ -31,6 +31,30 @@ func (s *simSlot) interruptOperationsLocked(reason error) {
 	}
 }
 
+// PauseBackgroundSIMReads interrupts background reads and prevents new ones
+// until the returned function is called. Foreground callers must still
+// reserve the slot for each card operation.
+func (m *Modem) PauseBackgroundSIMReads() func() {
+	s := &m.simSlot
+	s.mu.Lock()
+	s.beginWaitLocked()
+	s.mu.Unlock()
+	return sync.OnceFunc(s.endWait)
+}
+
+func (s *simSlot) beginWaitLocked() {
+	s.waiters++
+	if s.interrupt != nil {
+		s.interrupt()
+	}
+}
+
+func (s *simSlot) endWait() {
+	s.mu.Lock()
+	s.waiters--
+	s.mu.Unlock()
+}
+
 // ReserveSIMSlot prevents the active SIM slot from changing until the
 // returned release function is called. An interruptible read yields first.
 func (m *Modem) ReserveSIMSlot(ctx context.Context) (func(), error) {
@@ -49,16 +73,9 @@ func (m *Modem) ReserveSIMSlot(ctx context.Context) (func(), error) {
 	if s.token == nil {
 		s.token = make(chan struct{}, 1)
 	}
-	s.waiters++
-	if s.interrupt != nil {
-		s.interrupt()
-	}
+	s.beginWaitLocked()
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.waiters--
-		s.mu.Unlock()
-	}()
+	defer s.endWait()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

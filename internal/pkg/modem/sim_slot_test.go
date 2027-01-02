@@ -115,6 +115,30 @@ func TestRetirementStopsSlotWaitersAndBackgroundReads(t *testing.T) {
 	})
 }
 
+func TestPauseBackgroundSIMReadsOverlaps(t *testing.T) {
+	m := new(Modem)
+	ctx := t.Context()
+	var resume func()
+	err := m.ReadSIMInBackground(ctx, func(readCtx context.Context) error {
+		resume = m.PauseBackgroundSIMReads()
+		return readCtx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("active background read: %v", err)
+	}
+	second := m.PauseBackgroundSIMReads()
+	resume()
+	resume()
+	read := func(context.Context) error { return nil }
+	if err := m.ReadSIMInBackground(ctx, read); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second caller still waiting: %v", err)
+	}
+	second()
+	if err := m.ReadSIMInBackground(ctx, read); err != nil {
+		t.Fatalf("background read after both callers finished: %v", err)
+	}
+}
+
 func TestBackgroundSIMReadYieldsAfterReadStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := new(Modem)

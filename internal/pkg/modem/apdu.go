@@ -18,6 +18,10 @@ var ErrAIDNotSupported = errors.New("AID is not supported")
 // ErrReaderNotReady indicates a busy reader or an incomplete activation.
 var ErrReaderNotReady = errors.New("eUICC reader busy or not ready")
 
+// ErrReaderBusy indicates that a live reader is servicing another exchange.
+// It also matches ErrReaderNotReady for callers that handle both conditions.
+var ErrReaderBusy = fmt.Errorf("active card exchange: %w", ErrReaderNotReady)
+
 // ErrProvisioningUnsupported means the reader lacks online RSP support.
 var ErrProvisioningUnsupported = errors.New("eUICC reader does not support online provisioning")
 

@@ -67,22 +67,64 @@ func TestVestaInventoryDuringActivation(t *testing.T) {
 	}
 }
 
+func TestInventoryWaitsForBusyReaderAfterStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &modem.Modem{EquipmentIdentifier: "one"}
+		ctx := t.Context()
+		background := func() error {
+			return m.ReadSIMInBackground(ctx, func(context.Context) error { return nil })
+		}
+		start := time.Now()
+		result, err := ReadInventory(ctx, m, inventoryFinder{m}, func(ctx context.Context, current *modem.Modem) (*ProfileInventory, error) {
+			if time.Since(start) > 0 {
+				if err := background(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("background read during retry: %v", err)
+				}
+				release, err := current.ReserveSIMSlot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release()
+			}
+			if time.Since(start) < 30*time.Second {
+				return nil, fmt.Errorf("probe: %w", modem.ErrReaderBusy)
+			}
+			return &ProfileInventory{}, nil
+		})
+		if err != nil || result == nil || time.Since(start) != 30*time.Second {
+			t.Fatalf("ready reader: duration=%v, err=%v", time.Since(start), err)
+		}
+		if err := background(); err != nil {
+			t.Fatalf("background read after inventory: %v", err)
+		}
+	})
+}
+
 func TestVestaInventoryWaitIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &modem.Modem{EquipmentIdentifier: "one"}
 		f := inventoryFinder{m}
-		for _, block := range []bool{false, true} {
+		for _, tc := range []struct {
+			reason error
+			limit  time.Duration
+			block  bool
+		}{
+			{modem.ErrReaderNotReady, 6 * time.Second, false},
+			{modem.ErrReaderNotReady, 6 * time.Second, true},
+			{modem.ErrReaderBusy, 45 * time.Second, false},
+			{modem.ErrReaderBusy, 45 * time.Second, true},
+		} {
 			start := time.Now()
 			calls := 0
 			_, err := ReadInventory(t.Context(), m, f, func(ctx context.Context, _ *modem.Modem) (*ProfileInventory, error) {
 				calls++
-				if block && calls > 1 {
+				if tc.block && calls > 1 {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
-				return nil, modem.ErrReaderNotReady
+				return nil, tc.reason
 			})
-			if !errors.Is(err, modem.ErrReaderNotReady) || calls < 2 || calls > 7 || time.Since(start) != 6*time.Second {
+			if !errors.Is(err, modem.ErrReaderNotReady) || calls < 2 || calls > int(tc.limit/time.Second)+1 || time.Since(start) != tc.limit {
 				t.Fatalf("calls=%d err=%v duration=%v", calls, err, time.Since(start))
 			}
 		}

@@ -2,6 +2,7 @@ package simapp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -69,14 +70,18 @@ func (h *Handler) runSessionLoop(ctx context.Context, id string, device *mmodem.
 			continue
 		}
 		device = current
-		if h.runSessionAttempt(ctx, current, session) {
+		switch h.runSessionAttempt(ctx, current, session) {
+		case sessionDone:
 			return
-		}
-		retries++
-		if retries >= simAppSessionMaxRetries {
-			current.Logger().Warn("SIM Application session retry limit reached", "retries", retries)
-			session.disconnect()
-			return
+		case sessionFailed:
+			retries++
+			if retries >= simAppSessionMaxRetries {
+				current.Logger().Warn("SIM Application session retry limit reached", "retries", retries)
+				session.disconnect()
+				return
+			}
+		case sessionYielded:
+			// Foreground SIM work can outlast the session's failure budget.
 		}
 		if !sleepSessionRetry(ctx, session.disconnectCh) {
 			return
@@ -111,15 +116,28 @@ func (h *Handler) findSessionModem(ctx context.Context, id string, fallback *mmo
 	return nil, true
 }
 
-func (h *Handler) runSessionAttempt(ctx context.Context, device *mmodem.Modem, session *wsSession) bool {
+type sessionResult uint8
+
+const (
+	sessionDone sessionResult = iota
+	sessionFailed
+	sessionYielded
+)
+
+func (h *Handler) runSessionAttempt(ctx context.Context, device *mmodem.Modem, session *wsSession) sessionResult {
 	session.clearRootMenu()
 	card, err := h.openCardFunc()(ctx, device)
 	if err != nil {
-		if ctx.Err() == nil {
-			device.Logger().Warn("SIM Application session unavailable", "error", err)
-			session.sendIfConnected(statusMessage(false, session.currentProfileICCID(), nil))
+		if ctx.Err() != nil || session.disconnected() {
+			return sessionDone
 		}
-		return ctx.Err() != nil || session.disconnected()
+		session.sendIfConnected(statusMessage(false, session.currentProfileICCID(), nil))
+		if errors.Is(err, context.Canceled) {
+			device.Logger().Debug("SIM Application discovery interrupted", "error", err)
+			return sessionYielded
+		}
+		device.Logger().Warn("SIM Application session unavailable", "error", err)
+		return sessionFailed
 	}
 	defer func() {
 		if card.Close == nil {
@@ -144,7 +162,7 @@ func (h *Handler) runSessionAttempt(ctx context.Context, device *mmodem.Modem, s
 	}
 	session.setRootMenu(cached)
 	if err := session.send(statusMessage(cached != nil, card.ICCID, cached)); err != nil {
-		return true
+		return sessionDone
 	}
 
 	wg.Go(func() {
@@ -158,10 +176,10 @@ func (h *Handler) runSessionAttempt(ctx context.Context, device *mmodem.Modem, s
 	select {
 	case <-session.disconnectCh:
 		cancel()
-		return true
+		return sessionDone
 	case <-ctx.Done():
 		session.disconnect()
-		return true
+		return sessionDone
 	case err := <-runErr:
 		cancel()
 		session.clearRootMenu()
@@ -171,7 +189,10 @@ func (h *Handler) runSessionAttempt(ctx context.Context, device *mmodem.Modem, s
 			}
 			session.sendIfConnected(statusMessage(false, card.ICCID, nil))
 		}
-		return ctx.Err() != nil || session.disconnected()
+		if ctx.Err() != nil || session.disconnected() {
+			return sessionDone
+		}
+		return sessionFailed
 	}
 }
 

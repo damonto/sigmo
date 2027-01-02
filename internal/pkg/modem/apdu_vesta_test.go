@@ -227,7 +227,7 @@ func TestVestaExchangeFailureClosesChannel(t *testing.T) {
 		{"unknown status", firstBlock, []byte{1, 6}, lpa.ErrStateUncertain, false},
 		{"invalid rejection", firstBlock, []byte{1, 3, 0x90, 0}, lpa.ErrStateUncertain, false},
 		{"missing SW", firstBlock, []byte{1, 0, 0x90}, lpa.ErrStateUncertain, false},
-		{"busy", firstBlock, []byte{1, 3}, ErrReaderNotReady, true},
+		{"busy", firstBlock, []byte{1, 3}, ErrReaderBusy, true},
 		{"stale", firstBlock, []byte{1, 2}, ErrSIMActivationChanged, true},
 		{"busy after first block", laterBlock, []byte{1, 3}, ErrReaderNotReady, false},
 		{"stale during GET RESPONSE", getResponse, []byte{1, 2}, ErrSIMActivationChanged, false},

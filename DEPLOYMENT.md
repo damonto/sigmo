@@ -100,8 +100,11 @@ authentication. The QMI proxy needs no extensions.
   create it, pre-create it with mode `0700` and the reader's UID as owner.
   Bind-mount this directory at `/run/vesta` in any container.
 - Wait for the first acknowledged card response and check the EID and active
-  ICCID. An inventory read can wait up to six extra seconds during activation.
-  If the reader stays busy, the request returns HTTP 503.
+  ICCID. A modem can still be reading SIM files after reporting the ICCID.
+  Inventory requests retry for up to 45 seconds if the reader reports a busy
+  exchange on the first attempt, or six seconds during activation. These
+  retries only apply to reads. If the reader remains unavailable, the request
+  returns HTTP 503.
 
 The service remembers a reader assignment until it restarts. A missing
 reader or conflicting EID blocks management to avoid writing to a different

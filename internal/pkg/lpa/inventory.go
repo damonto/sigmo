@@ -24,7 +24,19 @@ func ReadInventory[T any](ctx context.Context, original *modem.Modem, registry m
 	if err == nil || original.EquipmentIdentifier == "" || !retryInventory(err, original) {
 		return result, err
 	}
-	wait, cancel := context.WithTimeoutCause(ctx, 6*time.Second, modem.ErrReaderNotReady)
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	timeout := 6 * time.Second
+	if errors.Is(err, modem.ErrReaderBusy) {
+		// The modem can keep reading files well after reporting the ICCID.
+		// Keep background reads out of the gaps between retries, without
+		// holding the slot while waiting for the modem to finish.
+		resume := original.PauseBackgroundSIMReads()
+		defer resume()
+		timeout = 45 * time.Second
+	}
+	wait, cancel := context.WithTimeoutCause(ctx, timeout, modem.ErrReaderNotReady)
 	defer cancel()
 	for {
 		select {

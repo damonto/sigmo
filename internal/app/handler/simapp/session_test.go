@@ -148,6 +148,10 @@ func TestSessionAttemptKeepsWebSocketOpenForRetry(t *testing.T) {
 		err  error
 	}{
 		{
+			name: "menu discovery yielded to a foreground operation",
+			err:  context.Canceled,
+		},
+		{
 			name: "open card fails",
 			err:  errors.New("claim rejected"),
 		},
@@ -162,10 +166,10 @@ func TestSessionAttemptKeepsWebSocketOpenForRetry(t *testing.T) {
 				},
 			}
 
-			done := handler.runSessionAttempt(t.Context(), &mmodem.Modem{
+			result := handler.runSessionAttempt(t.Context(), &mmodem.Modem{
 				EquipmentIdentifier: "866069053145502",
 			}, session)
-			if done {
+			if result == sessionDone {
 				t.Fatal("runSessionAttempt() = done, want retry")
 			}
 			if session.disconnected() {
@@ -206,7 +210,7 @@ func TestSessionAttemptStopsWorkersBeforeClosingCard(t *testing.T) {
 		},
 	}
 	session, _ := newTestSession()
-	done := make(chan bool, 1)
+	done := make(chan sessionResult, 1)
 	go func() {
 		done <- handler.runSessionAttempt(t.Context(), &mmodem.Modem{
 			EquipmentIdentifier: "866069053145502",
@@ -215,7 +219,7 @@ func TestSessionAttemptStopsWorkersBeforeClosingCard(t *testing.T) {
 
 	<-runner.started
 	session.disconnect()
-	if !<-done {
+	if <-done != sessionDone {
 		t.Fatal("runSessionAttempt() = retry, want done")
 	}
 	if stopped := <-closedAfterStop; !stopped {
@@ -226,11 +230,19 @@ func TestSessionAttemptStopsWorkersBeforeClosingCard(t *testing.T) {
 func TestSessionLoopStopsAfterRetryLimit(t *testing.T) {
 	tests := []struct {
 		name       string
+		yields     int
 		openErr    error
 		runErr     error
 		wantTry    int
 		wantWrites int
 	}{
+		{
+			name:       "foreground interruptions do not exhaust retries",
+			yields:     simAppSessionMaxRetries,
+			openErr:    errors.New("open rejected"),
+			wantTry:    2 * simAppSessionMaxRetries,
+			wantWrites: 2 * simAppSessionMaxRetries,
+		},
 		{
 			name:       "open card keeps failing",
 			openErr:    errors.New("open rejected"),
@@ -258,6 +270,9 @@ func TestSessionLoopStopsAfterRetryLimit(t *testing.T) {
 			handler := &Handler{
 				openCard: func(context.Context, *mmodem.Modem) (mstk.Card, error) {
 					tries++
+					if tries <= tt.yields {
+						return mstk.Card{}, context.Canceled
+					}
 					if tt.openErr != nil {
 						return mstk.Card{}, tt.openErr
 					}
@@ -335,10 +350,10 @@ func TestSessionAttemptCachedMenuVisibility(t *testing.T) {
 			}
 			session, conn := newTestSession()
 
-			done := handler.runSessionAttempt(t.Context(), &mmodem.Modem{
+			result := handler.runSessionAttempt(t.Context(), &mmodem.Modem{
 				EquipmentIdentifier: imei,
 			}, session)
-			if done {
+			if result == sessionDone {
 				t.Fatal("runSessionAttempt() = done, want retry")
 			}
 			writes := conn.writesCopy()
