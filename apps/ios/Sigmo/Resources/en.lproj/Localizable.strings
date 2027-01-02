@@ -126,7 +126,7 @@
 "modem.active" = "Active";
 "modem.region" = "Region";
 "modem.device" = "Device information";
-"modem.id" = "Device ID";
+"modem.id" = "IMEI";
 "modem.manufacturer" = "Manufacturer";
 "modem.firmware" = "Firmware";
 "modem.hardware" = "Hardware";

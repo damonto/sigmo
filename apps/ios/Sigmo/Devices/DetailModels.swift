@@ -30,6 +30,10 @@ struct SecureElement: Codable, Identifiable, Sendable, Equatable {
     let sasUp: Accreditation?
     let certificates: [String]?
 
+    var freeSpaceText: String? {
+        freeSpace.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .binary) }
+    }
+
     struct Accreditation: Codable, Sendable, Equatable {
         let name: String
         let region: String?

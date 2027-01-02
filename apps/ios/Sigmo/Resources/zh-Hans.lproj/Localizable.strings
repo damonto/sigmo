@@ -126,7 +126,7 @@
 "modem.active" = "当前使用";
 "modem.region" = "地区";
 "modem.device" = "设备信息";
-"modem.id" = "设备 ID";
+"modem.id" = "IMEI";
 "modem.manufacturer" = "制造商";
 "modem.firmware" = "固件版本";
 "modem.hardware" = "硬件版本";

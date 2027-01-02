@@ -214,13 +214,9 @@ private struct ESIMProfileRowLabel: View {
     }
 }
 
-struct SecureElementMetadata: View {
+private struct SecureElementMetadata: View {
     let element: SecureElement
     let profileCount: Int?
-
-    static func storageText(_ bytes: Int64?) -> String {
-        bytes.map { "\($0 / 1024) KiB" } ?? "—"
-    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -266,7 +262,7 @@ struct SecureElementMetadata: View {
                 Text("detail.profileCount \(profileCount)")
                 Text(verbatim: "·").accessibilityHidden(true)
             }
-            let storage = Self.storageText(element.freeSpace)
+            let storage = element.freeSpaceText ?? "—"
             Text(verbatim: storage)
                 .accessibilityLabel(Text("detail.storage"))
                 .accessibilityValue(storage)

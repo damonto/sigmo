@@ -313,7 +313,7 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["SE 1"].exists)
         XCTAssertTrue(app.staticTexts["eSIMs"].firstMatch.exists)
         XCTAssertEqual(app.buttons["seEID-se-a"].value as? String, "0001")
-        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KiB")
+        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KB")
         XCTAssertFalse(app.buttons["seEID-se-b"].exists)
         screenshot(app, name: "Single SIM and eSIM overview")
         app.buttons["modemInfo"].tap()
@@ -361,7 +361,7 @@ final class ModemDetailFlowTests: XCTestCase {
         let skeleton = app.descendants(matching: .any)["profileLoading"].firstMatch
         XCTAssertTrue(skeleton.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["seEID-se-a"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KiB")
+        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KB")
         XCTAssertTrue(skeleton.exists)
         XCTAssertFalse(app.buttons["profileActions-se-a:8986000000000000001"].exists)
         XCTAssertFalse(app.buttons["addESIM-se-a"].exists)
@@ -387,7 +387,7 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["Retry"].exists)
         XCTAssertTrue(app.buttons["seEID-se-a"].exists)
         XCTAssertTrue(app.buttons["seEID-se-b"].exists)
-        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KiB")
+        XCTAssertEqual(app.staticTexts["seStorage-se-a"].value as? String, "64 KB")
     }
 
     func testOverviewGlassDoesNotShadeTheCardGutter() throws {
@@ -589,8 +589,8 @@ final class ModemDetailFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["addESIM-se-a"].waitForExistence(timeout: 5))
         screenshot(app, name: "eSIM cards and metadata")
         for (id, eid, storage, countLabel) in [
-            ("se-a", "89049032000000000000000000000001", "64 KiB", "2 profiles"),
-            ("se-b", "89049032000000000000000000000002", "32 KiB", "1 profile")
+            ("se-a", "89049032000000000000000000000001", "64 KB", "2 profiles"),
+            ("se-b", "89049032000000000000000000000002", "1.5 MB", "1 profile")
         ] {
             let identifier = app.buttons["seEID-" + id]
             for _ in 0..<4 where !identifier.isHittable { app.swipeUp() }

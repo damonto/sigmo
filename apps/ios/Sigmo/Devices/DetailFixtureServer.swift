@@ -64,7 +64,7 @@ actor DetailFixtureServer {
     private var number = "+8613800000000"
     private var physicalReminder: SIMReminder?
     private var elements = ["se-a", "se-b"].enumerated().map { index, id in
-        SecureElement(id: id, label: "eUICC \(index == 0 ? "A" : "B")", aid: nil, eid: "8904903200000000000000000000000\(index + 1)", freeSpace: index == 0 ? 65536 : 32768,
+        SecureElement(id: id, label: "eUICC \(index == 0 ? "A" : "B")", aid: nil, eid: "8904903200000000000000000000000\(index + 1)", freeSpace: index == 0 ? 65_536 : 1_572_864,
                       sasUp: .init(name: "Example accredited site", region: "CN"), certificates: ["GSMA Root CI"])
     }
     private var groups: [ESIMProfileGroup]

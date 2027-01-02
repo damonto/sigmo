@@ -53,7 +53,7 @@ struct ModemInfoSections: View {
             ForEach(elements) { element in
                 Section(secureElementTitle(element.id, elements: elements)) {
                     DetailValue(title: "detail.eid", value: element.eid, copyable: true)
-                    DetailValue(title: "detail.storage", value: element.freeSpace.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .binary) })
+                    DetailValue(title: "detail.storage", value: element.freeSpaceText)
                     DetailValue(title: "detail.accreditation", value: element.sasUp?.name)
                     DetailValue(title: "modem.region", value: element.sasUp?.region)
                     LabeledContent("detail.certificates") {

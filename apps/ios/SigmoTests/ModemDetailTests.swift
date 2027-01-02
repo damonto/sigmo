@@ -233,14 +233,15 @@ final class ModemDetailTests: XCTestCase {
         }
     }
 
-    func testSecureElementStorageUsesWholeKiB() {
-        let cases: [(bytes: Int64?, expected: String)] = [
-            (nil, "—"), (0, "0 KiB"), (1023, "0 KiB"),
-            (1024, "1 KiB"), (1536, "1 KiB"), (65536, "64 KiB"),
-            (1048576, "1024 KiB")
-        ]
-        for item in cases {
-            XCTAssertEqual(SecureElementMetadata.storageText(item.bytes), item.expected)
+    func testSecureElementStorageUsesAdaptiveBinaryUnits() {
+        func storageText(_ bytes: Int64?) -> String? {
+            SecureElement(id: "se-a", label: "eUICC A", aid: nil, eid: nil,
+                          freeSpace: bytes, sasUp: nil, certificates: nil).freeSpaceText
+        }
+
+        XCTAssertNil(storageText(nil))
+        for bytes: Int64 in [0, 1_023, 1_024, 1_536, 65_536, 1_048_576, 1_572_864] {
+            XCTAssertEqual(storageText(bytes), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary))
         }
     }
 
